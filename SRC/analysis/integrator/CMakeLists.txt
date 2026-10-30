@@ -67,6 +67,7 @@ target_sources(OPS_Analysis
        EQPath.cpp                           # M. Salehi
        GeneralizedAlpha.cpp
        HHT.cpp
+       LadrunoHHT.cpp
        HHT_TP.cpp
        HHTExplicit.cpp
        HHTExplicit_TP.cpp
@@ -115,6 +116,7 @@ target_sources(OPS_Analysis
        EQPath.h
        GeneralizedAlpha.h
        HHT.h
+       LadrunoHHT.h
        HHT_TP.h
        HHTExplicit.h
        HHTExplicit_TP.h
