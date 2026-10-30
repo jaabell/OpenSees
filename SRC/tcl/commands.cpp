@@ -227,6 +227,7 @@ extern void *OPS_CollocationHSIncrLimit(void);
 extern void *OPS_CollocationHSIncrReduct(void);
 extern void *OPS_GeneralizedAlpha(void);
 extern void *OPS_HHT(void);
+extern void *OPS_LadrunoHHT(void);
 extern void *OPS_HHT_TP(void);
 extern void *OPS_HHTExplicit(void);
 extern void *OPS_HHTExplicit_TP(void);
@@ -5072,6 +5073,13 @@ specifyIntegrator(ClientData clientData, Tcl_Interp *interp, int argc,
     
     if (theTransientAnalysis != 0)
       theTransientAnalysis->setIntegrator(*theTransientIntegrator);
+  }
+
+  else if (strcmp(argv[1],"LadrunoHHT") == 0) {
+    theTransientIntegrator = (TransientIntegrator *)OPS_LadrunoHHT();
+
+    if (theTransientAnalysis != 0)
+      setIntegratorIfAny(theTransientAnalysis, theTransientIntegrator);
   }
   
   else if (strcmp(argv[1],"HHT_TP") == 0) {
