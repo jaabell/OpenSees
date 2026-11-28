@@ -1266,6 +1266,7 @@ public:
     }
 
     const char *getType(void) const {return "ThreeDimensional";}
+    int getOrder(void) const {return 6;}
 
     int sendSelf(int commitTag, Channel & theChannel)
     {
