@@ -48,6 +48,7 @@
 #include <Graph.h>
 //#include <Timer.h>
 #include <Integrator.h>//Abbas
+#include <RunLog.h>
 
 // Constructor
 //    sets theModel and theSysOFEqn to 0 and the Algorithm to the one supplied
@@ -128,8 +129,11 @@ StaticAnalysis::analyze(int numSteps, bool flush)
 {
     int result = 0;
     Domain *the_Domain = this->getDomainPtr();
+    RunLogAnalyzeScope runLogScope("Static", the_Domain, numSteps);
 
     for (int i=0; i<numSteps; i++) {
+
+	if (ops_TheRunLog != 0) ops_TheRunLog->stepBegin(the_Domain->getCurrentTime());
 
 	result = theAnalysisModel->analysisStep();
 
@@ -173,6 +177,9 @@ StaticAnalysis::analyze(int numSteps, bool flush)
 	}
 
            result = theAlgorithm->solveCurrentStep();
+	if (ops_TheRunLog != 0)
+	    ops_TheRunLog->stepEnd(result, (theAlgorithm->getConvergenceTest() != 0 ? theAlgorithm->getConvergenceTest()->getNumTests() : 1),
+				   the_Domain->getCurrentTime(), theAnalysisModel->getNumEqn());
 	if (result < 0) {
 	    opserr << "StaticAnalysis::analyze() - the Algorithm failed";
 	    opserr << " at step: " << i << " with domain at load factor ";

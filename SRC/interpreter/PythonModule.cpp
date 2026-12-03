@@ -44,6 +44,7 @@ UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 #include "PythonModule.h"
 #include "PythonStream.h"
 #include <OPS_Globals.h>
+#include <RunLog.h>
 #include <cstring>
 #include <cctype>
 
@@ -541,6 +542,9 @@ PyMODINIT_FUNC
 initopensees(void)
 #endif
 {
+    // here, not in a constructor: moduledef is built during static
+    // initialization, possibly before the run record is set up
+    if (ops_TheRunLog != 0) ops_TheRunLog->setFlavor("python", "OpenSeesPy", 0);
 #if PY_MAJOR_VERSION >= 3
     PyObject *pymodule = PyModule_Create(&moduledef);
 #else

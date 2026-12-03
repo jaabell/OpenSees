@@ -66,6 +66,7 @@ while opensees is writing data. Warning: this is a new feature in hdf5 version 1
 
 // opensees
 #include "MPCORecorder.h"
+#include <RunLog.h>
 #include "Channel.h"
 #include "Domain.h"
 #include "OPS_Globals.h"
@@ -1195,6 +1196,7 @@ namespace h5 {
 			return H5Fflush(file_id, H5F_SCOPE_LOCAL);
 		}
 		hid_t create(const char *filename, hid_t create_plist, hid_t acc_plist) {
+			if (ops_TheRunLog != 0) ops_TheRunLog->noteOutputFile(filename);
 			return H5Fcreate(filename, H5F_ACC_TRUNC, create_plist, acc_plist);
 		}
 #ifdef MPCO_USE_SWMR

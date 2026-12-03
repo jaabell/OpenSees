@@ -81,6 +81,8 @@ terms specified in this license.
 
  */
 
+#include <RunLog.h>
+
 extern "C" {
 #include <tcl.h>
 }
@@ -190,6 +192,7 @@ main(int argc, char **argv)
 
   OPS_rank = theMachineBroker->getPID();
   OPS_np = theMachineBroker->getNP();
+  if (ops_TheRunLog != 0) ops_TheRunLog->setRank(OPS_rank, OPS_np);
 
   //
   // depending on rank we do something
@@ -270,6 +273,10 @@ main(int argc, char **argv)
 #endif
 
     g3TclMain(argc, argv, TCL_LOCAL_APPINIT, 1, 0);
+
+    // optional run record, if the script did not end with exit (rank 0 only)
+    if (ops_TheRunLog != 0)
+      ops_TheRunLog->finish("ok");
 
     // some clean up to shut the remotes down if still running
     theDomain.clearAll();
