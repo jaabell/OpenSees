@@ -92,6 +92,7 @@ extern  void *OPS_InitStressNDMaterial(void);
 extern  void *OPS_InitStrainNDMaterial(void);
 extern  void *OPS_LogStrainNDMaterial(void);
 extern  void *OPS_LogStrain2D(void);
+extern  void *OPS_LadrunoConcrete3D(void);
 extern  void *OPS_InitDefGradNDMaterial(void);
 extern  void *OPS_StagedStrainNDMaterial(void);
 extern  void *OPS_StressDensityMaterial(void);
@@ -256,6 +257,14 @@ TclModelBuilderNDMaterialCommand (ClientData clientData, Tcl_Interp *interp, int
 
     else if (strcmp(argv[1],"LogStrain2D") == 0) {
       void *theMat = OPS_LogStrain2D();
+      if (theMat != 0)
+        theMaterial = (NDMaterial *)theMat;
+      else
+        return TCL_ERROR;
+    }
+
+    else if (strcmp(argv[1],"LadrunoConcrete3D") == 0) {
+      void *theMat = OPS_LadrunoConcrete3D();
       if (theMat != 0)
         theMaterial = (NDMaterial *)theMat;
       else

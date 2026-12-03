@@ -815,6 +815,7 @@ MATERIAL_LIBS   =  $(FE)/material/Material.o \
 	$(FE)/material/uniaxial/Steel02.o \
 	$(FE)/material/uniaxial/Steel02Fatigue.o \
 	$(FE)/material/uniaxial/Steel4.o \
+	$(FE)/material/uniaxial/LadrunoUniaxialJ2.o \
 	$(FE)/material/uniaxial/Steel2.o \
 	$(FE)/material/uniaxial/OriginCentered.o \
 	$(FE)/material/uniaxial/Steel03.o \
@@ -966,6 +967,7 @@ MATERIAL_LIBS   =  $(FE)/material/Material.o \
 	$(FE)/material/nD/UVCplanestress.o \
 	$(FE)/material/nD/UVCmultiaxial.o \
 	$(FE)/material/nD/J2Plasticity.o \
+	$(FE)/material/nD/LadrunoConcrete3D.o \
 	$(FE)/material/nD/ElasticPlaneStress.o \
 	$(FE)/material/nD/ElasticOrthotropicPlaneStress.o \
 	$(FE)/material/nD/VonPapaDamage.o \

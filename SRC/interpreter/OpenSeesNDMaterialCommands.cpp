@@ -19,6 +19,7 @@ void* OPS_InitStressNDMaterial();
 void* OPS_InitStrainNDMaterial();
 void* OPS_LogStrainNDMaterial();
 void* OPS_LogStrain2D();
+void* OPS_LadrunoConcrete3D();
 void* OPS_InitDefGradNDMaterial();
 void* OPS_StagedStrainNDMaterial();
 void* OPS_MinMaxNDMaterial();
@@ -131,6 +132,7 @@ namespace {
 	nDMaterialsMap.insert(std::make_pair("LogStrain", &OPS_LogStrainNDMaterial));
 	nDMaterialsMap.insert(std::make_pair("LogStrainNDMaterial", &OPS_LogStrainNDMaterial));
 	nDMaterialsMap.insert(std::make_pair("LogStrain2D", &OPS_LogStrain2D));
+	nDMaterialsMap.insert(std::make_pair("LadrunoConcrete3D", &OPS_LadrunoConcrete3D));
 	nDMaterialsMap.insert(std::make_pair("InitDefGrad", &OPS_InitDefGradNDMaterial));
 	nDMaterialsMap.insert(std::make_pair("InitDefGradNDMaterial", &OPS_InitDefGradNDMaterial));
 	nDMaterialsMap.insert(std::make_pair("StagedDefGrad", &OPS_InitDefGradNDMaterial));

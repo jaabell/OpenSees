@@ -51,6 +51,7 @@ OBJS       = NDMaterial.o \
 	J2PlaneStrain.o \
 	J2PlaneStress.o \
 	J2Plasticity.o \
+	LadrunoConcrete3D.o \
 	J2PlateFiber.o \
 	J2PlateFibre.o \
 	J2BeamFiber2d.o \

@@ -62,6 +62,7 @@ target_sources(OPS_Material
     InitStrainNDMaterial.cpp
     LogStrainNDMaterial.cpp
     LogStrain2D.cpp
+    LadrunoConcrete3D.cpp
     InitDefGradNDMaterial.cpp
     StagedStrainNDMaterial.cpp
     MinMaxNDMaterial.cpp    
@@ -149,6 +150,10 @@ target_sources(OPS_Material
     LogStrainNDMaterial.h
     LogStrainKernel.h
     LogStrain2D.h
+    LadrunoConcrete3D.h
+    LadrunoConcrete3DKernel.h
+    LadrunoHardening.h
+    LadrunoDamage.h
     InitDefGradNDMaterial.h
     StagedStrainNDMaterial.h
     MinMaxNDMaterial.h    

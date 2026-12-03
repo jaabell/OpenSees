@@ -215,6 +215,7 @@
 #define MAT_TAG_ModIMKPeakOriented02            85
 #define MAT_TAG_ModIMKPinching02                86
 #define MAT_TAG_Steel4                          87
+#define MAT_TAG_LadrunoUniaxialJ2 33000 // N. Mora-Bowen (Ladruno): uniaxial Voce + Chaboche J2; same tag as in Ladruno
 #define MAT_TAG_SimpleFractureMaterial          88
 #define MAT_TAG_BilinearOilDamper               89
 #define MAT_TAG_ConcreteCM                      90
@@ -580,6 +581,7 @@
 #define ND_TAG_InitDefGradNDMaterial 33013 // N. Mora Bowen, P. Palacios, J.A. Abell
 #define ND_TAG_StagedStrainNDMaterial 33014 // N. Mora Bowen, P. Palacios, J.A. Abell
 #define ND_TAG_LogStrain2D 33016 // N. Mora Bowen, P. Palacios, J.A. Abell
+#define ND_TAG_LadrunoConcrete3D 33017 // N. Mora-Bowen (Ladruno): CDPM2-type concrete plastic-damage; same tag as in Ladruno
 
 #define ND_TAG_FAM_CS 40801 // Shaohui Zhang, Xiaodong Ji - Tsinghua University
 
