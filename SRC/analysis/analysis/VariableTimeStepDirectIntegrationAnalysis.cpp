@@ -41,6 +41,7 @@
 #include <ConvergenceTest.h>
 #include <float.h>
 #include <AnalysisModel.h>
+#include <RunLog.h>
 
 // Constructor
 VariableTimeStepDirectIntegrationAnalysis::VariableTimeStepDirectIntegrationAnalysis(
@@ -73,6 +74,7 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
   TransientIntegrator *theIntegratr = this->getIntegrator();
   ConvergenceTest *theTest = theAlgo->getConvergenceTest();
   AnalysisModel *theModel = this->getModel();
+  RunLogAnalyzeScope runLogScope("VariableTransient", theDom, numSteps);
 
 
   // set some variables
@@ -88,12 +90,12 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
       opserr << "DirectIntegrationAnalysis::analyze() - the AnalysisModel failed in newStepDomain";
       opserr << " at time " << theDom->getCurrentTime() << endln;
       theDom->revertToLastCommit();
-      return -2;
+      return runLogScope.done(-2);
     }
 
     if (this->checkDomainChange() != 0) {
       opserr << "VariableTimeStepDirectIntegrationAnalysis::analyze() - failed checkDomainChange\n";
-      return -1;
+      return runLogScope.done(-1);
     }
 
     //
@@ -102,6 +104,7 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
     // if a failure - we stop the analysis & resize time step if failure
     //
 
+    if (ops_TheRunLog != 0) ops_TheRunLog->stepBegin(theDom->getCurrentTime());
     if (theIntegratr->newStep(currentDt) < 0) {
       result = -2;
     }
@@ -109,6 +112,9 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
 
     if (result >= 0) {
       result = theAlgo->solveCurrentStep();
+      if (ops_TheRunLog != 0)
+	ops_TheRunLog->stepEnd(result, (theTest != 0 ? theTest->getNumTests() : 1),
+			       theDom->getCurrentTime(), theModel->getNumEqn());
       if (result < 0) 
 	result = -3;
     }    
@@ -127,7 +133,7 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
 	opserr << theDom->getCurrentTime() << endln;
 	theDom->revertToLastCommit();
 	theIntegrator->revertToLastStep();
-	return -5;
+	return runLogScope.done(-5);
       }    
     }
 
@@ -155,7 +161,7 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
       if (currentDt <= dtMin) {
 	opserr << "VariableTimeStepDirectIntegrationAnalysis::analyze() - ";
 	opserr << " failed at time " << theDom->getCurrentTime() << endln;
-	return result;
+	return runLogScope.done(result);
       }
 
       
@@ -171,7 +177,7 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
     theDom->flushRecorders();
   }
 
-  return 0;
+  return runLogScope.done(0);
 }
 
 

@@ -32,6 +32,9 @@
 #include <Message.h>
 #include <Matrix.h>
 #include <string.h>
+#include <cmath>
+#include <limits>
+#include <RunLog.h>
 
 using std::cerr;
 using std::ios;
@@ -162,8 +165,10 @@ BinaryFileStream::open(void)
     std::cerr << " - could not open file " << fileName << std::endl;
     fileOpen = 0;
     return -1;
-  } else
+  } else {
     fileOpen = 1;
+    if (ops_TheRunLog != 0) ops_TheRunLog->noteOutputFile(fileName);
+  }
 
   return 0;
 }

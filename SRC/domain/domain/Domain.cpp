@@ -97,6 +97,7 @@
 // Ladruno WP-209: flag bit OR-ed into domainData(17) (the contact-definitions size,
 // always far below 2^30) when setLoadConstant is active; see Domain::sendSelf.
 static const int LADRUNO_DOMAIN_LOADCONST_BIT = 1 << 30;
+#include <RunLog.h>
 
 //
 // global variables
@@ -2277,6 +2278,7 @@ ladrunoRecorderScopeName(int classTag, int i)
 int
 Domain::record(bool fromAnalysis)
 {
+  RunLogTimer runLogIO(1);
   int res = 0;
 
   // invoke record on all recorders
@@ -2414,6 +2416,7 @@ Domain::commit(void)
       // invoke record on all recorders
       // Ladruno WP-196: one coarse scope per recorder (by class and position).
       OPS_PROFILE_SCOPE("commit.record");
+      RunLogTimer runLogIO(1);
       for (int i=0; i<numRecorders; i++)
         if (theRecorders[i] != 0) {
 	  OPS_PROFILE_SCOPE(ladrunoRecorderScopeName(theRecorders[i]->getClassTag(), i));
@@ -3244,6 +3247,7 @@ Domain::addRecorder(Recorder &theRecorder)
     opserr << "Domain::addRecorder() - recorder could not be added\n";
     return -1;
   }
+  if (ops_TheRunLog != 0) ops_TheRunLog->noteRecorder();
 
   for (int i=0; i<numRecorders; i++) {
     if (theRecorders[i] == 0) {

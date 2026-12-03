@@ -44,6 +44,7 @@ UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 #include "PythonModule.h"
 #include "PythonStream.h"
 #include <OPS_Globals.h>
+#include <RunLog.h>
 #include <cstring>
 #include <cctype>
 
@@ -67,7 +68,7 @@ OPS_Stream *opserrPtr = &sserr;
 
 PythonModule::PythonModule()
         : wrapper(), cmds(this) {
-    // does nothing
+    if (ops_TheRunLog != 0) ops_TheRunLog->setFlavor("python", "OpenSeesPy", 0);
 }
 
 PythonModule::~PythonModule() {

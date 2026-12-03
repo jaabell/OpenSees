@@ -19,6 +19,7 @@
 ** ****************************************************************** */
 
 #include "VTKHDF_Recorder.h"
+#include <RunLog.h>
 #include <sstream>
 #include <elementAPI.h>
 #include <OPS_Globals.h>
@@ -237,6 +238,7 @@ VTKHDF_Recorder::VTKHDF_Recorder(const char *inputName,
         H5Pclose(fapl_id);
         return;
     }
+    if (ops_TheRunLog != 0) ops_TheRunLog->noteOutputFile(name);
     
     // Close the file temporarily to reopen it in SWMR write mode
     H5Fclose(file_id);

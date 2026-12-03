@@ -35,6 +35,11 @@
 #include<Matrix.h>
 #include<Vector.h>
 #include<ID.h>
+#include<OPS_Globals.h>
+#include<fstream>
+#include<stdint.h>
+#include<stdio.h>
+#include <RunLog.h>
 
 LinearSOE::LinearSOE(LinearSOESolver &theLinearSOESolver, int classtag)
     :MovableObject(classtag), theModel(0), theSolver(&theLinearSOESolver)
@@ -58,6 +63,7 @@ LinearSOE::~LinearSOE()
 int 
 LinearSOE::solve(void)
 {
+  RunLogTimer runLogSolve(0);
   if (theSolver != 0)
     return (theSolver->solve());
   else 

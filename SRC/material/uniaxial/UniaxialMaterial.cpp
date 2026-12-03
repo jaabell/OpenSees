@@ -42,6 +42,10 @@
 
 #include <TaggedObject.h>
 #include <MapOfTaggedObjects.h>
+#include <map>
+#include <string>
+#include <cstring>
+#include <cstdio>
 
 static MapOfTaggedObjects theUniaxialMaterialObjects;
 
@@ -75,6 +79,23 @@ UniaxialMaterial *OPS_getUniaxialMaterial(int tag) {
 // the model -- a later same-tag material silently took the first model's laws.
 // Defined in ASDConcrete1DMaterial.cpp (local extern: vanilla's hook idiom).
 extern void ladrunoAsdConcrete1DResetStorage(void);   // Ladruno #2044
+// class-type counts of the defined materials, for the optional run record (RunLog)
+void OPS_countUniaxialMaterialTypes(std::map<std::string, int> &counts)
+{
+  MapOfTaggedObjectsIter theObjects = theUniaxialMaterialObjects.getIter();
+  theObjects.reset();
+  TaggedObject *theObject;
+  while ((theObject = theObjects()) != 0) {
+    UniaxialMaterial *theMat = (UniaxialMaterial *)theObject;
+    const char *t = theMat->getClassType();
+    if (t == 0 || strcmp(t, "UnknownMovableObject") == 0) {
+      char buf[32];
+      snprintf(buf, sizeof(buf), "classTag:%d", theMat->getClassTag());
+      counts[buf]++;
+    } else
+      counts[t]++;
+  }
+}
 
 void OPS_clearAllUniaxialMaterial(void) {
   theUniaxialMaterialObjects.clearAll();

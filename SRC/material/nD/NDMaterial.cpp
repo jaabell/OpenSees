@@ -51,6 +51,10 @@
 #include <limits>   // Ladruno: quiet_NaN for getStressZZ default
 #include <TaggedObject.h>
 #include <MapOfTaggedObjects.h>
+#include <map>
+#include <string>
+#include <cstring>
+#include <cstdio>
 
 Matrix NDMaterial::errMatrix(1,1);
 Vector NDMaterial::errVector(1);
@@ -106,6 +110,23 @@ extern void ladrunoAsdConcrete3DResetStorage(void);    // Ladruno #2044
 // `wipe` is what returns the NEXT model to the elastic-stage default.
 // Defined in ManzariDafalias.cpp.
 extern void ladrunoManzariDafaliasResetStage(void);    // Ladruno #2444
+// class-type counts of the defined materials, for the optional run record (RunLog)
+void OPS_countNDMaterialTypes(std::map<std::string, int> &counts)
+{
+  MapOfTaggedObjectsIter theObjects = theNDMaterialObjects.getIter();
+  theObjects.reset();
+  TaggedObject *theObject;
+  while ((theObject = theObjects()) != 0) {
+    NDMaterial *theMat = (NDMaterial *)theObject;
+    const char *t = theMat->getClassType();
+    if (t == 0 || strcmp(t, "UnknownMovableObject") == 0) {
+      char buf[32];
+      snprintf(buf, sizeof(buf), "classTag:%d", theMat->getClassTag());
+      counts[buf]++;
+    } else
+      counts[t]++;
+  }
+}
 
 void OPS_clearAllNDMaterial(void)
 {

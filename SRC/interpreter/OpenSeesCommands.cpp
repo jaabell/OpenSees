@@ -41,6 +41,8 @@ UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 //
 
 #include "OpenSeesCommands.h"
+#include <RunLog.h>
+#include <string>
 #include <OPS_Globals.h>
 #include <elementAPI.h>
 #include <profiler/Profiler.h>           // Ladruno stack profiler (P5 command)
@@ -203,6 +205,7 @@ OpenSeesCommands::OpenSeesCommands(DL_Interpreter* interp)
     theMachineBroker = new MPI_MachineBroker(&theBroker, 0, 0);
     int rank = theMachineBroker->getPID();
     int np = theMachineBroker->getNP();
+    if (ops_TheRunLog != 0) ops_TheRunLog->setRank(rank, np);
     if (rank == 0) {
         theChannels = new Channel *[np-1];
         numChannels = np-1;
@@ -1481,6 +1484,7 @@ int OPS_System()
 
     const char* type = OPS_GetString();
     cmds->setSolverName(type);   // Ladruno: profiler run-header solver name
+    if (ops_TheRunLog != 0) ops_TheRunLog->noteOption("system", type);
 
     // create soe
     LinearSOE* theSOE = 0;
@@ -1629,6 +1633,7 @@ int OPS_Numberer()
     }
 
     const char* type = OPS_GetString();
+    if (ops_TheRunLog != 0) ops_TheRunLog->noteOption("numberer", type);
 
     // create numberer
     DOF_Numberer *theNumberer = 0;
@@ -1692,6 +1697,7 @@ int OPS_ConstraintHandler()
     }
 
     const char* type = OPS_GetString();
+    if (ops_TheRunLog != 0) ops_TheRunLog->noteOption("constraints", type);
 
     // create handler
     ConstraintHandler* theHandler = 0;
@@ -1751,6 +1757,14 @@ int OPS_CTest()
     }
 
     const char* type = OPS_GetString();
+    if (ops_TheRunLog != 0) {
+        double runLogTol = 0.0;
+        int runLogOne = 1;
+        bool runLogHasTol = strcmp(type, "FixedNumIter") != 0 &&
+            OPS_GetNumRemainingInputArgs() > 0 && OPS_GetDoubleInput(&runLogOne, &runLogTol) == 0;
+        OPS_ResetCurrentInputArg(2);
+        ops_TheRunLog->noteTest(type, runLogTol, runLogHasTol);
+    }
 
     // create ctest
     ConvergenceTest* theTest = 0;
@@ -1823,6 +1837,7 @@ int OPS_Integrator()
 
     const char* type = OPS_GetString();
     cmds->setIntegratorName(type);   // Ladruno: profiler run-header integrator name
+    if (ops_TheRunLog != 0) ops_TheRunLog->noteOption("integrator", type);
 
     // create integrator
     StaticIntegrator* si = 0;
@@ -2062,6 +2077,7 @@ int OPS_Algorithm()
 
     const char* type = OPS_GetString();
     cmds->setAlgorithmName(type);   // Ladruno: profiler run-header algorithm name
+    if (ops_TheRunLog != 0) ops_TheRunLog->noteOption("algorithm", type);
 
     // create algorithm
     EquiSolnAlgo* theAlgo = 0;
@@ -2133,6 +2149,7 @@ int OPS_Analysis() {
   }
 
   const char* type = OPS_GetString();
+  if (ops_TheRunLog != 0) ops_TheRunLog->noteOption("analysis", type);
   bool suppressWarnings = false;
   if (OPS_GetNumRemainingInputArgs() > 0) {
     const char* opt = OPS_GetString();
