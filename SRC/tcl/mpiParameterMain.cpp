@@ -220,6 +220,16 @@ extern int numChannels;
 extern int OPS_rank;
 extern int OPS_np;
 
+// sum / max / min over all ranks, for the optional run record
+static void runLogReduceMP(double *data, int n, int op)
+{
+  double *out = new double[n];
+  MPI_Op theOp = (op == 0) ? MPI_SUM : ((op == 1) ? MPI_MAX : MPI_MIN);
+  MPI_Allreduce(data, out, n, MPI_DOUBLE, theOp, MPI_COMM_WORLD);
+  for (int i = 0; i < n; i++) data[i] = out[i];
+  delete [] out;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -334,6 +344,10 @@ main(int argc, char **argv)
 //g3TclMain(argc, argv, TCL_LOCAL_APPINIT,OPS_rank, OPS_np);
 
   g3TclMain(numArg, args, TCL_LOCAL_APPINIT, OPS_rank, OPS_np);
+
+  // optional run record, if the script did not end with exit: all ranks reduce
+  if (ops_TheRunLog != 0)
+    ops_TheRunLog->finish("ok", runLogReduceMP);
 
   // some clean up to shut the remotes down if still running
   //  theDomain.clearAll();

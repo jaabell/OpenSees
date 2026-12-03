@@ -284,6 +284,7 @@ public:
   std::string dir;
   long long jobId, stepId;
   int rank, np;
+  bool scriptError;
   std::string interpreter, executable, mpi;
   std::string startUtc;
   double t0;
@@ -309,7 +310,7 @@ public:
   std::set<std::string> outputFiles;
   long long recorders;
 
-  RunLogImpl() : jobId(0), stepId(0), rank(0), np(1), t0(0), done(false), warned(false),
+  RunLogImpl() : jobId(0), stepId(0), rank(0), np(1), scriptError(false), t0(0), done(false), warned(false),
                  lastCheckpoint(0), segmentsMerged(0), cur(-1), callT0(0), stepT0Time(0),
                  callSteps(0), callRequested(0), solveOutside(0), ioOutside(0),
                  modelDomain(0), recorders(0) {}
@@ -756,11 +757,17 @@ bool RunLog::finished(void) const
   return impl->done;
 }
 
+void RunLog::noteScriptError(void)
+{
+  impl->scriptError = true;
+}
+
 void RunLog::finish(const char *exitStatus, ReduceFn reduce)
 {
   RunLogImpl &d = *impl;
   if (d.done) return;
   d.done = true;
+  if (d.scriptError && exitStatus != 0 && strcmp(exitStatus, "ok") == 0) exitStatus = "error";
   if (d.cur >= 0) analyzeEnd(-1, true);
   try {
     double wall = now() - d.t0;

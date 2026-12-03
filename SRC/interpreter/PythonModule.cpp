@@ -55,7 +55,7 @@ OPS_Stream *opserrPtr = &sserr;
 
 PythonModule::PythonModule()
         : wrapper(), cmds(this) {
-    if (ops_TheRunLog != 0) ops_TheRunLog->setFlavor("python", "OpenSeesPy", 0);
+    // does nothing
 }
 
 PythonModule::~PythonModule() {
@@ -539,6 +539,9 @@ PyMODINIT_FUNC
 initopensees(void)
 #endif
 {
+    // here, not in a constructor: moduledef is built during static
+    // initialization, possibly before the run record is set up
+    if (ops_TheRunLog != 0) ops_TheRunLog->setFlavor("python", "OpenSeesPy", 0);
 #if PY_MAJOR_VERSION >= 3
     PyObject *pymodule = PyModule_Create(&moduledef);
 #else
