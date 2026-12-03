@@ -1,7 +1,8 @@
 """ladrunoSnapshot with Ladruño concrete and steel: restore repeats the run bit for bit.
 
 Model (N, mm): a 100 x 100 x 300 column of three LadrunoBrick -formulation ssp
-elements in LadrunoConcrete3D (CDPM2, -autoRegularization), with a
+elements in LadrunoConcrete3D (CDPM2, -autoRegularization, with and without
+-implex) or ASDConcrete3D -implex, with a
 LadrunoUniaxialJ2 bar (CorotTruss) on each vertical edge. Base fixed; the top
 nodes carry an axial load and a cyclic lateral displacement path that cracks
 the concrete and yields the bars (their yield stress is set low for that).
@@ -27,7 +28,8 @@ SCRIPT = r'''
 import json, sys
 import opensees as ops
 
-implex = sys.argv[1] == "implex"
+mode = sys.argv[1]
+implex = mode == "implex"
 n1, m = 18, 18          # the path below has 36 steps
 
 ops.wipe()
@@ -43,10 +45,13 @@ def nid(i, j, k): return 1 + i + 2 * j + 4 * k
 for i in range(2):
     for j in range(2):
         ops.fix(nid(i, j, 0), 1, 1, 1)
-args = ["LadrunoConcrete3D", 1, 31030.0, 0.2, 42.8, 2.03, 0.1, 20.0, "-autoRegularization"]
-if implex:
-    args.append("-implex")
-ops.nDMaterial(*args)
+if mode == "asd":
+    ops.nDMaterial("ASDConcrete3D", 1, 31030.0, 0.2, "-fc", 42.8, "-ft", 2.03, "-implex")
+else:
+    args = ["LadrunoConcrete3D", 1, 31030.0, 0.2, 42.8, 2.03, 0.1, 20.0, "-autoRegularization"]
+    if implex:
+        args.append("-implex")
+    ops.nDMaterial(*args)
 # low yield stress so that the bars yield at these small drifts
 ops.uniaxialMaterial("LadrunoUniaxialJ2", 2, 200000.0, "-iso", "voce", 25.0, 15.0, 15.0, 500.0,
                      "-kin", 1, 3000.0, 20.0)
@@ -154,7 +159,7 @@ def run(mode):
 EXPECTED_COUNT = 3 * 17 + 12
 
 
-@pytest.mark.parametrize("mode", ["implicit", "implex"])
+@pytest.mark.parametrize("mode", ["implicit", "implex", "asd"])
 def test_restore_repeats_the_run_bitwise(mode):
     r, err = run(mode)
     assert r["maxBarStress"] > 25.0, "the bars should yield (test not nonlinear enough)"
