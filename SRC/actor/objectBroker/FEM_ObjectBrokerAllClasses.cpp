@@ -476,6 +476,8 @@
 #include "tetrahedron/FourNodeTetrahedron.h"
 #include "tetrahedron/TenNodeTetrahedron.h"
 #include "bezierTetrahedron/BezierTet10.h"
+#include "ladrunoBrick/LadrunoBrick.h"
+#include "ladrunoEmbeddedRebar/LadrunoEmbeddedRebar.h"
 
 #include "mvlem/MVLEM.h"		// Kristijan Kolozvari
 #include "mvlem/SFI_MVLEM.h"	// Kristijan Kolozvari
@@ -1084,6 +1086,12 @@ FEM_ObjectBrokerAllClasses::getNewElement(int classTag)
 
     case ELE_TAG_BezierTet10:
       return new BezierTet10();
+
+    case ELE_TAG_LadrunoBrick:
+      return new LadrunoBrick();
+
+    case ELE_TAG_LadrunoEmbeddedRebar:
+      return new LadrunoEmbeddedRebar();
 	
 	case ELE_TAG_PML2D:
 	  return new PML2D();

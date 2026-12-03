@@ -695,6 +695,18 @@ Element::addResistingForceToNodalReaction(int flag)
 
 // Default: no self-reported explicit critical time step; the per-element
 // eigensolve governs.
+int
+Element::getInterpolationWeights(const Vector &xi, Vector &N)
+{
+  return -1;
+}
+
+int
+Element::getInterpolationGradients(const Vector &xi, Matrix &dNdx)
+{
+  return -1;
+}
+
 double Element::getExplicitCriticalTimeStep(void)
 {
   return -1.0;

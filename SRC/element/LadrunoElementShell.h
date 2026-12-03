@@ -56,6 +56,7 @@
 #include <Element.h>
 #include <Response.h>
 #include <OPS_Stream.h>
+#include <classTags.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -179,6 +180,31 @@ inline void addNodalInertia(Vector &f, const Matrix &M, Node **nodes, int nen, i
       f(i) += M(i, i) * a(i);
   } else
     f.addMatrixVector(1.0, M, a, 1.0);
+}
+
+// Ladruno (WP-260b): true only for NDMaterial classes whose getInitialTangent() is
+// time- and state-invariant (immutable elastic constants unless changed through
+// setParameter). Pressure-dependent soils, stage-switched and wrapper materials are
+// excluded. (The LadrunoJ2 / LadrunoConcrete3D / LadrunoRCConcrete tags of the
+// Ladruno fork are not in this build.)
+inline bool hasConstantInitialTangent(const NDMaterial *mat)
+{
+  if (mat == 0)
+    return false;
+  switch (mat->getClassTag()) {
+    case ND_TAG_ElasticIsotropicThreeDimensional:
+    case ND_TAG_ElasticIsotropicPlaneStrain2d:
+    case ND_TAG_ElasticIsotropicPlaneStress2d:
+    case ND_TAG_ElasticIsotropicAxiSymm:
+    case ND_TAG_J2ThreeDimensional:
+    case ND_TAG_J2PlaneStrain:
+    case ND_TAG_J2PlaneStress:
+    case ND_TAG_J2AxiSymm:
+    case ND_TAG_ASDConcrete3DMaterial:
+      return true;
+    default:
+      return false;
+  }
 }
 
 // ---- response finalise (setResponse) ---------------------------------------

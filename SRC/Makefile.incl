@@ -107,6 +107,8 @@ FE_INCLUDES  = -I$(FE)/matrix \
             -I$(FE)/element \
             -I$(FE)/element/bezierTetrahedron \
             -I$(FE)/element/solidTransformation \
+            -I$(FE)/element/ladrunoBrick \
+            -I$(FE)/element/ladrunoEmbeddedRebar \
             -I$(FE)/element/absorbentBoundaries \
             -I$(FE)/element/UP_ucdavis \
 	       -I$(FE)/element/surfaceLoad \

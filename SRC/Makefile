@@ -678,6 +678,12 @@ ELE_LIBS   =  $(FE)/element/Element.o \
 	$(FE)/element/bezierTetrahedron/BezierTet10.o \
 	$(FE)/element/bezierTetrahedron/OPS_BezierTet10.o \
 	$(FE)/element/solidTransformation/SolidTransformationLinear.o \
+	$(FE)/element/solidTransformation/SolidTransformationCorot.o \
+	$(FE)/element/ladrunoBrick/LadrunoBrick.o \
+	$(FE)/element/ladrunoBrick/OPS_LadrunoBrick.o \
+	$(FE)/element/ladrunoEmbeddedRebar/LadrunoEmbeddedRebar.o \
+	$(FE)/element/ladrunoEmbeddedRebar/OPS_LadrunoEmbeddedRebar.o \
+	$(FE)/element/ladrunoEmbeddedRebar/LadrunoEmbeddedKernel.o \
 	$(FE)/element/absorbentBoundaries/LysmerTriangle.o \
 	$(FE)/element/absorbentBoundaries/ASDAbsorbingBoundary2D.o \
 	$(FE)/element/absorbentBoundaries/ASDAbsorbingBoundary3D.o \
