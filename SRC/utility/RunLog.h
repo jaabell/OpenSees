@@ -36,6 +36,8 @@ public:
   // executable flavour and MPI rank, from the main programs
   void setFlavor(const char *interpreter, const char *executable, const char *mpi);
   void setRank(int rank, int np);
+  // the main script stopped with an error (the Tcl interpreter exits 0 anyway)
+  void noteScriptError(void);
 
   // analyze() of StaticAnalysis / DirectIntegrationAnalysis /
   // VariableTimeStepDirectIntegrationAnalysis

@@ -64,6 +64,7 @@ terms specified in this license.
 ** ****************************************************************** */
 
 
+#include <RunLog.h>
 #include <string.h>
 
 #ifndef _WIN32
@@ -521,6 +522,7 @@ g3TclMain(int argc, char **argv, Tcl_AppInitProc * appInitProc, int rank, int np
 	  Tcl_WriteChars(errChannel, "\n", 1);
 	}
 	exitCode = 1;
+	if (ops_TheRunLog != 0) ops_TheRunLog->noteScriptError();
       }
       goto done;
     }
