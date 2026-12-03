@@ -179,6 +179,7 @@ extern void *OPS_ConcreteZBH_original(void);
 extern void *OPS_ConcreteZBH_fitted(void);
 extern void *OPS_ConcreteZBH_smoothed(void);
 extern void *OPS_Steel4(void);
+extern void *OPS_LadrunoUniaxialJ2(void);
 extern void *OPS_PySimple3(void);
 extern void *OPS_BoucWenMaterial(void);
 extern void *OPS_BoucWenOriginal(void);
@@ -381,6 +382,14 @@ TclModelBuilderUniaxialMaterialCommand (ClientData clientData, Tcl_Interp *inter
       if (theMat != 0) 
 	theMaterial = (UniaxialMaterial *)theMat;
       else 
+	return TCL_ERROR;
+
+    }
+    if (strcmp(argv[1],"LadrunoUniaxialJ2") == 0) {
+      void *theMat = OPS_LadrunoUniaxialJ2();
+      if (theMat != 0)
+	theMaterial = (UniaxialMaterial *)theMat;
+      else
 	return TCL_ERROR;
 
     }

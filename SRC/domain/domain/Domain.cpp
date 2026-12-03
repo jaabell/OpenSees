@@ -86,6 +86,7 @@
 
 #include <DomainModalProperties.h>
 #include <RunLog.h>
+#include <LadrunoMaterialStatus.h>
 
 //
 // global variables
@@ -2210,6 +2211,19 @@ Domain::commit(void)
     ElementIter &theElemIter = this->getElements();    
     while ((elePtr = theElemIter()) != 0) {
       elePtr->commitState();
+    }
+
+    // A material that cannot integrate the step it is asked to commit
+    // declares it through ladrunoNoteCommitRefusal (LadrunoConcrete3D); the
+    // commit is then invalid and the step fails. No other material declares
+    // one, so for them this is one integer compare per commit.
+    if (ladrunoPendingCommitRefusals() > 0) {
+      const int nRefused = ladrunoPendingCommitRefusals();
+      ladrunoClearCommitRefusals();
+      opserr << "Domain::commit() - " << nRefused
+             << " integration point(s) refused this commit (the material could not"
+                " integrate the step); the commit is invalid and the step fails\n";
+      return -1;
     }
 
     // commit the path-dependent contact pair state with the model, whatever

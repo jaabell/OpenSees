@@ -315,6 +315,8 @@
 #include "InitStrainNDMaterial.h"
 #include "LogStrainNDMaterial.h"
 #include "LogStrain2D.h"
+#include "LadrunoConcrete3D.h"
+#include "LadrunoUniaxialJ2.h"
 #include "InitDefGradNDMaterial.h"
 #include "StagedStrainNDMaterial.h"
 #include "MinMaxNDMaterial.h"
@@ -1892,6 +1894,9 @@ FEM_ObjectBrokerAllClasses::getNewUniaxialMaterial(int classTag)
 	case MAT_TAG_RambergOsgoodSteel:  
 	     return new RambergOsgoodSteel();	     	     
 
+	case MAT_TAG_LadrunoUniaxialJ2:
+	     return new LadrunoUniaxialJ2();
+
 	case MAT_TAG_SteelFractureDI:
 		return new SteelFractureDI();
 
@@ -2506,6 +2511,9 @@ FEM_ObjectBrokerAllClasses::getNewNDMaterial(int classTag)
 
   case ND_TAG_LogStrain2D:
       return new LogStrain2D();
+
+  case ND_TAG_LadrunoConcrete3D:
+      return new LadrunoConcrete3D();
 
   case ND_TAG_InitDefGradNDMaterial:
       return new InitDefGradNDMaterial();

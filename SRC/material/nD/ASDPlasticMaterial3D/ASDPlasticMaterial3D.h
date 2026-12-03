@@ -872,13 +872,18 @@ public:
             else if (strcmp(argv[0], "zeroShearStress") == 0) {
                 return param.addObject(24, this);
             }
-            // ladrunoSaveState / ladrunoRestoreState (ladrunoSnapshot): keep an
-            // in-memory copy of the committed state, and return to it later
-            else if (strcmp(argv[0], "ladrunoSaveState") == 0) {
-                return param.addObject(25, this);
-            }
-            else if (strcmp(argv[0], "ladrunoRestoreState") == 0) {
-                return param.addObject(26, this);
+            // ladrunoSaveState / ladrunoRestoreState / ladrunoClearState [slot]
+            // (ladrunoSnapshot): keep named in-memory copies of the committed
+            // state, return to one later, or forget it (no slot: the default one)
+            else if (strcmp(argv[0], "ladrunoSaveState") == 0 ||
+                     strcmp(argv[0], "ladrunoRestoreState") == 0 ||
+                     strcmp(argv[0], "ladrunoClearState") == 0) {
+                saved_slot = (argc > 1) ? argv[1] : "";
+                if (strcmp(argv[0], "ladrunoSaveState") == 0)
+                    return param.addObject(25, this);
+                if (strcmp(argv[0], "ladrunoRestoreState") == 0)
+                    return param.addObject(26, this);
+                return param.addObject(27, this);
             }
             // Elastic stage switch (0 = elastic only, 1 = elastoplastic).
             // updateMaterialStage -material $tag (MaterialStageParameter passes
@@ -1030,31 +1035,40 @@ public:
             }
             return 0;
         }
-        else if (responseID == 25) { // ladrunoSaveState: copy of the committed state
-            if (!saved_state)
-                saved_state.reset(new SavedState);
-            saved_state->stress = CommitStress;
-            saved_state->strain = CommitStrain;
-            saved_state->plastic_strain = CommitPlastic_Strain;
-            saved_state->stiffness = Stiffness;
-            saved_state->iv = iv_storage;
-            saved_state->first_step = first_step;
-            saved_state->stress_set_externally = stress_set_externally;
+        else if (responseID == 25) { // ladrunoSaveState [slot]: copy of the committed state
+            if (!saved_states)
+                saved_states.reset(new std::map<std::string, SavedState>);
+            SavedState &saved = (*saved_states)[saved_slot];
+            saved.stress = CommitStress;
+            saved.strain = CommitStrain;
+            saved.plastic_strain = CommitPlastic_Strain;
+            saved.stiffness = Stiffness;
+            saved.iv = iv_storage;
+            saved.first_step = first_step;
+            saved.stress_set_externally = stress_set_externally;
             return 0;
         }
-        else if (responseID == 26) { // ladrunoRestoreState: back to the copy
-            if (!saved_state) {
-                opserr << "ASDPlasticMaterial3D (tag " << ASDP_TAG << ") ladrunoRestoreState: no saved state\n";
+        else if (responseID == 26) { // ladrunoRestoreState [slot]: back to the copy
+            typename std::map<std::string, SavedState>::const_iterator it;
+            if (!saved_states || (it = saved_states->find(saved_slot)) == saved_states->end()) {
+                opserr << "ASDPlasticMaterial3D (tag " << ASDP_TAG << ") ladrunoRestoreState: no saved state '"
+                       << saved_slot.c_str() << "'\n";
                 return -1;
             }
-            CommitStress = TrialStress = saved_state->stress;
-            CommitStrain = TrialStrain = saved_state->strain;
-            CommitPlastic_Strain = TrialPlastic_Strain = saved_state->plastic_strain;
-            Stiffness = saved_state->stiffness;
-            iv_storage = saved_state->iv;
+            const SavedState &saved = it->second;
+            CommitStress = TrialStress = saved.stress;
+            CommitStrain = TrialStrain = saved.strain;
+            CommitPlastic_Strain = TrialPlastic_Strain = saved.plastic_strain;
+            Stiffness = saved.stiffness;
+            iv_storage = saved.iv;
             iv_storage.revert_all();
-            first_step = saved_state->first_step;
-            stress_set_externally = saved_state->stress_set_externally;
+            first_step = saved.first_step;
+            stress_set_externally = saved.stress_set_externally;
+            return 0;
+        }
+        else if (responseID == 27) { // ladrunoClearState [slot]: forget the copy
+            if (saved_states)
+                saved_states->erase(saved_slot);
             return 0;
         }
         else if (responseID == 22) { // updateMaterialStage -material: all instances of this tag
@@ -4486,14 +4500,16 @@ protected:
 
     std::string current_parameter_name; // Stores the most recent parameter name from setParameter
 
-    // committed state kept by ladrunoSaveState (allocated on first use)
+    // committed states kept by ladrunoSaveState, by slot name (allocated on
+    // first use); saved_slot is the slot named in the last setParameter
     struct SavedState {
         VoigtVector stress, strain, plastic_strain;
         VoigtMatrix stiffness;
         iv_storage_t iv;
         bool first_step, stress_set_externally;
     };
-    std::unique_ptr<SavedState> saved_state;
+    std::unique_ptr<std::map<std::string, SavedState>> saved_states;
+    std::string saved_slot;
 
 protected:
 

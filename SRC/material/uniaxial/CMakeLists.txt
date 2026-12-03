@@ -175,6 +175,7 @@ target_sources(OPS_Material
       Steel02Thermal.cpp
       Steel03.cpp
       Steel4.cpp
+      LadrunoUniaxialJ2.cpp
       SteelBRB.cpp
       SteelECThermal.cpp
       SteelFractureDI.cpp
@@ -305,6 +306,8 @@ target_sources(OPS_Material
       Steel02Thermal.h
       Steel03.h
       Steel4.h
+      LadrunoUniaxialJ2.h
+      LadrunoUniaxialJ2Kernel.h
       SteelBRB.h
       SteelECThermal.h
       SteelMP.h

@@ -147,6 +147,7 @@ LadrunoBrick::LadrunoBrick()
    alpha(9), alphaCommit(9), easJ0inv(3, 3), easJ0det(0.0), easDegenerate(false)   // Ladruno — eas state
 {
   for (int i = 0; i < 8; i++) { hgShadow[i] = 0; hgShadowDmg[i] = 0; bvCdCache[i] = 0.0; bvRhoCache[i] = 0.0; bvCdValid[i] = false; }   // Ladruno (C3a, WP-260b)
+  snap = 0;   // ladrunoSnapshot copies (allocated on first use)
   B.Zero();
   alpha.Zero();
   alphaCommit.Zero();
@@ -198,6 +199,7 @@ LadrunoBrick::LadrunoBrick(int tag,
    alpha(9), alphaCommit(9), easJ0inv(3, 3), easJ0det(0.0), easDegenerate(false)   // Ladruno — eas state
 {
   for (int i = 0; i < 8; i++) { hgShadow[i] = 0; hgShadowDmg[i] = 0; bvCdCache[i] = 0.0; bvRhoCache[i] = 0.0; bvCdValid[i] = false; }   // Ladruno (C3a, WP-260b)
+  snap = 0;   // ladrunoSnapshot copies (allocated on first use)
   alpha.Zero();
   alphaCommit.Zero();
 
@@ -251,6 +253,7 @@ LadrunoBrick::LadrunoBrick(int tag,
 //destructor
 LadrunoBrick::~LadrunoBrick()
 {
+  if (snap != 0) delete snap;
   for (int i = 0; i < 8; i++) {
     if (materialPointers[i]) delete materialPointers[i];
   }
@@ -4481,6 +4484,19 @@ LadrunoBrick::setParameter(const char **argv, int argc, Parameter &param)
   int res = -1;
   if (argc < 1) return -1;
 
+  // ladrunoSnapshot (ladrunoSaveState / ladrunoRestoreState / ladrunoClearState
+  // [slot]): the element's own committed state, every material point and the
+  // hourglass shadow copies (whose damage drives the stabilization stiffness).
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp != 0) {
+    res = param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+    LadrunoShell::forwardToMaterials(materialPointers, 8, argv, argc, param);
+    for (int i = 0; i < 8; i++)
+      if (hgShadow[i] != 0)
+        hgShadow[i]->setParameter(argv, argc, param);
+    return res;
+  }
+
   // Ladruno (WP-274): `corotTangent` (1 consistent / 0 v2.0) is element-only and
   // always claimed, so `-geom` other than corot is refused BY NAME in
   // updateParameter. The umbrella `exactTangent` is claimed at the element only
@@ -4533,6 +4549,44 @@ LadrunoBrick::updateParameter(int parameterID, Information &info)
 {
   int res = -1;
   int matRes = res;
+
+  const int snapId0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap != 0 && parameterID > snapId0 && parameterID <= snapId0 + 3) {
+    if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+      SnapSaved &s = snap->saveSlot();
+      s.hgOmegaShadow = hgOmegaShadow;
+      s.hgDissipated = hgDissipated;
+      s.hgPrevValid = hgPrevValid;
+      for (int i = 0; i < 24; i++) s.uPrevCommit[i] = uPrevCommit[i];
+      for (int g = 0; g < 8; g++)
+        for (int c = 0; c < 6; c++)
+          s.hypoFeedCommit[g][c] = hypoFeedCommit[g][c];
+      s.alphaCommit = alphaCommit;
+      return 0;
+    }
+    if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+      const SnapSaved *s = snap->find();
+      if (s == 0) {
+        opserr << "LadrunoBrick " << this->getTag() << " ladrunoRestoreState: no saved state '"
+               << snap->slot().c_str() << "'\n";
+        return -1;
+      }
+      hgOmegaShadow = hgOmegaTrial = s->hgOmegaShadow;
+      hgDissipated = s->hgDissipated;
+      hgPrevValid = s->hgPrevValid;
+      for (int i = 0; i < 24; i++) uPrevCommit[i] = s->uPrevCommit[i];
+      for (int g = 0; g < 8; g++)
+        for (int c = 0; c < 6; c++)
+          hypoFeedCommit[g][c] = hypoFeed[g][c] = s->hypoFeedCommit[g][c];
+      if (s->alphaCommit.Size() == alphaCommit.Size()) {
+        alphaCommit = s->alphaCommit;
+        alpha = alphaCommit;
+      }
+      return 0;
+    }
+    snap->clear();
+    return 0;
+  }
 
   if (parameterID == res)
     return -1;
