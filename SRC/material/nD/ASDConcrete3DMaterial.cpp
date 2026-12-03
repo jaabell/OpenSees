@@ -2057,6 +2057,13 @@ int ASDConcrete3DMaterial::recvSelf(int commitTag, Channel & theChannel, FEM_Obj
 
 int ASDConcrete3DMaterial::setParameter(const char** argv, int argc, Parameter& param)
 {
+	// Ladruno: ladrunoSnapshot (ladrunoSaveState / ladrunoRestoreState / ladrunoClearState [slot])
+	{
+		int op = LadrunoStateSlots<SnapSaved>::claim(snap.p, argv, argc);
+		if (op != 0)
+			return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + op, this);
+	}
+
 	// 1000 - elasticity & mass
 	if (strcmp(argv[0], "E") == 0) {
 		param.setValue(E);
@@ -2101,6 +2108,49 @@ int ASDConcrete3DMaterial::setParameter(const char** argv, int argc, Parameter& 
 
 int ASDConcrete3DMaterial::updateParameter(int parameterID, Information& info)
 {
+	// Ladruno: ladrunoSnapshot. The copy is the whole state, trial included: after a
+	// commit the trial variables hold the implicit solution and the tangent the next
+	// step starts from, so restoring both repeats the continued run exactly.
+	{
+		const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+		if (snap.p != nullptr && parameterID > id0 && parameterID <= id0 + 3) {
+			if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+				SnapSaved& s = snap.p->saveSlot();
+				s.svt = svt; s.svt_commit = svt_commit; s.svt_commit_old = svt_commit_old;
+				s.svc = svc; s.svc_commit = svc_commit; s.svc_commit_old = svc_commit_old;
+				s.dtime_n = dtime_n; s.dtime_n_commit = dtime_n_commit; s.dtime_0 = dtime_0;
+				s.dtime_is_user_defined = dtime_is_user_defined; s.commit_done = commit_done;
+				s.implex_error = implex_error; s.PT_commit = PT_commit; s.R_commit = R_commit;
+				s.strain = strain; s.strain_commit = strain_commit; s.stress = stress;
+				s.stress_eff = stress_eff; s.stress_eff_commit = stress_eff_commit; s.C = C;
+				s.dt_bar = dt_bar; s.dc_bar = dc_bar;
+				s.iso_crack_normal = iso_crack_normal; s.iso_crush_normal = iso_crush_normal;
+				s.xt_max = xt_max; s.xt_max_commit = xt_max_commit; s.xc_max = xc_max; s.xc_max_commit = xc_max_commit;
+				return 0;
+			}
+			if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+				const SnapSaved* s = snap.p->find();
+				if (s == nullptr) {
+					opserr << "ASDConcrete3D (tag " << getTag() << ") ladrunoRestoreState: no saved state '"
+						<< snap.p->slot().c_str() << "'\n";
+					return -1;
+				}
+				svt = s->svt; svt_commit = s->svt_commit; svt_commit_old = s->svt_commit_old;
+				svc = s->svc; svc_commit = s->svc_commit; svc_commit_old = s->svc_commit_old;
+				dtime_n = s->dtime_n; dtime_n_commit = s->dtime_n_commit; dtime_0 = s->dtime_0;
+				dtime_is_user_defined = s->dtime_is_user_defined; commit_done = s->commit_done;
+				implex_error = s->implex_error; PT_commit = s->PT_commit; R_commit = s->R_commit;
+				strain = s->strain; strain_commit = s->strain_commit; stress = s->stress;
+				stress_eff = s->stress_eff; stress_eff_commit = s->stress_eff_commit; C = s->C;
+				dt_bar = s->dt_bar; dc_bar = s->dc_bar;
+				iso_crack_normal = s->iso_crack_normal; iso_crush_normal = s->iso_crush_normal;
+				xt_max = s->xt_max; xt_max_commit = s->xt_max_commit; xc_max = s->xc_max; xc_max_commit = s->xc_max_commit;
+				return 0;
+			}
+			snap.p->clear();
+			return 0;
+		}
+	}
 	switch (parameterID) {
 		// 1000 - elasticity & mass
 	case 1000:

@@ -37,6 +37,7 @@
 #include <memory>
 #include <vector>
 #include <map>
+#include <LadrunoStateSlots.h>
 
 class ASDConcrete3DMaterial : public NDMaterial 
 {
@@ -433,6 +434,32 @@ private:
 	double xt_max_commit = 0.0;
 	double xc_max = 0.0;
 	double xc_max_commit = 0.0;
+	// ladrunoSnapshot (Ladruno): named copies of the whole state (trial and
+	// committed, IMPL-EX history included), taken right after a commit
+	struct SnapSaved {
+		CrackPlanes svt, svt_commit, svt_commit_old;
+		CrackPlanes svc, svc_commit, svc_commit_old;
+		double dtime_n = 0.0, dtime_n_commit = 0.0, dtime_0 = 0.0;
+		bool dtime_is_user_defined = false, commit_done = false;
+		double implex_error = 0.0;
+		Matrix PT_commit = Matrix(6, 6);
+		double R_commit = 0.0;
+		Vector strain = Vector(6), strain_commit = Vector(6), stress = Vector(6);
+		Vector stress_eff = Vector(6), stress_eff_commit = Vector(6);
+		Matrix C = Matrix(6, 6);
+		double dt_bar = 0.0, dc_bar = 0.0;
+		Vector iso_crack_normal = Vector(3), iso_crush_normal = Vector(3);
+		double xt_max = 0.0, xt_max_commit = 0.0, xc_max = 0.0, xc_max_commit = 0.0;
+	};
+	// owner of the copies; a copy of the material (getCopy) starts without any
+	struct SnapHolder {
+		LadrunoStateSlots<SnapSaved>* p = nullptr;
+		SnapHolder() {}
+		SnapHolder(const SnapHolder&) : p(nullptr) {}
+		SnapHolder& operator=(const SnapHolder&) { return *this; }
+		~SnapHolder() { delete p; }
+	};
+	SnapHolder snap;
 };
 
 #endif
