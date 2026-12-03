@@ -83,6 +83,7 @@
 #include <FEM_ObjectBroker.h>
 
 #include <DomainModalProperties.h>
+#include <RunLog.h>
 
 //
 // global variables
@@ -2137,6 +2138,7 @@ Domain::setRayleighDampingFactors(double alphaM, double betaK, double betaK0, do
 int
 Domain::record(bool fromAnalysis)
 {
+  RunLogTimer runLogIO(1);
   int res = 0;
 
   // invoke record on all recorders
@@ -2173,9 +2175,12 @@ Domain::commit(void)
     dT = 0.0;
 
     // invoke record on all recorders
-    for (int i=0; i<numRecorders; i++)
-      if (theRecorders[i] != 0)
-	theRecorders[i]->record(commitTag, currentTime);
+    {
+      RunLogTimer runLogIO(1);
+      for (int i=0; i<numRecorders; i++)
+	if (theRecorders[i] != 0)
+	  theRecorders[i]->record(commitTag, currentTime);
+    }
 
     // update the commitTag
     commitTag++;
@@ -2604,6 +2609,7 @@ Domain::addRecorder(Recorder &theRecorder)
     opserr << "Domain::addRecorder() - recorder could not be added\n";
     return -1;
   }
+  if (ops_TheRunLog != 0) ops_TheRunLog->noteRecorder();
 
   for (int i=0; i<numRecorders; i++) {
     if (theRecorders[i] == 0) {

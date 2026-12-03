@@ -82,6 +82,7 @@ terms specified in this license.
  */
 
 extern "C" {
+#include <RunLog.h>
 #include <tcl.h>
 }
 
@@ -190,6 +191,7 @@ main(int argc, char **argv)
 
   OPS_rank = theMachineBroker->getPID();
   OPS_np = theMachineBroker->getNP();
+  if (ops_TheRunLog != 0) ops_TheRunLog->setRank(OPS_rank, OPS_np);
 
   //
   // depending on rank we do something

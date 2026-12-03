@@ -139,6 +139,7 @@ DirectIntegrationAnalysis::clearAll(void)
 
 #include <NodeIter.h>
 #include <Node.h>
+#include <RunLog.h>
 
 int 
 DirectIntegrationAnalysis::initialize(void)
@@ -168,6 +169,7 @@ int
 DirectIntegrationAnalysis::analyze(int numSteps, double dT, bool flush)
 {
   int result = 0;
+  RunLogAnalyzeScope runLogScope("Transient", this->getDomainPtr(), numSteps);
 
   for (int i=0; i<numSteps; i++) {
     result = this->analyzeStep(dT);
@@ -175,7 +177,7 @@ DirectIntegrationAnalysis::analyze(int numSteps, double dT, bool flush)
       if (numSubLevels != 0)
 	result = this->analyzeSubLevel(1, dT);
       if (result < 0)
-	return result;
+	return runLogScope.done(result);
     }
   }
 
@@ -184,7 +186,7 @@ DirectIntegrationAnalysis::analyze(int numSteps, double dT, bool flush)
     the_Domain->flushRecorders();
   }
 
-  return result;
+  return runLogScope.done(result);
 }
 
 int 
@@ -210,6 +212,7 @@ DirectIntegrationAnalysis::analyzeStep(double dT)
     }	
   }
   
+  if (ops_TheRunLog != 0) ops_TheRunLog->stepBegin(the_Domain->getCurrentTime());
   if (theIntegrator->newStep(dT) < 0) {
     opserr << "DirectIntegrationAnalysis::analyze() - the Integrator failed";
     opserr << " at time " << the_Domain->getCurrentTime() << endln;
@@ -219,6 +222,9 @@ DirectIntegrationAnalysis::analyzeStep(double dT)
   }
   
   result = theAlgorithm->solveCurrentStep();
+  if (ops_TheRunLog != 0)
+    ops_TheRunLog->stepEnd(result, (theAlgorithm->getConvergenceTest() != 0 ? theAlgorithm->getConvergenceTest()->getNumTests() : 1),
+			   the_Domain->getCurrentTime(), theAnalysisModel->getNumEqn());
   if (result < 0) {
     opserr << "DirectIntegrationAnalysis::analyze() - the Algorithm failed";
     opserr << " at time " << the_Domain->getCurrentTime() << endln;

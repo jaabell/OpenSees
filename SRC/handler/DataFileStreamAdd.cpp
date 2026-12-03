@@ -33,6 +33,7 @@
 #include <Channel.h>
 #include <Message.h>
 #include <Matrix.h>
+#include <RunLog.h>
 
 using std::cerr;
 using std::ios;
@@ -176,8 +177,10 @@ DataFileStreamAdd::open(void)
     std::cerr << " - could not open file " << fileName << std::endl;
     fileOpen = 0;
     return -1;
-  } else
+  } else {
     fileOpen = 1;
+    if (ops_TheRunLog != 0) ops_TheRunLog->noteOutputFile(fileName);
+  }
 
   if (doScientific == true)
     theFile << std::scientific;

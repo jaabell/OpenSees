@@ -81,6 +81,7 @@ terms specified in this license.
 
  */
 
+#include <RunLog.h>
 #include <mpi.h>
 
 extern "C" {
@@ -229,6 +230,7 @@ main(int argc, char **argv)
 
   OPS_rank = theMachine.getPID();
   OPS_np = theMachine.getNP();
+  if (ops_TheRunLog != 0) ops_TheRunLog->setRank(OPS_rank, OPS_np);
 
   if (OPS_rank == 0) {
     OPS_theChannels = new Channel *[OPS_np-1];

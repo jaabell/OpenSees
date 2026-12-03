@@ -582,6 +582,8 @@ static Timer *theTimer = 0;
 
 #include <FileStream.h>
 #include <SimulationInformation.h>
+#include <RunLog.h>
+#include <vector>
 SimulationInformation simulationInfo;
 SimulationInformation *theSimulationInfoPtr = 0;
 
@@ -801,9 +803,41 @@ int Tcl_InterpOpenSeesObjCmd(ClientData clientData,  Tcl_Interp *interp, int obj
 }
 
 
+#if defined(_PARALLEL_INTERPRETERS)
+// sum / max / min over all ranks, for the optional run record
+static void runLogReduce(double *data, int n, int op)
+{
+  std::vector<double> out(n);
+  MPI_Op theOp = (op == 0) ? MPI_SUM : ((op == 1) ? MPI_MAX : MPI_MIN);
+  MPI_Allreduce(data, out.data(), n, MPI_DOUBLE, theOp, MPI_COMM_WORLD);
+  for (int i = 0; i < n; i++) data[i] = out[i];
+}
+#endif
+
 int OpenSeesAppInit(Tcl_Interp *interp) {
 
   ops_TheActiveDomain = &theDomain;
+
+  if (ops_TheRunLog != 0) {
+    const char *runLogMPI = 0;
+#if defined(_PARALLEL_PROCESSING) || defined(_PARALLEL_INTERPRETERS)
+#if defined(OMPI_MAJOR_VERSION)
+    static char runLogMPIName[64];
+    snprintf(runLogMPIName, sizeof(runLogMPIName), "openmpi %d.%d.%d",
+             OMPI_MAJOR_VERSION, OMPI_MINOR_VERSION, OMPI_RELEASE_VERSION);
+    runLogMPI = runLogMPIName;
+#else
+    runLogMPI = "mpi";
+#endif
+#endif
+#if defined(_PARALLEL_PROCESSING)
+    ops_TheRunLog->setFlavor("tcl", "OpenSeesSP", runLogMPI);
+#elif defined(_PARALLEL_INTERPRETERS)
+    ops_TheRunLog->setFlavor("tcl", "OpenSeesMP", runLogMPI);
+#else
+    ops_TheRunLog->setFlavor("tcl", "OpenSees", runLogMPI);
+#endif
+  }
 
   //
   // redo puts command so we can capture puts into std:cerr
@@ -2558,6 +2592,7 @@ int
 specifyAnalysis(ClientData clientData, Tcl_Interp *interp, int argc, 
 		TCL_Char **argv)
 {
+  if (ops_TheRunLog != 0 && argc > 1) ops_TheRunLog->noteOption("analysis", argv[1]);
     // make sure at least one other argument to contain type of system
     if (argc < 2) {
 	opserr << "WARNING need to specify an analysis type (Static, Transient)\n";
@@ -3092,6 +3127,7 @@ static ExternalClassFunction *theExternalAlgorithmCommands = NULL;
 int 
 specifySOE(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
 {
+  if (ops_TheRunLog != 0 && argc > 1) ops_TheRunLog->noteOption("system", argv[1]);
   // make sure at least one other argument to contain type of system
   if (argc < 2) {
       opserr << "WARNING need to specify a model type \n";
@@ -3795,6 +3831,7 @@ specifySOE(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
 int 
 specifyNumberer(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
 {
+  if (ops_TheRunLog != 0 && argc > 1) ops_TheRunLog->noteOption("numberer", argv[1]);
   // make sure at least one other argument to contain numberer
   if (argc < 2) {
       opserr << "WARNING need to specify a Nemberer type \n";
@@ -3862,6 +3899,7 @@ int
 specifyConstraintHandler(ClientData clientData, Tcl_Interp *interp, int argc, 
 			 TCL_Char **argv)
 {
+  if (ops_TheRunLog != 0 && argc > 1) ops_TheRunLog->noteOption("constraints", argv[1]);
   // make sure at least one other argument to contain numberer
   if (argc < 2) {
       opserr << "WARNING need to specify a Nemberer type \n";
@@ -3939,6 +3977,7 @@ int
 specifyAlgorithm(ClientData clientData, Tcl_Interp *interp, int argc, 
 		 TCL_Char **argv)
 {
+  if (ops_TheRunLog != 0 && argc > 1) ops_TheRunLog->noteOption("algorithm", argv[1]);
   // make sure at least one other argument to contain numberer
   if (argc < 2) {
       opserr << "WARNING need to specify an Algorithm type \n";
@@ -4106,6 +4145,12 @@ int
 specifyCTest(ClientData clientData, Tcl_Interp *interp, int argc, 
 	     TCL_Char **argv)
 {
+  if (ops_TheRunLog != 0 && argc > 1) {
+    double runLogTol = 0.0;
+    bool runLogHasTol = argc > 2 && strcmp(argv[1], "FixedNumIter") != 0 &&
+      Tcl_GetDouble(0, argv[2], &runLogTol) == TCL_OK;
+    ops_TheRunLog->noteTest(argv[1], runLogTol, runLogHasTol);
+  }
   // make sure at least one other argument to contain numberer
   if (argc < 2) {
       opserr << "WARNING need to specify a ConvergenceTest Type type \n";
@@ -4339,6 +4384,7 @@ int
 specifyIntegrator(ClientData clientData, Tcl_Interp *interp, int argc, 
 		  TCL_Char **argv)
 {
+  if (ops_TheRunLog != 0 && argc > 1) ops_TheRunLog->noteOption("integrator", argv[1]);
 
     OPS_ResetInputNoBuilder(clientData, interp, 2, argc, argv, &theDomain);
 
@@ -9631,6 +9677,16 @@ const char * getInterpPWD(Tcl_Interp *interp) {
 int 
 OpenSeesExit(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
 {
+  // optional run record: written before the domain is cleared and MPI ends
+  if (ops_TheRunLog != 0) {
+    const char *runLogExit = (argc > 1 && atoi(argv[1]) != 0) ? "error" : "ok";
+#if defined(_PARALLEL_INTERPRETERS)
+    ops_TheRunLog->finish(runLogExit, runLogReduce);
+#else
+    ops_TheRunLog->finish(runLogExit);
+#endif
+  }
+
   theDomain.clearAll();
 
 #ifdef _PARALLEL_PROCESSING
