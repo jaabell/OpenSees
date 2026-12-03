@@ -188,6 +188,8 @@ extern void *OPS_TenNodeTetrahedronStd(void);
 extern void *OPS_TenNodeTetrahedronThermal(void);
 extern void *OPS_ThermalBoundaryTri6(void);
 extern void *OPS_BezierTet10(void);
+extern void *OPS_LadrunoBrick(void);
+extern void *OPS_LadrunoEmbeddedRebar(void);
 extern void *OPS_LysmerTriangle(void);
 extern void *OPS_ASDAbsorbingBoundary2D(void); // Massimo Petracca (ASDEA)
 extern void *OPS_ASDAbsorbingBoundary3D(void); // Massimo Petracca (ASDEA)
@@ -1581,6 +1583,28 @@ TclModelBuilderElementCommand(ClientData clientData, Tcl_Interp *interp,
 
   else if (strcmp(argv[1], "BezierTet10") == 0 || strcmp(argv[1], "bezierTet10") == 0) {
       void *theEle = OPS_BezierTet10();
+      if (theEle != 0)
+        theElement = (Element*)theEle;
+      else {
+        opserr<<"tclelementcommand -- unable to create element of type : "
+            <<argv[1]<<endln;
+        return TCL_ERROR;
+      }
+  }
+
+  else if (strcmp(argv[1], "LadrunoBrick") == 0 || strcmp(argv[1], "ladrunoBrick") == 0) {
+      void *theEle = OPS_LadrunoBrick();
+      if (theEle != 0)
+        theElement = (Element*)theEle;
+      else {
+        opserr<<"tclelementcommand -- unable to create element of type : "
+            <<argv[1]<<endln;
+        return TCL_ERROR;
+      }
+  }
+
+  else if (strcmp(argv[1], "LadrunoEmbeddedRebar") == 0 || strcmp(argv[1], "ladrunoEmbeddedRebar") == 0) {
+      void *theEle = OPS_LadrunoEmbeddedRebar();
       if (theEle != 0)
         theElement = (Element*)theEle;
       else {

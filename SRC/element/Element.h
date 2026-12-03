@@ -61,6 +61,13 @@ class Element : public DomainComponent
     virtual int getNumDOF(void) =0;
     virtual double getCharacteristicLength(void);
 
+    // Ladruno: shape-function weights N_i and cartesian gradients dN_i/dx_j at the
+    // natural coordinate xi, so an embedded node (LadrunoEmbeddedRebar) can be tied
+    // into a non-matching host. Default: not implemented (return -1, outputs
+    // untouched); host elements (LadrunoBrick, BezierTet10) override and return 0.
+    virtual int getInterpolationWeights(const Vector &xi, Vector &N);
+    virtual int getInterpolationGradients(const Vector &xi, Matrix &dNdx);
+
     // Explicit critical time step reported by the element itself (seconds).
     // A positive value replaces the per-element eigensolve of
     // K v = lambda M v in the critical-time-step estimate (it is not combined

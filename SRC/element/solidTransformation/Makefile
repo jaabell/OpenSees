@@ -1,6 +1,6 @@
 include ../../../Makefile.def
 
-OBJS       = SolidTransformationLinear.o
+OBJS       = SolidTransformationLinear.o SolidTransformationCorot.o
 
 
 all:         $(OBJS)
