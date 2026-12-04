@@ -405,7 +405,7 @@ class LadrunoBrick : public Element {
   // ladrunoSnapshot: the element's own committed state (the material points,
   // and the hourglass shadow copies, keep theirs)
   struct SnapSaved {
-    double hgOmegaShadow, hgDissipated, uPrevCommit[24];
+    double hgOmegaShadow, hgOmegaTrial, hgDissipated, uPrevCommit[24];
     bool hgPrevValid;
     double hypoFeedCommit[8][6];
     Vector alphaCommit;

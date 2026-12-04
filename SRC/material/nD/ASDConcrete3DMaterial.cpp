@@ -401,6 +401,7 @@ void *OPS_ASDConcrete3DMaterial(void)
 	double rho = 0.0;
 	bool implex = false;
 	bool implex_control = false;
+	bool implex_report_explicit = false; // Ladruno: -implexReport explicit|implicit
 	double implex_error_tolerance = 0.05;
 	double implex_time_redution_limit = 0.01;
 	double implex_alpha = 1.0;
@@ -532,6 +533,22 @@ void *OPS_ASDConcrete3DMaterial(void)
 				return nullptr;
 			if (!lam_optional_double("implexTimeReductionLimit", implex_time_redution_limit))
 				return nullptr;
+		}
+		else if (strcmp(value, "-implexReport") == 0) {
+			// Ladruno: which stress is reported after commit under -implex
+			if (OPS_GetNumRemainingInputArgs() < 1) {
+				opserr << "nDMaterial ASDConcrete3D Error: '-implexReport' given without its value (explicit or implicit).\n";
+				return nullptr;
+			}
+			const char* mode = OPS_GetString();
+			if (strcmp(mode, "explicit") == 0)
+				implex_report_explicit = true;
+			else if (strcmp(mode, "implicit") == 0)
+				implex_report_explicit = false;
+			else {
+				opserr << "nDMaterial ASDConcrete3D Error: '-implexReport' wants explicit or implicit, not '" << mode << "'.\n";
+				return nullptr;
+			}
 		}
 		else if (strcmp(value, "-implexAlpha") == 0) {
 			if (!lam_optional_double("alpha", implex_alpha))
@@ -774,6 +791,12 @@ void *OPS_ASDConcrete3DMaterial(void)
 	if (instance == nullptr) {
 		opserr << "nDMaterial ASDConcrete3D Error: failed to allocate a new material.\n";
 		return nullptr;
+	}
+	if (implex_report_explicit) {
+		if (implex)
+			static_cast<ASDConcrete3DMaterial*>(instance)->setImplexReportExplicit(true);
+		else
+			opserr << "nDMaterial ASDConcrete3D Warning: '-implexReport explicit' has no effect without -implex; ignored.\n";
 	}
 	return instance;
 }
@@ -1767,6 +1790,17 @@ int ASDConcrete3DMaterial::commitState(void)
 		// compute implex error here always
 		double dt = dt_bar;
 		double dc = dc_bar;
+		// -implexReport explicit: keep the explicit trial state (the one the global
+		// solution is in equilibrium with) to report it after commit, see below
+		if (implex_report_explicit) {
+			report_svt = svt;
+			report_svc = svc;
+			report_stress = stress;
+			report_xt_max = xt_max;
+			report_xc_max = xc_max;
+			report_dt_bar = dt;
+			report_dc_bar = dc;
+		}
 		// implicit solution
 		compute(false, false);
 		// compute implex error here always
@@ -1788,6 +1822,21 @@ int ASDConcrete3DMaterial::commitState(void)
 	// for output purposes
 	xt_max_commit = xt_max;
 	xc_max_commit = xc_max;
+	// -implexReport explicit: the implicit internal variables are committed above;
+	// the trial state, which is what getStress, the damage and the other outputs
+	// read until the next update (and which compute() resets from the committed
+	// state), goes back to the explicit one, so that the element forces, reactions
+	// and recorders after commit are those of the converged solution, and so is the
+	// damage an element reads (e.g. LadrunoBrick's hourglass stiffness)
+	if (implex && implex_report_explicit) {
+		svt = report_svt;
+		svc = report_svc;
+		stress = report_stress;
+		xt_max = report_xt_max;
+		xc_max = report_xc_max;
+		dt_bar = report_dt_bar;
+		dc_bar = report_dc_bar;
+	}
 	// done
 	commit_done = true;
 	return 0;
@@ -1901,7 +1950,7 @@ int ASDConcrete3DMaterial::sendSelf(int commitTag, Channel &theChannel)
 		svc_commit_old.serializationDataSize();
 
 	// send INT data
-	static ID idata(11);
+	static ID idata(12);
 	counter = 0;
 	idata(counter++) = getTag();
 	idata(counter++) = static_cast<int>(implex);
@@ -1914,6 +1963,7 @@ int ASDConcrete3DMaterial::sendSelf(int commitTag, Channel &theChannel)
 	idata(counter++) = static_cast<int>(dtime_is_user_defined);
 	idata(counter++) = static_cast<int>(commit_done);
 	idata(counter++) = nv_dbl;
+	idata(counter++) = static_cast<int>(implex_report_explicit);
 	if (theChannel.sendID(getDbTag(), commitTag, idata) < 0) {
 		opserr << "ASDConcrete3DMaterial::sendSelf() - failed to send INT data\n";
 		return -1;
@@ -1981,7 +2031,7 @@ int ASDConcrete3DMaterial::recvSelf(int commitTag, Channel & theChannel, FEM_Obj
 	int counter;
 
 	// recv INT data
-	static ID idata(11);
+	static ID idata(12);
 	if (theChannel.recvID(getDbTag(), commitTag, idata) < 0) {
 		opserr << "ASDConcrete3DMaterial::recvSelf() - failed to receive INT data\n";
 		return -1;
@@ -1998,6 +2048,7 @@ int ASDConcrete3DMaterial::recvSelf(int commitTag, Channel & theChannel, FEM_Obj
 	dtime_is_user_defined = static_cast<bool>(idata(counter++));
 	commit_done = static_cast<bool>(idata(counter++));
 	int nv_dbl = idata(counter++);
+	implex_report_explicit = static_cast<bool>(idata(counter++));
 	
 	// recv DBL data
 	Vector ddata(nv_dbl);

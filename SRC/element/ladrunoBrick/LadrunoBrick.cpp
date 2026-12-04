@@ -485,8 +485,13 @@ void
 LadrunoBrick::commitHgShadows(void)
 {
   if (hgShadow[0] == 0) return;
+  // Commit the shadows' damage for the next step, but keep, until the next update,
+  // the omega the converged iteration used: the element's forces after the commit
+  // (reactions, recorders, the next step's first residual) are then those the
+  // solution is in equilibrium with. Before, an element whose shadows first damaged
+  // in the step reported its forces with the new omega (out of balance by the
+  // change of its stabilization force). update() starts from the committed omega.
   hgOmegaShadow = this->evalHgShadows(true);
-  hgOmegaTrial  = hgOmegaShadow;
 }
 
 int
@@ -1207,6 +1212,8 @@ LadrunoBrick::update(void)
     // still change s (1 - omega > floor); at the floor s is floor either way (bit-identical, cheaper).
     if (hgShadow[0] != 0 && hgOmegaShadow > 0.0 && 1.0 - hgOmegaShadow > hgFloor)
       hgOmegaTrial = this->evalHgShadows(false);
+    else
+      hgOmegaTrial = hgOmegaShadow;   // the committed value (commitHgShadows leaves the converged one)
     return 0;
   }
 
@@ -1288,6 +1295,8 @@ LadrunoBrick::update(void)
     // still change s (1 - omega > floor); at the floor s is floor either way (bit-identical, cheaper).
     if (hgShadow[0] != 0 && hgOmegaShadow > 0.0 && 1.0 - hgOmegaShadow > hgFloor)
       hgOmegaTrial = this->evalHgShadows(false);
+    else
+      hgOmegaTrial = hgOmegaShadow;   // the committed value (commitHgShadows leaves the converged one)
     return 0;
   }
 
@@ -4555,6 +4564,7 @@ LadrunoBrick::updateParameter(int parameterID, Information &info)
     if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::SAVE) {
       SnapSaved &s = snap->saveSlot();
       s.hgOmegaShadow = hgOmegaShadow;
+      s.hgOmegaTrial = hgOmegaTrial;
       s.hgDissipated = hgDissipated;
       s.hgPrevValid = hgPrevValid;
       for (int i = 0; i < 24; i++) s.uPrevCommit[i] = uPrevCommit[i];
@@ -4571,7 +4581,8 @@ LadrunoBrick::updateParameter(int parameterID, Information &info)
                << snap->slot().c_str() << "'\n";
         return -1;
       }
-      hgOmegaShadow = hgOmegaTrial = s->hgOmegaShadow;
+      hgOmegaShadow = s->hgOmegaShadow;
+      hgOmegaTrial = s->hgOmegaTrial;
       hgDissipated = s->hgDissipated;
       hgPrevValid = s->hgPrevValid;
       for (int i = 0; i < 24; i++) uPrevCommit[i] = s->uPrevCommit[i];
