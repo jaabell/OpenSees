@@ -172,3 +172,44 @@ def test_restore_repeats_the_run_bitwise(mode):
     assert r["endEqual"] and r["tEnd"] == r["tA"]
     assert r["clear"] == EXPECTED_COUNT
     assert "no objects were able" not in err
+
+
+# ---------------------------------------------------------------------------
+# ASDConcrete3D -implexReport explicit: the reactions after each step balance the
+# applied loads (the stress the solution is in equilibrium with is reported after
+# commit, and LadrunoBrick keeps the hourglass damage of the converged iteration).
+EQ_SCRIPT = SCRIPT.split("def probe():")[0] + r'''
+def resultants():
+    ops.reactions()
+    base = [nid(i, j, 0) for i in range(2) for j in range(2)]
+    vt = sum(ops.nodeReaction(n, 1) for n in top)
+    vb = sum(ops.nodeReaction(n, 1) for n in base)
+    nb = sum(ops.nodeReaction(n, 3) for n in base)
+    return vt, vb, nb
+vt, vb, nb0 = resultants()
+worst = [0.0, 0.0, 0.0]
+for i in range(36):
+    step()
+    vt, vb, nb = resultants()
+    worst = [max(worst[0], abs(vt + vb)), max(worst[1], abs(nb - nb0)), max(worst[2], abs(vt))]
+print("RESULT" + json.dumps(worst))
+'''
+
+
+def run_eq(report):
+    script = EQ_SCRIPT.replace('"-fc", 42.8, "-ft", 2.03, "-implex")',
+                               '"-fc", 42.8, "-ft", 2.03, "-implex", "-implexReport", "%s")' % report)
+    script = script.replace('ops.test("NormDispIncr", 1e-5, 50, 0)', 'ops.test("NormUnbalance", 1e-3, 100, 0)')
+    proc = subprocess.run([sys.executable, "-c", script, "asd"], capture_output=True, text=True, timeout=600)
+    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-3000:]
+    line = [l for l in proc.stdout.splitlines() if l.startswith("RESULT")][-1]
+    return json.loads(line[len("RESULT"):])
+
+
+def test_asdconcrete_implex_report_explicit_balances_reactions():
+    explicit = run_eq("explicit")
+    assert explicit[2] > 1000.0                   # a real lateral force
+    # unbalance tolerance 1e-3 N on the free dofs
+    assert explicit[0] < 0.05 and explicit[1] < 0.05, explicit
+    # (this small column balances with the default too; on the RW2 wall the default is
+    # out of balance by tens of kN after cracking and -implexReport explicit by < 0.05 N)

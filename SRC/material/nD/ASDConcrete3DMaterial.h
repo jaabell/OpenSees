@@ -301,6 +301,8 @@ public:
 
 	// info
 	const char* getClassType(void) const { return "ASDConcrete3DMaterial"; };
+	// Ladruno: -implexReport explicit (see implex_report_explicit)
+	void setImplexReportExplicit(bool on) { implex_report_explicit = on; }
 
 	// density
 	double getRho(void);
@@ -376,6 +378,15 @@ private:
 	bool implex = false;
 	// True = keep IMPL-EX error under control
 	bool implex_control = false;
+	// Ladruno (-implexReport explicit): with -implex, keep the explicit stress (the one
+	// the global solution is in equilibrium with) as the reported stress after commit;
+	// the implicit internal variables are committed as usual. Default false (upstream
+	// behaviour: the implicit stress is reported after commit).
+	bool implex_report_explicit = false;
+	// the explicit trial state kept at commit for -implexReport explicit (scratch)
+	CrackPlanes report_svt, report_svc;
+	Vector report_stress = Vector(6);
+	double report_xt_max = 0.0, report_xc_max = 0.0, report_dt_bar = 0.0, report_dc_bar = 0.0;
 	// Maximum allowed IMPL-EX error (default = 5%)
 	double implex_error_tolerance = 0.05;
 	// Minimum allowed time step reduction factor under which IMPL-EX error is not controlled anymore (default = 1%)
