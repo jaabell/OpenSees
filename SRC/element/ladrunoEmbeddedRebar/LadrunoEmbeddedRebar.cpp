@@ -691,6 +691,11 @@ Response* LadrunoEmbeddedRebar::setResponse(const char** argv, int argc, OPS_Str
     return new ElementResponse(this, 12, 0.0);
   if (LadrunoResp::is(argv[0], "dtCritical"))
     return new ElementResponse(this, 13, 0.0);
+  // J.A. Abell (ladruño): the bond law's own responses (e.g. LadrunoBondSlip
+  // damage, bondDissipation, peakSlip), per unit interface area
+  if (bondMat != 0 && (strcmp(argv[0], "damage") == 0 || strcmp(argv[0], "bondDissipation") == 0 ||
+                       strcmp(argv[0], "peakSlip") == 0))
+    return bondMat->setResponse(argv, argc, s);
   return this->Element::setResponse(argv, argc, s);
 }
 
