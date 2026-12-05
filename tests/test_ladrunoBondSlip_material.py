@@ -9,9 +9,8 @@ Ladruno_implementation/20_ladruno_embedded_reinforcement_adr.md (D4).
 import math
 import pytest
 
-from _testbed import ops
+ops = pytest.importorskip("opensees")  # ladruño: no _testbed package here
 
-pytestmark = [pytest.mark.zone_a]
 
 # a representative bond law (consistent units)
 TAU_MAX, S1, S2, S3, TAU_F, ALPHA = 10.0, 1.0e-3, 3.0e-3, 10.0e-3, 2.0, 0.4

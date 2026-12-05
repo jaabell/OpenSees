@@ -92,15 +92,24 @@ def test_implex_in_hardening_range_is_the_default_model():
 
 
 def test_implex_softening_tangent_never_negative_and_converges():
-    def end_error(ds):
-        path = ramp([5.0], ds)
+    def path_of(ds):
+        # steps alternating ds and 3 ds, so the extrapolated peak is not exact
+        path, s, k = [], 0.0, 0
+        while s < 5.0:
+            s = min(5.0, s + (ds if k % 2 == 0 else 3 * ds))
+            path.append(s)
+            k += 1
+        return path
+
+    def max_error(ds):
+        path = path_of(ds)
         imp = drive(["-implex"], path)
         ref = drive([], path)
         assert min(t for _, t in imp) >= 0.0
         assert min(t for _, t in ref) < 0.0          # the implicit model does soften
         return max(abs(a[0] - b[0]) for a, b in zip(imp, ref))
-    e1, e2 = end_error(0.05), end_error(0.0125)
-    assert e2 < 0.5 * e1 and e2 < 0.05 * TAU_MAX
+    e1, e2 = max_error(0.05), max_error(0.0125)
+    assert 0.0 < e2 < 0.5 * e1 and e1 < 0.1 * TAU_MAX
 
 
 def test_cyclic_implex_path_close_to_cyclic():

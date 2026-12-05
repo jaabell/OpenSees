@@ -621,6 +621,12 @@ int LadrunoEmbeddedRebar::recvSelf(int commitTag, Channel& theChannel,
   if (K != 0) delete K;  K = new Matrix(nDOF, nDOF);
   if (P != 0) delete P;  P = new Vector(nDOF);
   if (M0 != 0) delete M0; M0 = new Matrix(nDOF, nDOF);
+  // J.A. Abell (ladruño): `database ... restore` refills an element that is
+  // already in the domain (no new setDomain call follows), so look the nodes up
+  // again; a fresh element (OpenSeesSP) gets them from setDomain as before.
+  Domain* theDomain = this->getDomain();
+  if (theDomain != 0)
+    this->setDomain(theDomain);
   return 0;
 }
 

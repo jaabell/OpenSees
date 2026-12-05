@@ -293,7 +293,7 @@ double LadrunoBondSlip::damageOf(double diss) const
 double LadrunoBondSlip::capValue(double a, double peak, double om, double tfr,
                                  double& tan, bool& virgin) const
 {
-  virgin = (a > peak);
+  virgin = (a >= peak);           // as the default model
   if (virgin) {
     if (implex && a > s2) {          // softening: cap held at the (extrapolated) peak
       tan = 0.0;
@@ -350,12 +350,14 @@ void LadrunoBondSlip::trialExtended(double slip)
 
   const double tauStar = Cstress + k0 * (slip - Cslip);
   TspP = CspP; TspN = CspN;
-  if (tauStar >= up) {
+  // past the peak of a side the bond is on that side's envelope (as the default
+  // model); otherwise elastic at k0 between the two caps
+  if (virUp || tauStar >= up) {
     Tstress = up;
     Ttangent = tanUp;
     if (slip > CspP) TspP = slip;    // loading: the peak follows the converged slip
   }
-  else if (tauStar <= -dn) {
+  else if (virDn || tauStar <= -dn) {
     Tstress = -dn;
     Ttangent = tanDn;
     if (-slip > CspN) TspN = -slip;
