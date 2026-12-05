@@ -64,6 +64,7 @@
 #ifndef LadrunoEmbeddedRebar_h
 #define LadrunoEmbeddedRebar_h
 
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot
 #include <LadrunoUndampedElement.h>   // WP-123: refuses Rayleigh, zero getDamp
 #include <ID.h>
 #include <Vector.h>
@@ -133,6 +134,12 @@ class LadrunoEmbeddedRebar : public LadrunoUndampedElement
 
   Response* setResponse(const char** argv, int argc, OPS_Stream& s);
   int getResponse(int responseID, Information& eleInfo);
+
+  // J.A. Abell (ladruño): ladrunoSnapshot (ladrunoSaveState / ladrunoRestoreState /
+  // ladrunoClearState [slot]) reaches the bond law and, under -enforce al or
+  // -corot, the element's own AL multiplier and bar axis
+  int setParameter(const char** argv, int argc, Parameter& param);
+  int updateParameter(int parameterID, Information& info);
 
  private:
   int ndm;                  // 2 or 3
@@ -218,6 +225,9 @@ class LadrunoEmbeddedRebar : public LadrunoUndampedElement
   Response* bondEnergyResp; // cached bondMat "energy" sub-response (ADR §10.2b)
 
   // committed/trial scalar slip is held by bondMat; nothing else is path-dep.
+  struct SnapSaved { Vector lambda, dirCur; };
+  LadrunoStateSlots<SnapSaved>* snap;   // null until a snapshot is taken
+
   void formBandTraction(Vector& g, double& s, Vector& gt,
                         double& Faxial, double& kAxial); // helper
 };

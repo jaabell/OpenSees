@@ -43,6 +43,7 @@
 #include <elementAPI.h>
 #include <math.h>
 #include <string.h>
+#include <Parameter.h>
 
 // ===========================================================================
 //  construction
@@ -63,7 +64,7 @@ LadrunoEmbeddedRebar::LadrunoEmbeddedRebar(int tag, int ndm_, int rebarNode,
     hostEleTag(hostEleTag_), ktAuto(ktAuto_), ktAlpha(ktAlpha_), ktResolved(false),
     bipenalty(bipenalty_), bpMode(bpMode_), bpDt(bpDt_), bpBeta(bpBeta_),
     mPenalty(0.0), bpResolved(false),
-    theNodes(0), K(0), P(0), M0(0), bondEnergyResp(0)
+    theNodes(0), K(0), P(0), M0(0), bondEnergyResp(0), snap(0)
 {
   connectedNodes(0) = rebarNode;
   for (int i = 0; i < nHost; i++)
@@ -101,7 +102,7 @@ LadrunoEmbeddedRebar::LadrunoEmbeddedRebar()
     hostEleTag(-1), ktAuto(false), ktAlpha(0.0), ktResolved(false),
     bipenalty(false), bpMode(0), bpDt(0.0), bpBeta(0.0),
     mPenalty(0.0), bpResolved(false),
-    theNodes(0), K(0), P(0), M0(0), bondEnergyResp(0)
+    theNodes(0), K(0), P(0), M0(0), bondEnergyResp(0), snap(0)
 {
 }
 
@@ -113,6 +114,7 @@ LadrunoEmbeddedRebar::~LadrunoEmbeddedRebar()
   if (P != 0) delete P;
   if (M0 != 0) delete M0;
   if (bondEnergyResp != 0) delete bondEnergyResp;
+  if (snap != 0) delete snap;
 }
 
 // ===========================================================================
@@ -743,4 +745,48 @@ int LadrunoEmbeddedRebar::getResponse(int responseID, Information& eleInfo)
   }
   default: return this->Element::getResponse(responseID, eleInfo);
   }
+}
+
+// ===========================================================================
+//  J.A. Abell (ladruño): ladrunoSnapshot hooks
+// ===========================================================================
+int LadrunoEmbeddedRebar::setParameter(const char** argv, int argc, Parameter& param)
+{
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == 0)
+    return -1;
+  int res = -1;
+  if (enforce == 1 || corot)         // path-dependent element state of its own
+    res = param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+  if (bondMat != 0) {
+    int r = bondMat->setParameter(argv, argc, param);
+    if (r != -1) res = r;
+  }
+  return res;
+}
+
+int LadrunoEmbeddedRebar::updateParameter(int parameterID, Information& info)
+{
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap == 0 || parameterID <= id0 || parameterID > id0 + 3)
+    return -1;
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+    SnapSaved& v = snap->saveSlot();
+    v.lambda = lambda;
+    v.dirCur = dirCur;
+    return 0;
+  }
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+    const SnapSaved* v = snap->find();
+    if (v == 0) {
+      opserr << "LadrunoEmbeddedRebar " << this->getTag() << " ladrunoRestoreState: no saved state '"
+             << snap->slot().c_str() << "'\n";
+      return -1;
+    }
+    lambda = v->lambda;
+    dirCur = v->dirCur;
+    return 0;
+  }
+  snap->clear();
+  return 0;
 }
