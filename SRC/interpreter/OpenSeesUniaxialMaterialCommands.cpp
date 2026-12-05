@@ -99,6 +99,7 @@ void* OPS_Concrete01();
 void* OPS_GPCConcrete01();
 void* OPS_Steel4();
 void* OPS_LadrunoUniaxialJ2();
+void* OPS_LadrunoBondSlip();
 void* OPS_HystereticMaterial();
 void* OPS_HystereticSMMaterial();
 void* OPS_ReinforcingSteel();
@@ -338,6 +339,8 @@ static int setUpUniaxialMaterials(void) {
       std::make_pair("Steel4", &OPS_Steel4));
   uniaxialMaterialsMap.insert(
       std::make_pair("LadrunoUniaxialJ2", &OPS_LadrunoUniaxialJ2));
+  uniaxialMaterialsMap.insert(
+      std::make_pair("LadrunoBondSlip", &OPS_LadrunoBondSlip));
   uniaxialMaterialsMap.insert(
       std::make_pair("Hysteretic", &OPS_HystereticMaterial));
   uniaxialMaterialsMap.insert(

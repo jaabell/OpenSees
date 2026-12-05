@@ -134,6 +134,7 @@ OBJS       = UniaxialMaterial.o \
 	CFSWSWP.o \
 	Steel4.o \
 	LadrunoUniaxialJ2.o \
+	LadrunoBondSlip.o \
 	ConcreteECThermal.o \
 	ElasticMaterialThermal.o \
 	StainlessECThermal.o \

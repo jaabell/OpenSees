@@ -816,6 +816,7 @@ MATERIAL_LIBS   =  $(FE)/material/Material.o \
 	$(FE)/material/uniaxial/Steel02Fatigue.o \
 	$(FE)/material/uniaxial/Steel4.o \
 	$(FE)/material/uniaxial/LadrunoUniaxialJ2.o \
+	$(FE)/material/uniaxial/LadrunoBondSlip.o \
 	$(FE)/material/uniaxial/Steel2.o \
 	$(FE)/material/uniaxial/OriginCentered.o \
 	$(FE)/material/uniaxial/Steel03.o \

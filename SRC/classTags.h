@@ -216,6 +216,7 @@
 #define MAT_TAG_ModIMKPinching02                86
 #define MAT_TAG_Steel4                          87
 #define MAT_TAG_LadrunoUniaxialJ2 33000 // N. Mora-Bowen (Ladruno): uniaxial Voce + Chaboche J2; same tag as in Ladruno
+#define MAT_TAG_LadrunoBondSlip 33002 // N. Mora-Bowen (Ladruno): 1D bond-slip tau-s (MC2010) for LadrunoEmbeddedRebar; same tag as in Ladruno
 #define MAT_TAG_SimpleFractureMaterial          88
 #define MAT_TAG_BilinearOilDamper               89
 #define MAT_TAG_ConcreteCM                      90
