@@ -33,9 +33,8 @@ tests/test_ladrunoBondSlip_dual_cpp.py (TAN).
 import numpy as np
 import pytest
 
-from _testbed import ops
+ops = pytest.importorskip("opensees")  # ladruño: no _testbed package here
 
-pytestmark = [pytest.mark.zone_a, pytest.mark.t1]
 
 BASE = dict(tau_max=10.0, s1=1.0, s2=1.05, s3=3.0, tau_f=2.0, alpha=0.4)
 BASE_GF = dict(BASE, Gf=7.8)        # s3 = s2 + 2 Gf/(tau_max - tau_f) = 3.0 (s3 inert)
