@@ -350,14 +350,18 @@ void LadrunoBondSlip::trialExtended(double slip)
 
   const double tauStar = Cstress + k0 * (slip - Cslip);
   TspP = CspP; TspN = CspN;
-  // past the peak of a side the bond is on that side's envelope (as the default
-  // model); otherwise elastic at k0 between the two caps
-  if (virUp || tauStar >= up) {
+  // Without -cyclic, past the peak the bond is on the envelope (the default
+  // model). With -cyclic a fresh side starts at max(tau_fr, envelope), so it is
+  // reached elastically from the other side's friction: going straight onto it
+  // would make the stress jump at a reversal (Newton stalls on such points).
+  const bool onUp = cyclic ? (tauStar >= up) : (virUp || tauStar >= up);
+  const bool onDn = cyclic ? (tauStar <= -dn) : (virDn || tauStar <= -dn);
+  if (onUp) {
     Tstress = up;
     Ttangent = tanUp;
     if (slip > CspP) TspP = slip;    // loading: the peak follows the converged slip
   }
-  else if (virDn || tauStar <= -dn) {
+  else if (onDn) {
     Tstress = -dn;
     Ttangent = tanDn;
     if (-slip > CspN) TspN = -slip;

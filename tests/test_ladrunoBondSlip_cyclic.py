@@ -75,6 +75,23 @@ def test_cyclic_loop_is_bounded_pinched_and_degrading():
     assert all(a[0] == -b[0] for a, b in zip(out, mirrored))
 
 
+def test_cyclic_stress_is_continuous_at_small_slip_reversals():
+    """|d tau| <= k0 |d s| (up to the damage of the last step): no jump when the
+    slip changes sign after a tiny peak (Newton stalled on RW2 at step 2)."""
+    k0 = TAU_MAX * 0.1 ** ALPHA / (0.1 * S1)
+    for amp in (1e-3, 0.05, 0.5, 2.0):
+        path = ramp([amp, -amp, amp, -2 * amp, 0.5 * amp], amp / 25)
+        # -implex: only before softening; there its cap is moved between steps by
+        # the extrapolation (by design), which this step-to-step check would count
+        for flags in (["-cyclic"], ["-cyclic", "-implex"]) if amp < 0.5 * S2 else (["-cyclic"],):
+            tau = [t for t, _ in drive(flags, path)]
+            s = [0.0] + path
+            tau = [0.0] + tau
+            worst = max(abs(tau[i] - tau[i - 1]) / (k0 * abs(s[i] - s[i - 1]))
+                        for i in range(1, len(s)))
+            assert worst <= 1.0 + 0.05, (amp, flags, worst)
+
+
 def test_default_model_unchanged_and_cyclic_differs():
     path = ramp(CYCLES, 0.02)
     default = drive([], path)
