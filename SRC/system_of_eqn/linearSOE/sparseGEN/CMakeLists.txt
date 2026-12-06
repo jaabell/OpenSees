@@ -58,7 +58,7 @@ if (DEFINED MUMPS_DIR)
     )
 endif()
 
-if(MPI_FOUND)
+if(OPS_BUILD_PARALLEL)
 
 target_sources(OpenSeesMP
     PRIVATE 

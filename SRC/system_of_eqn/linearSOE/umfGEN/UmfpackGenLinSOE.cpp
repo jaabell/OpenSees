@@ -92,11 +92,8 @@ UmfpackGenLinSOE::setSize(Graph &theGraph)
     }
 
     // resize A, B, X
-    // The pattern is rebuilt from scratch: Ap and Ai are cleared so that a
-    // second setSize (after the dof graph changed) does not append the new
-    // pattern behind the old one. Ax is assigned zeros because the symbolic
-    // analysis reads its values, and resize would keep the last assembled
-    // tangent there.
+    // setSize() is called again whenever the domain changes, so the old
+    // column pointers and row indices must be discarded before refilling
     Ap.clear();
     Ai.clear();
     Ap.reserve(size+1);
