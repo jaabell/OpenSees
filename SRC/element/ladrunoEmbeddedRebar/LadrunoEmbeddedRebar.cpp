@@ -548,13 +548,23 @@ const Matrix& LadrunoEmbeddedRebar::getMass(void)
 // ===========================================================================
 //  serialization
 // ===========================================================================
+// A FileDatastore keeps ONE record per (dbTag, vector size): the header and the
+// payload vectors must never have the same size, or the second overwrites the
+// first (an 8-node host gives a 22-entry payload). Pad the payload when needed.
+static const int HDR_SIZE = 22;
+static int payloadSize(int nHost, int ndm)
+{
+  int n = 2 * nHost + 2 * ndm;
+  return (n == HDR_SIZE) ? n + 1 : n;
+}
+
 int LadrunoEmbeddedRebar::sendSelf(int commitTag, Channel& theChannel)
 {
   int dbTag = this->getDbTag();
   // header: tag, ndm, nHost, kt, bondScale, kAxialPerfect, hasBond, bondClassTag,
   //         bondDbTag, hostEleTag, ktAuto, ktAlpha, corot, enforce,
   //         bipenalty, bpMode, bpDt, bpBeta
-  static Vector hdr(22);
+  static Vector hdr(HDR_SIZE);
   hdr(0) = this->getTag();
   hdr(1) = ndm;
   hdr(2) = nHost;
@@ -596,7 +606,7 @@ int LadrunoEmbeddedRebar::sendSelf(int commitTag, Channel& theChannel)
     opserr << "LadrunoEmbeddedRebar::sendSelf - ID failed\n";
     return -1;
   }
-  Vector payload(2 * nHost + 2 * ndm);
+  Vector payload(payloadSize(nHost, ndm));
   for (int i = 0; i < nHost; i++) payload(i) = Nshape(i);
   for (int k = 0; k < ndm; k++) payload(nHost + k) = dir(k);
   for (int i = 0; i < nHost; i++)
@@ -618,7 +628,7 @@ int LadrunoEmbeddedRebar::recvSelf(int commitTag, Channel& theChannel,
                                    FEM_ObjectBroker& theBroker)
 {
   int dbTag = this->getDbTag();
-  static Vector hdr(22);
+  static Vector hdr(HDR_SIZE);
   if (theChannel.recvVector(dbTag, commitTag, hdr) < 0) {
     opserr << "LadrunoEmbeddedRebar::recvSelf - header failed\n";
     return -1;
@@ -655,7 +665,7 @@ int LadrunoEmbeddedRebar::recvSelf(int commitTag, Channel& theChannel,
     opserr << "LadrunoEmbeddedRebar::recvSelf - ID failed\n";
     return -1;
   }
-  Vector payload(2 * nHost + 2 * ndm);
+  Vector payload(payloadSize(nHost, ndm));
   if (theChannel.recvVector(dbTag, commitTag, payload) < 0) {
     opserr << "LadrunoEmbeddedRebar::recvSelf - payload failed\n";
     return -1;
