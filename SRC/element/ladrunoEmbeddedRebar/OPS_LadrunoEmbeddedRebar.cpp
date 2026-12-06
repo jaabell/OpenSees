@@ -376,11 +376,15 @@ void* OPS_LadrunoEmbeddedRebar(void)
       // one or two node tags, up to the next option
       int nb = 0;
       while (OPS_GetNumRemainingInputArgs() > 0 && nb < 2) {
-        const char* tok = OPS_GetString();
-        char* end = 0;
-        long t = strtol(tok, &end, 10);
-        if (end == tok || *end != '\0') { OPS_ResetCurrentInputArg(-1); break; }
-        barNodes[nb++] = (int)t;
+        int t;
+        n = 1;
+        int before = OPS_GetNumRemainingInputArgs();
+        if (OPS_GetIntInput(&n, &t) < 0) {
+          // a failed read advances in some interpreters and not in others
+          if (OPS_GetNumRemainingInputArgs() < before) OPS_ResetCurrentInputArg(-1);
+          break;
+        }
+        barNodes[nb++] = t;
       }
       if (nb == 0) {
         opserr << "WARNING LadrunoEmbeddedRebar: -barNodes wants 1 or 2 node tags\n";
