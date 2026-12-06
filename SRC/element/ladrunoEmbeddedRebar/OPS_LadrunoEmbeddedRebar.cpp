@@ -44,6 +44,13 @@
 //           [-corot {-xiB b1..b_ndm | -shapeB N1..NN}]
 //           [-enforce {penalty | al}]
 //           [-bipenalty {-dtcr dt | -wcap beta}]
+//           [-yieldPen epsY epsSu -barNodes n1 <n2>]
+//
+//   -yieldPen (J.A. Abell, ladruño): yield penetration, fib MC2010 6.1.1.3. With a
+//   -bond law, the bond stress is scaled by Omega_y = 1 - 0.85(1 - exp(-5 a^0.8)),
+//   a = (eps - epsY)/(epsSu - epsY), eps = the largest tensile strain ever reached
+//   (committed) by the bar segments from the rebar node to n1 (and n2), the
+//   neighbouring nodes along the bar. Omega_y is updated at commit (one-step lag).
 //
 //   -bipenalty (ADR 20 §10.6): add a mass penalty m_p (lumped on the rebar node)
 //   so the explicit critical time step stays bounded and VISIBLE despite the
@@ -179,6 +186,9 @@ void* OPS_LadrunoEmbeddedRebar(void)
   double kAxialPerfect = 0.0;
   int bondTag = -1;
   bool perfect = false;
+  bool yieldPen = false;          // -yieldPen epsY epsSu (J.A. Abell, ladruño)
+  double ypEps[2] = {0.0, 0.0};
+  ID barNodes(0);
 
   while (OPS_GetNumRemainingInputArgs() > 0) {
     const char* opt = OPS_GetString();
@@ -354,6 +364,29 @@ void* OPS_LadrunoEmbeddedRebar(void)
         return 0;
       }
     }
+    else if (strcmp(opt, "-yieldPen") == 0) {
+      n = 2;
+      if (OPS_GetDoubleInput(&n, ypEps) < 0) {
+        opserr << "WARNING LadrunoEmbeddedRebar: -yieldPen wants epsY epsSu\n";
+        return 0;
+      }
+      yieldPen = true;
+    }
+    else if (strcmp(opt, "-barNodes") == 0) {
+      // one or two node tags, up to the next option
+      int nb = 0;
+      while (OPS_GetNumRemainingInputArgs() > 0 && nb < 2) {
+        const char* tok = OPS_GetString();
+        char* end = 0;
+        long t = strtol(tok, &end, 10);
+        if (end == tok || *end != '\0') { OPS_ResetCurrentInputArg(-1); break; }
+        barNodes[nb++] = (int)t;
+      }
+      if (nb == 0) {
+        opserr << "WARNING LadrunoEmbeddedRebar: -barNodes wants 1 or 2 node tags\n";
+        return 0;
+      }
+    }
     else if (strcmp(opt, "-perfect") == 0) {
       n = 1;
       if (OPS_GetDoubleInput(&n, &kAxialPerfect) < 0) {
@@ -411,6 +444,26 @@ void* OPS_LadrunoEmbeddedRebar(void)
     bipenalty = false; bpBudgetSet = false;
   }
 
+  if (yieldPen || barNodes.Size() > 0) {
+    if (!yieldPen || barNodes.Size() == 0) {
+      opserr << "WARNING LadrunoEmbeddedRebar: -yieldPen and -barNodes go together\n";
+      return 0;
+    }
+    if (bondTag < 0) {
+      opserr << "WARNING LadrunoEmbeddedRebar: -yieldPen needs a -bond law\n";
+      return 0;
+    }
+    if (!(ypEps[0] > 0.0 && ypEps[1] > ypEps[0])) {
+      opserr << "WARNING LadrunoEmbeddedRebar: -yieldPen needs 0 < epsY < epsSu\n";
+      return 0;
+    }
+    for (int j = 0; j < barNodes.Size(); j++)
+      if (barNodes(j) == rebarNode) {
+        opserr << "WARNING LadrunoEmbeddedRebar: -barNodes must differ from the rebar node\n";
+        return 0;
+      }
+  }
+
   UniaxialMaterial* bondMat = 0;
   if (bondTag >= 0) {
     bondMat = OPS_getUniaxialMaterial(bondTag);
@@ -430,5 +483,7 @@ void* OPS_LadrunoEmbeddedRebar(void)
     opserr << "WARNING LadrunoEmbeddedRebar: could not create element\n";
     return 0;
   }
+  if (yieldPen)
+    static_cast<LadrunoEmbeddedRebar*>(e)->setYieldPenetration(ypEps[0], ypEps[1], barNodes);
   return e;
 }
