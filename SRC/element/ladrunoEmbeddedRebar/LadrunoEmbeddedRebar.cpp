@@ -64,7 +64,8 @@ LadrunoEmbeddedRebar::LadrunoEmbeddedRebar(int tag, int ndm_, int rebarNode,
     hostEleTag(hostEleTag_), ktAuto(ktAuto_), ktAlpha(ktAlpha_), ktResolved(false),
     bipenalty(bipenalty_), bpMode(bpMode_), bpDt(bpDt_), bpBeta(bpBeta_),
     mPenalty(0.0), bpResolved(false),
-    theNodes(0), K(0), P(0), M0(0), bondEnergyResp(0), snap(0)
+    theNodes(0), K(0), P(0), M0(0), bondEnergyResp(0),
+    nBar(0), ypEpsY(0.0), ypEpsSu(0.0), ypEpsMax(0.0), ypOmega(1.0), snap(0)
 {
   connectedNodes(0) = rebarNode;
   for (int i = 0; i < nHost; i++)
@@ -85,11 +86,68 @@ LadrunoEmbeddedRebar::LadrunoEmbeddedRebar(int tag, int ndm_, int rebarNode,
   if (bm != 0)
     bondMat = bm->getCopy();
 
-  theNodes = new Node*[1 + nHost];
-  for (int i = 0; i < 1 + nHost; i++) theNodes[i] = 0;
-  K  = new Matrix(nDOF, nDOF);
-  P  = new Vector(nDOF);
-  M0 = new Matrix(nDOF, nDOF);   // stays zero
+  this->allocateNodes();
+}
+
+void LadrunoEmbeddedRebar::allocateNodes(void)
+{
+  const int nn = 1 + nHost + nBar;
+  nDOF = nn * ndm;
+  if (theNodes != 0) delete[] theNodes;
+  theNodes = new Node*[nn];
+  for (int i = 0; i < nn; i++) theNodes[i] = 0;
+  if (K != 0) delete K;   K  = new Matrix(nDOF, nDOF);
+  if (P != 0) delete P;   P  = new Vector(nDOF);
+  if (M0 != 0) delete M0; M0 = new Matrix(nDOF, nDOF);   // stays zero
+}
+
+void LadrunoEmbeddedRebar::setYieldPenetration(double epsY, double epsSu, const ID& barNodes)
+{
+  ypEpsY = epsY;
+  ypEpsSu = epsSu;
+  ypEpsMax = 0.0;
+  ypOmega = 1.0;
+  nBar = barNodes.Size();
+  ID cn(1 + nHost + nBar);
+  for (int i = 0; i < 1 + nHost; i++) cn(i) = connectedNodes(i);
+  for (int j = 0; j < nBar; j++) cn(1 + nHost + j) = barNodes(j);
+  connectedNodes = cn;
+  this->allocateNodes();
+}
+
+// fib MC2010 eq. 6.1-6: Omega_y = 1 - 0.85 (1 - exp(-5 a^0.8)),
+// a = (eps - eps_y)/(eps_su - eps_y), for eps > eps_y
+double LadrunoEmbeddedRebar::omegaOf(double eps) const
+{
+  if (nBar == 0 || eps <= ypEpsY) return 1.0;
+  double a = (eps - ypEpsY) / (ypEpsSu - ypEpsY);
+  return 1.0 - 0.85 * (1.0 - exp(-5.0 * pow(a, 0.8)));
+}
+
+// axial strain of the bar segments rebar node -> neighbour (small strain,
+// along the reference segment); the largest one
+double LadrunoEmbeddedRebar::barStrain(void)
+{
+  double emax = -1.0e300;
+  if (nBar == 0 || theNodes == 0 || theNodes[0] == 0) return 0.0;
+  const Vector& X0 = theNodes[0]->getCrds();
+  const Vector& u0 = theNodes[0]->getTrialDisp();
+  for (int j = 0; j < nBar; j++) {
+    Node* nb = theNodes[1 + nHost + j];
+    if (nb == 0) continue;
+    const Vector& X1 = nb->getCrds();
+    const Vector& u1 = nb->getTrialDisp();
+    double L2 = 0.0, du = 0.0;
+    for (int k = 0; k < ndm; k++) {
+      double dx = X1(k) - X0(k);
+      L2 += dx * dx;
+      du += (u1(k) - u0(k)) * dx;
+    }
+    if (L2 <= 0.0) continue;
+    double e = du / L2;               // (du . dX/L)/L
+    if (e > emax) emax = e;
+  }
+  return (emax > -1.0e300) ? emax : 0.0;
 }
 
 LadrunoEmbeddedRebar::LadrunoEmbeddedRebar()
@@ -102,7 +160,8 @@ LadrunoEmbeddedRebar::LadrunoEmbeddedRebar()
     hostEleTag(-1), ktAuto(false), ktAlpha(0.0), ktResolved(false),
     bipenalty(false), bpMode(0), bpDt(0.0), bpBeta(0.0),
     mPenalty(0.0), bpResolved(false),
-    theNodes(0), K(0), P(0), M0(0), bondEnergyResp(0), snap(0)
+    theNodes(0), K(0), P(0), M0(0), bondEnergyResp(0),
+    nBar(0), ypEpsY(0.0), ypEpsSu(0.0), ypEpsMax(0.0), ypOmega(1.0), snap(0)
 {
 }
 
@@ -120,7 +179,7 @@ LadrunoEmbeddedRebar::~LadrunoEmbeddedRebar()
 // ===========================================================================
 //  domain
 // ===========================================================================
-int LadrunoEmbeddedRebar::getNumExternalNodes(void) const { return 1 + nHost; }
+int LadrunoEmbeddedRebar::getNumExternalNodes(void) const { return 1 + nHost + nBar; }
 const ID& LadrunoEmbeddedRebar::getExternalNodes(void) { return connectedNodes; }
 Node** LadrunoEmbeddedRebar::getNodePtrs(void) { return theNodes; }
 int LadrunoEmbeddedRebar::getNumDOF(void) { return nDOF; }
@@ -128,10 +187,10 @@ int LadrunoEmbeddedRebar::getNumDOF(void) { return nDOF; }
 void LadrunoEmbeddedRebar::setDomain(Domain* theDomain)
 {
   if (theDomain == 0) {
-    for (int i = 0; i < 1 + nHost; i++) theNodes[i] = 0;
+    for (int i = 0; i < 1 + nHost + nBar; i++) theNodes[i] = 0;
     return;
   }
-  for (int i = 0; i < 1 + nHost; i++) {
+  for (int i = 0; i < 1 + nHost + nBar; i++) {
     theNodes[i] = theDomain->getNode(connectedNodes(i));
     if (theNodes[i] == 0) {
       opserr << "LadrunoEmbeddedRebar::setDomain - node " << connectedNodes(i)
@@ -302,6 +361,11 @@ int LadrunoEmbeddedRebar::commitState(void)
   }
   int ok = this->Element::commitState();
   if (bondMat != 0) ok += bondMat->commitState();
+  if (nBar > 0) {                     // yield penetration: irreversible, lags one step
+    double e = this->barStrain();
+    if (e > ypEpsMax) ypEpsMax = e;
+    ypOmega = this->omegaOf(ypEpsMax);
+  }
   return ok;
 }
 
@@ -313,6 +377,8 @@ int LadrunoEmbeddedRebar::revertToLastCommit(void)
 int LadrunoEmbeddedRebar::revertToStart(void)
 {
   lambda.Zero();   // AL multiplier accumulates only via commitState's Uzawa step
+  ypEpsMax = 0.0;
+  ypOmega = 1.0;
   return (bondMat != 0) ? bondMat->revertToStart() : 0;
 }
 
@@ -356,8 +422,8 @@ void LadrunoEmbeddedRebar::formBandTraction(Vector& g, double& s, Vector& gt,
 
   if (bondMat != 0) {
     bondMat->setTrialStrain(s);
-    Faxial = bondMat->getStress()  * bondScale;
-    kAxial = bondMat->getTangent() * bondScale;
+    Faxial = bondMat->getStress()  * bondScale * ypOmega;   // ypOmega = 1 without -yieldPen
+    kAxial = bondMat->getTangent() * bondScale * ypOmega;
   } else {
     Faxial = kAxialPerfect * s;
     kAxial = kAxialPerfect;
@@ -488,7 +554,7 @@ int LadrunoEmbeddedRebar::sendSelf(int commitTag, Channel& theChannel)
   // header: tag, ndm, nHost, kt, bondScale, kAxialPerfect, hasBond, bondClassTag,
   //         bondDbTag, hostEleTag, ktAuto, ktAlpha, corot, enforce,
   //         bipenalty, bpMode, bpDt, bpBeta
-  static Vector hdr(18);
+  static Vector hdr(22);
   hdr(0) = this->getTag();
   hdr(1) = ndm;
   hdr(2) = nHost;
@@ -516,6 +582,10 @@ int LadrunoEmbeddedRebar::sendSelf(int commitTag, Channel& theChannel)
   hdr(15) = bpMode;
   hdr(16) = bpDt;
   hdr(17) = bpBeta;
+  hdr(18) = nBar;
+  hdr(19) = ypEpsY;
+  hdr(20) = ypEpsSu;
+  hdr(21) = ypEpsMax;
   if (theChannel.sendVector(dbTag, commitTag, hdr) < 0) {
     opserr << "LadrunoEmbeddedRebar::sendSelf - header failed\n";
     return -1;
@@ -548,7 +618,7 @@ int LadrunoEmbeddedRebar::recvSelf(int commitTag, Channel& theChannel,
                                    FEM_ObjectBroker& theBroker)
 {
   int dbTag = this->getDbTag();
-  static Vector hdr(18);
+  static Vector hdr(22);
   if (theChannel.recvVector(dbTag, commitTag, hdr) < 0) {
     opserr << "LadrunoEmbeddedRebar::recvSelf - header failed\n";
     return -1;
@@ -571,12 +641,16 @@ int LadrunoEmbeddedRebar::recvSelf(int commitTag, Channel& theChannel,
   bpMode = (int)hdr(15);
   bpDt = hdr(16);
   bpBeta = hdr(17);
+  nBar = (int)hdr(18);
+  ypEpsY = hdr(19);
+  ypEpsSu = hdr(20);
+  ypEpsMax = hdr(21);
   mPenalty = 0.0;
   bpResolved = false;   // re-resolve m_p against the host on first assembly
   ktResolved = false;   // re-resolve against the host on first assembly
 
-  nDOF = (1 + nHost) * ndm;
-  connectedNodes.resize(1 + nHost);
+  nDOF = (1 + nHost + nBar) * ndm;
+  connectedNodes.resize(1 + nHost + nBar);
   if (theChannel.recvID(dbTag, commitTag, connectedNodes) < 0) {
     opserr << "LadrunoEmbeddedRebar::recvSelf - ID failed\n";
     return -1;
@@ -615,12 +689,8 @@ int LadrunoEmbeddedRebar::recvSelf(int commitTag, Channel& theChannel,
     }
   }
 
-  if (theNodes != 0) delete[] theNodes;
-  theNodes = new Node*[1 + nHost];
-  for (int i = 0; i < 1 + nHost; i++) theNodes[i] = 0;
-  if (K != 0) delete K;  K = new Matrix(nDOF, nDOF);
-  if (P != 0) delete P;  P = new Vector(nDOF);
-  if (M0 != 0) delete M0; M0 = new Matrix(nDOF, nDOF);
+  ypOmega = this->omegaOf(ypEpsMax);
+  this->allocateNodes();
   // J.A. Abell (ladruño): `database ... restore` refills an element that is
   // already in the domain (no new setDomain call follows), so look the nodes up
   // again; a fresh element (OpenSeesSP) gets them from setDomain as before.
@@ -637,6 +707,11 @@ void LadrunoEmbeddedRebar::Print(OPS_Stream& s, int flag)
   for (int i = 0; i < nHost; i++) s << connectedNodes(1 + i) << " ";
   s << "\n  mode: " << (bondMat != 0 ? "bond-slip" : "perfect(penalty)")
     << "  kt: " << kt << "  bondScale: " << bondScale << "\n";
+  if (nBar > 0) {
+    s << "  yield penetration: epsY " << ypEpsY << "  epsSu " << ypEpsSu << "  bar nodes:";
+    for (int j = 0; j < nBar; j++) s << " " << connectedNodes(1 + nHost + j);
+    s << "  max bar strain " << ypEpsMax << "  Omega_y " << ypOmega << "\n";
+  }
 }
 
 // ===========================================================================
@@ -699,6 +774,10 @@ Response* LadrunoEmbeddedRebar::setResponse(const char** argv, int argc, OPS_Str
     return new ElementResponse(this, 13, 0.0);
   // J.A. Abell (ladruño): the bond law's own responses (e.g. LadrunoBondSlip
   // damage, bondDissipation, peakSlip), per unit interface area
+  // J.A. Abell (ladruño): yield penetration [current bar strain, max committed
+  // bar strain, committed Omega_y]
+  if (strcmp(argv[0], "yieldPenetration") == 0 || strcmp(argv[0], "barStrain") == 0)
+    return new ElementResponse(this, 14, Vector(3));
   if (bondMat != 0 && (strcmp(argv[0], "damage") == 0 || strcmp(argv[0], "bondDissipation") == 0 ||
                        strcmp(argv[0], "peakSlip") == 0))
     return bondMat->setResponse(argv, argc, s);
@@ -713,7 +792,7 @@ int LadrunoEmbeddedRebar::getResponse(int responseID, Information& eleInfo)
   this->formBandTraction(g, s, gt, Faxial, kAxial);
   switch (responseID) {
   case 1: return eleInfo.setDouble(s);
-  case 2: return eleInfo.setDouble((bondMat != 0) ? bondMat->getStress()
+  case 2: return eleInfo.setDouble((bondMat != 0) ? bondMat->getStress() * ypOmega
                                                   : kAxialPerfect * s);
   case 3: return eleInfo.setDouble(Faxial);
   case 4: {
@@ -754,6 +833,13 @@ int LadrunoEmbeddedRebar::getResponse(int responseID, Information& eleInfo)
     double dt = this->getExplicitCriticalTimeStep();
     return eleInfo.setDouble(dt > 0.0 ? dt : 0.0);
   }
+  case 14: {
+    Vector v(3);
+    v(0) = this->barStrain();
+    v(1) = ypEpsMax;
+    v(2) = ypOmega;
+    return eleInfo.setVector(v);
+  }
   default: return this->Element::getResponse(responseID, eleInfo);
   }
 }
@@ -767,7 +853,7 @@ int LadrunoEmbeddedRebar::setParameter(const char** argv, int argc, Parameter& p
   if (snapOp == 0)
     return -1;
   int res = -1;
-  if (enforce == 1 || corot)         // path-dependent element state of its own
+  if (enforce == 1 || corot || nBar > 0)   // path-dependent element state of its own
     res = param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
   if (bondMat != 0) {
     int r = bondMat->setParameter(argv, argc, param);
@@ -785,6 +871,8 @@ int LadrunoEmbeddedRebar::updateParameter(int parameterID, Information& info)
     SnapSaved& v = snap->saveSlot();
     v.lambda = lambda;
     v.dirCur = dirCur;
+    v.ypEpsMax = ypEpsMax;
+    v.ypOmega = ypOmega;
     return 0;
   }
   if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
@@ -796,6 +884,8 @@ int LadrunoEmbeddedRebar::updateParameter(int parameterID, Information& info)
     }
     lambda = v->lambda;
     dirCur = v->dirCur;
+    ypEpsMax = v->ypEpsMax;
+    ypOmega = v->ypOmega;
     return 0;
   }
   snap->clear();

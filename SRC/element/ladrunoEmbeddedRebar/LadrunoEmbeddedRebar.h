@@ -141,6 +141,12 @@ class LadrunoEmbeddedRebar : public LadrunoUndampedElement
   int setParameter(const char** argv, int argc, Parameter& param);
   int updateParameter(int parameterID, Information& info);
 
+  // J.A. Abell (ladruño): yield penetration, fib MC2010 6.1.1.3. The bond stress
+  // is scaled by Omega_y(max committed bar strain); the bar strain is that of the
+  // segments from the rebar node to the given neighbouring bar nodes, which become
+  // extra (zero-stiffness) external nodes so the tie stays partition-safe.
+  void setYieldPenetration(double epsY, double epsSu, const ID& barNodes);
+
  private:
   int ndm;                  // 2 or 3
   int nHost;                // number of host nodes M
@@ -225,7 +231,16 @@ class LadrunoEmbeddedRebar : public LadrunoUndampedElement
   Response* bondEnergyResp; // cached bondMat "energy" sub-response (ADR §10.2b)
 
   // committed/trial scalar slip is held by bondMat; nothing else is path-dep.
-  struct SnapSaved { Vector lambda, dirCur; };
+  // yield penetration (-yieldPen); nBar = 0 when off
+  int nBar;                 // neighbouring bar nodes (0, 1 or 2), after the hosts
+  double ypEpsY, ypEpsSu;   // yield and ultimate bar strain
+  double ypEpsMax;          // max committed tensile bar strain (irreversible)
+  double ypOmega;           // committed bond reduction factor Omega_y (1 = none)
+  double barStrain(void);   // current max strain of the bar segments at the tie
+  double omegaOf(double eps) const;
+  void allocateNodes(void); // size theNodes, K, P, M0 for 1 + nHost + nBar nodes
+
+  struct SnapSaved { Vector lambda, dirCur; double ypEpsMax, ypOmega; };
   LadrunoStateSlots<SnapSaved>* snap;   // null until a snapshot is taken
 
   void formBandTraction(Vector& g, double& s, Vector& gt,
