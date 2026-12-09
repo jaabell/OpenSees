@@ -313,6 +313,7 @@ public:
 	const Vector& getStress(void);
 	const Matrix& getTangent(void);
 	const Matrix& getInitialTangent(void);
+	int getUnloadingTangent(Matrix& U);
 
 	// handle state
 	int commitState(void);
@@ -422,6 +423,12 @@ private:
 	Vector stress_eff = Vector(6);
 	Vector stress_eff_commit = Vector(6);
 	Matrix C = Matrix(6, 6);
+	// unloading stiffness of the last computed state: (I - dt PT - dc PC) C0, with the
+	// damage parts only (stress_eff already carries the plastic part)
+	Matrix unl_PT = Matrix(6, 6);
+	Matrix unl_PC = Matrix(6, 6);
+	double unl_dt = 0.0;
+	double unl_dc = 0.0;
 	// other variables for output purposes
 	double dt_bar = 0.0;
 	double dc_bar = 0.0;

@@ -62,7 +62,8 @@ static bool allFinite(const Matrix &m)
 void *OPS_TimeVaryingECMaterial(void)
 {
     const char *usage =
-        "nDMaterial TimeVaryingEC $tag $refMatTag $N t1 .. tN E1 .. EN K1 .. KN A1 .. AN\n";
+        "nDMaterial TimeVaryingEC $tag $refMatTag $N t1 .. tN E1 .. EN K1 .. KN A1 .. AN "
+        "<-allowIncrease>\n";
 
     if (OPS_GetNumRemainingInputArgs() < 3) {
         opserr << "nDMaterial TimeVaryingEC Error: too few arguments.\n" << usage;
@@ -106,6 +107,32 @@ void *OPS_TimeVaryingECMaterial(void)
             opserr << "nDMaterial TimeVaryingEC Error: need A > 0, K > 0 and 0 < E < 9K "
                       "(so that G > 0) at every point (tag " << iData[0] << ", point "
                    << k + 1 << ").\n";
+            return 0;
+        }
+    }
+    bool allowIncrease = false;
+    while (OPS_GetNumRemainingInputArgs() > 0) {
+        const char *opt = OPS_GetString();
+        if (strcmp(opt, "-allowIncrease") == 0) {
+            allowIncrease = true;
+        } else {
+            opserr << "nDMaterial TimeVaryingEC Error: unknown option '" << opt
+                   << "' (tag " << iData[0] << ").\n" << usage;
+            return 0;
+        }
+    }
+    // fence: the EC correction raises the stress at held strain when K or G
+    // rises, crediting stress the material never carried (for hydration the new
+    // solid forms stress-free; Buffo-Lacarriere and Sellier 2011). Use
+    // TimeVarying for rising properties, or opt in explicitly.
+    for (int k = 1; k < N && !allowIncrease; k++) {
+        double Gk = 3.0 * K(k) * E(k) / (9.0 * K(k) - E(k));
+        double Gp = 3.0 * K(k - 1) * E(k - 1) / (9.0 * K(k - 1) - E(k - 1));
+        if (K(k) > K(k - 1) || Gk > Gp) {
+            opserr << "nDMaterial TimeVaryingEC Error: K or G increases between points "
+                   << k << " and " << k + 1 << " (tag " << iData[0] << "). The EC correction "
+                      "is valid for decreasing properties only; use nDMaterial TimeVarying for "
+                      "stiffening (e.g. curing), or add -allowIncrease to keep EC anyway.\n";
             return 0;
         }
     }
@@ -244,9 +271,25 @@ void TimeVaryingECMaterial::mapS(double K, double G, double A, Matrix &S) const
     S.addMatrixProduct(0.0, C0inv, C, A);
 }
 
-// eta = C^-1 sig for the isotropic C of the state (closed form)
+// eta = U^-1 sig, U the physical unloading stiffness of the (committed) state.
+// If the reference provides its unloading stiffness Uref (getUnloadingTangent),
+// U = A^-1 Uref S; e.g. (1-d) C for scalar damage. Otherwise Uref = C0, U = C,
+// evaluated in closed form (bitwise the behaviour before getUnloadingTangent).
 void TimeVaryingECMaterial::recoverableStrain(State &s) const
 {
+    static Matrix Uref(6, 6), S(6, 6), U(6, 6);
+    static Vector eta(6);
+    if (theReference != 0 && theReference->getUnloadingTangent(Uref) == 0) {
+        mapS(s.K, s.G, s.A, S);
+        U.addMatrixProduct(0.0, Uref, S, 1.0 / s.A);
+        if (allFinite(U) && U.Solve(s.sig, eta) == 0 && allFinite(eta)) {
+            s.eta = eta;
+            return;
+        }
+        opserr << "nDMaterial TimeVaryingEC (tag " << this->getTag()
+               << ") Warning: singular unloading stiffness of the reference; "
+                  "eta = C^-1 sigma used for this step\n";
+    }
     double p = (s.sig(0) + s.sig(1) + s.sig(2)) / 3.0;
     for (int i = 0; i < 3; i++) {
         s.eta(i) = p / (3.0 * s.K) + (s.sig(i) - p) / (2.0 * s.G);
