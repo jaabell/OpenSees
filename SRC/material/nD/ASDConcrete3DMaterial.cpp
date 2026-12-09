@@ -1825,6 +1825,8 @@ int ASDConcrete3DMaterial::revertToStart(void)
 	for (int i = 0; i < 6; ++i)
 		PT_commit(i, i) = 0.5;
 	R_commit = 0.0;
+	unl_dt = 0.0;
+	unl_dc = 0.0;
 
 	// Output variables
 	dt_bar = 0.0;
@@ -1837,6 +1839,23 @@ int ASDConcrete3DMaterial::revertToStart(void)
 	iso_crush_normal.Zero();
 
 	// Done
+	return 0;
+}
+
+int ASDConcrete3DMaterial::getUnloadingTangent(Matrix& U)
+{
+	// stress = (I - dt PT - dc PC) stress_eff and stress_eff = C0 (strain - plastic strain),
+	// so U^-1 stress is the recoverable strain. After commitState it is the committed
+	// state (the last compute() is the committed one, also with -implex).
+	if (U.noRows() != 6 || U.noCols() != 6)
+		return -1;
+	static Matrix W(6, 6);
+	W.Zero();
+	for (int i = 0; i < 6; ++i)
+		W(i, i) = 1.0;
+	W.addMatrix(1.0, unl_PT, -unl_dt);
+	W.addMatrix(1.0, unl_PC, -unl_dc);
+	U.addMatrixProduct(0.0, W, getInitialTangent(), 1.0);
 	return 0;
 }
 
@@ -2457,6 +2476,12 @@ int ASDConcrete3DMaterial::compute(bool do_implex, bool do_tangent)
 	dc_bar = pc.d + dc_plastic - pc.d * dc_plastic;
 	stress.addVector(0.0, D.ST, 1.0 - dt_bar);
 	stress.addVector(1.0, D.SC, 1.0 - dc_bar);
+
+	// unloading stiffness at frozen state: stress = (I - dt PT - dc PC) stress_eff
+	unl_PT = D.PT;
+	unl_PC = D.PC;
+	unl_dt = pt.d;
+	unl_dc = pc.d;
 
 	// tangent matrix
 	if (do_tangent) {

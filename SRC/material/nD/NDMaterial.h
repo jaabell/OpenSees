@@ -62,6 +62,10 @@ class NDMaterial : public Material
     virtual int setTrialStrainIncr(const Vector &v, const Vector &r);
     virtual const Matrix &getTangent(void);
     virtual const Matrix &getInitialTangent(void) {return this->getTangent();};
+    // Unloading stiffness of the current state (after commitState: the committed
+    // state) at frozen internal variables, so that U^-1 sigma is the recoverable
+    // strain. Returns 0 and fills U if the material provides it, -1 otherwise.
+    virtual int getUnloadingTangent(Matrix &U) {return -1;};
 
 	//Added by L.Jiang, [SIF]
 	virtual double getThermalTangentAndElongation(double &TempT, double &, double &);
