@@ -136,3 +136,18 @@ def test_stiffening_with_evolving_damage():
     rows = run(1.5)
     assert rows[-1]["d"] > rows[2]["d"] + 0.3
     assert max_rel_err(rows) < REL_TOL
+
+
+@pytest.mark.xfail(strict=True, reason="eta = C^-1 sigma ignores the damaged unloading stiffness (1-d)C")
+@pytest.mark.parametrize("scale", [0.5, 0.75])
+def test_softening_then_reload_with_evolving_damage(scale):
+    """Acceptance path for a fix: damage, soften at held strain (damage frozen),
+    then reload so damage grows again after the property change (0.41 -> 0.66
+    for x0.5, -> 0.81 for x0.75). As built, EC is +37 % / +13 % after the
+    change and stays 2-3 % off (sign flipped) while damage grows."""
+    path = ([(0.0, [e, 0, 0, 0, 0, 0]) for e in (0.5e-4, 1.0e-4, HELD)]
+            + [(x, [HELD, 0, 0, 0, 0, 0]) for x in (0.5, 1.0)]
+            + [(1.0 + 0.1 * k, [HELD + k * 0.5e-4, 0, 0, 0, 0, 0]) for k in range(1, 8)])
+    rows = run(scale, path)
+    assert rows[-1]["d"] > rows[4]["d"] + 0.2
+    assert max_rel_err(rows) < REL_TOL
