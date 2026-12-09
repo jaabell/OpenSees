@@ -1,9 +1,10 @@
 """nDMaterial TimeVaryingEC over a stiffness-degrading reference (ASDConcrete3D).
 
-The header of TimeVaryingECMaterial states that eta_n = C_n^-1 sigma_n is the
-recoverable strain only if the unloading stiffness of the wrapped material,
-mapped, equals C_n; for a damaged reference it is (1-d) C_n. These tests
-measure that limitation on the native class through NDTest.
+eta_n, the recoverable strain carried by EC, is U_n^-1 sigma_n with U_n the
+unloading stiffness of the committed state. ASDConcrete3D provides it through
+NDMaterial::getUnloadingTangent; without it EC would use C_n and, for damage d,
+the stress after a property step of ratio r at held strain would be
+[1 + (1-d)(r-1)] / r of the target (measured +35 % for d = 0.41, r = 0.5).
 
 Reference: ASDConcrete3D whose tensile table has Td = 1 - Ts / (E Te), so the
 plastic strain is zero and the whole mechanical strain is recoverable.
@@ -11,10 +12,8 @@ plastic strain is zero and the whole mechanical strain is recoverable.
 Oracle (A = 1, independent of the EC update): the mapped reference strain must
 then be eps_ref = S(xi) eps_m with S = C0^-1 C(xi). A second copy of the
 reference is driven along that history and sigma = sigma_ref. It is exact for
-any damage history, including damage that grows while the properties change.
-
-The xfail(strict=True) tests fail with the current eta (as-built) and must pass
-once eta is built from the unloading stiffness of the wrapped material.
+any damage history, including damage that grows after the property change.
+The error is checked at every step of the path, not only at its end.
 """
 import pytest
 
@@ -36,9 +35,11 @@ HELD = 1.5e-4
 PATH = ([(0.0, [e, 0, 0, 0, 0, 0]) for e in (0.5e-4, 1.0e-4, HELD)]
         + [(x, [HELD, 0, 0, 0, 0, 0]) for x in (0.25, 0.5, 0.75, 1.0)]
         + [(1.0 + x, [HELD + x * 1e-4, 0, 0, 0, 0, 0]) for x in (0.25, 0.5, 0.75, 1.0)])
-# ASDConcrete3D's elastic stress is (1 - 3.1e-7) C0 eps, a stiffness loss that EC
-# itself mis-transports at the 1e-7 level; the damaged cases are off by 1e-2 .. 3.5e-1
-REL_TOL = 1e-5
+# ASDConcrete3D lifts the zero stress of the first table point to 1e-6 x the
+# smallest stress step (adjust(): m_ytolerance), a ~3e-7 relative offset that it
+# treats as plastic, not as damage; the zero-plastic-strain oracle cannot resolve
+# below that level. With eta = C^-1 sigma the errors were 1e-2 .. 3.7e-1.
+REL_TOL = 2e-6
 
 
 def concrete(tag):
@@ -64,7 +65,8 @@ def mv(M, v):
 
 
 def run(scale, path=PATH):
-    """EC and oracle along path; K and G scale linearly to `scale` at driver 1."""
+    """EC and oracle along path; K and G scale linearly to `scale` at driver 1
+    (scale > 1 needs -allowIncrease)."""
     K = [K0, scale * K0, scale * K0]
     G = [G0, scale * G0, scale * G0]
     E = [9 * k * g / (3 * k + g) for k, g in zip(K, G)]
@@ -72,7 +74,8 @@ def run(scale, path=PATH):
     ops.model("basic", "-ndm", 3, "-ndf", 3)
     concrete(REF)
     concrete(ORACLE)
-    ops.nDMaterial("TimeVaryingEC", EC, REF, len(LAW_T), *LAW_T, *E, *K, *[1.0] * len(LAW_T))
+    opt = ["-allowIncrease"] if scale > 1.0 else []
+    ops.nDMaterial("TimeVaryingEC", EC, REF, len(LAW_T), *LAW_T, *E, *K, *[1.0] * len(LAW_T), *opt)
     rows = []
     for x, eps in path:
         ops.NDTest("UpdateDoubleParameter", EC, 4002, x)
@@ -107,47 +110,51 @@ def test_oracle_matches_ec_without_damage():
         assert max_rel_err(rows) < REL_TOL
 
 
-def test_as_built_error_is_the_closed_form():
-    """As-built diagnosis: at held strain and frozen damage d, one property step of
-    ratio r gives sigma_EC / sigma_target = [1 + (1-d)(r-1)] / r (softening, so d
-    does not grow). Remove this test when eta is fixed."""
-    rows = run(0.5)
-    before, after = rows[2], rows[3]
-    d = before["d"]
-    assert 0.3 < d < 0.5 and after["d"] == d
-    r = after["ratio"] / before["ratio"]
-    expected = (1.0 + (1.0 - d) * (r - 1.0)) / r
-    # 1e-6: the reported damage of ASDConcrete3D reproduces its secant to ~1e-8
-    assert after["ec"][0] / after["oracle"][0] == pytest.approx(expected, rel=1e-6)
-
-
-@pytest.mark.xfail(strict=True, reason="eta = C^-1 sigma ignores the damaged unloading stiffness (1-d)C")
 def test_softening_with_frozen_damage():
     """Stiffness halves at held strain after damage d = 0.41; damage stays frozen.
-    As built, EC overestimates the stress by up to 35 %."""
+    With eta = C^-1 sigma EC overestimated the stress by up to 35 %."""
     assert max_rel_err(run(0.5)) < REL_TOL
 
 
-@pytest.mark.xfail(strict=True, reason="eta = C^-1 sigma ignores the damaged unloading stiffness (1-d)C")
 def test_stiffening_with_evolving_damage():
-    """Stiffness grows 1.5x at held strain after damage; in the oracle the reference
-    strain grows, so damage evolves from 0.41 to 0.61 during the property change
-    and to 0.81 under further loading. As built, EC is off by -1 % to +5 %."""
+    """EXCLUDED CASE, not a target: rising properties are rejected without
+    -allowIncrease, because EC raises the stress at held strain, and here that
+    stress drives damage 0.41 -> 0.61 during the stiffening alone (it would not
+    happen in a hydrating material). The test only pins that, with the option,
+    EC still follows its own definition (the oracle)."""
     rows = run(1.5)
     assert rows[-1]["d"] > rows[2]["d"] + 0.3
     assert max_rel_err(rows) < REL_TOL
 
 
-@pytest.mark.xfail(strict=True, reason="eta = C^-1 sigma ignores the damaged unloading stiffness (1-d)C")
 @pytest.mark.parametrize("scale", [0.5, 0.75])
 def test_softening_then_reload_with_evolving_damage(scale):
-    """Acceptance path for a fix: damage, soften at held strain (damage frozen),
-    then reload so damage grows again after the property change (0.41 -> 0.66
-    for x0.5, -> 0.81 for x0.75). As built, EC is +37 % / +13 % after the
-    change and stays 2-3 % off (sign flipped) while damage grows."""
+    """Damage, soften at held strain (damage frozen), then reload so damage grows
+    again after the property change (0.41 -> 0.66 for x0.5, -> 0.81 for x0.75).
+    With eta = C^-1 sigma EC was +37 % / +13 % after the change and 1-3 % off,
+    sign flipped, while damage grew."""
     path = ([(0.0, [e, 0, 0, 0, 0, 0]) for e in (0.5e-4, 1.0e-4, HELD)]
             + [(x, [HELD, 0, 0, 0, 0, 0]) for x in (0.5, 1.0)]
             + [(1.0 + 0.1 * k, [HELD + k * 0.5e-4, 0, 0, 0, 0, 0]) for k in range(1, 8)])
     rows = run(scale, path)
     assert rows[-1]["d"] > rows[4]["d"] + 0.2
     assert max_rel_err(rows) < REL_TOL
+
+
+def _define(K, G, *opt):
+    E = [9 * k * g / (3 * k + g) for k, g in zip(K, G)]
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    concrete(REF)
+    ops.nDMaterial("TimeVaryingEC", EC, REF, 3, *LAW_T, *E, *K, 1.0, 1.0, 1.0, *opt)
+
+
+def test_rising_properties_are_rejected_without_opt_in():
+    with pytest.raises(Exception):
+        _define([K0, 1.2 * K0, 1.2 * K0], [G0, G0, G0])        # K rises
+    with pytest.raises(Exception):
+        _define([K0, K0, K0], [G0, 0.8 * G0, 0.9 * G0])         # G rises
+    with pytest.raises(Exception):
+        _define([K0, 0.8 * K0, 0.8 * K0], [G0, G0, G0], "-bogus")
+    _define([K0, 1.2 * K0, 1.2 * K0], [G0, G0, G0], "-allowIncrease")
+    _define([K0, K0, 0.5 * K0], [G0, G0, 0.5 * G0])             # constant, then falling

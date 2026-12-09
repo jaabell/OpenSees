@@ -39,18 +39,25 @@
 // with eta_n, C_n, A_n, S_n always from the COMMITTED state n. The wrapper
 // reads and writes no internal variable of the wrapped material.
 //
-// VALIDITY (first delivery): eta_n = C_n^-1 sigma_n is the recoverable strain
-// only if the current unloading stiffness of the wrapped material, mapped,
-// equals C_n. This holds for isotropic linear elasticity and for associated
-// PERFECT J2 plasticity (configure J2Plasticity with sigInf = sig0 and
-// delta = H = eta = 0). It is FALSE for stiffness-degrading materials: for a
-// scalar damage model with unloading (1-d)C the correction is off by 1/(1-d)
-// and under-corrects (measured 0.811 / 0.658 / 0.472 of the current-state
-// target for d = 0.25 / 0.50 / 0.90). General hardening is also out of scope:
-// stress identity does not imply equal hardening memory. Damage,
-// ASDConcrete3D, hardening, creep, large strain and monolithic
-// thermo-mechanical coupling are NOT covered. The wrapper cannot detect these
-// features of the wrapped material; the user must not combine them.
+// VALIDITY: eta_n must be the recoverable strain, eta_n = U_n^-1 sigma_n with U_n
+// the physical unloading stiffness of the committed state. If the wrapped
+// material implements NDMaterial::getUnloadingTangent (Uref, e.g. ASDConcrete3D:
+// (I - dt PT - dc PC) C0), U_n = A_n^-1 Uref S_n; otherwise Uref = C0, U_n = C_n,
+// which is exact for isotropic linear elasticity and associated PERFECT J2
+// plasticity (J2Plasticity with sigInf = sig0 and delta = H = eta = 0).
+// A stiffness-degrading material WITHOUT getUnloadingTangent gets eta short by
+// (1-d), and the stress after a property step of ratio r at held strain is
+// [1 + (1-d)(r-1)] / r of the target (e.g. +35 % for d = 0.41, r = 0.5).
+// tests/test_timevarying_ec_damage.py checks both against an oracle.
+// DECREASING properties only: when K or G rises at held strain, EC raises the
+// stress, crediting stress the material never carried (for hydration the new
+// solid forms stress-free; Buffo-Lacarriere and Sellier 2011), which can then
+// drive spurious damage. The command rejects a law with rising K or G unless
+// -allowIncrease is given; use TimeVarying for stiffening (curing).
+// General hardening is out of scope (stress identity does not imply equal
+// hardening memory), and the wrapper reads and writes no internal variable of
+// the wrapped material (no dilution of state variables). Creep, large strain
+// and monolithic thermo-mechanical coupling are NOT covered.
 //
 // Further conventions and limits:
 //  - Voigt order xx yy zz xy yz zx; engineering shear strains, tensor shear
