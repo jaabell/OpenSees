@@ -203,6 +203,26 @@ void LadrunoEmbeddedRebar::setDomain(Domain* theDomain)
       return;
     }
   }
+  // J.A. Abell (ladruno): couple the first ndm DOFs (translations) of each node;
+  // any further DOFs (rotations of a beam bar node) get zero force and stiffness.
+  const int nn = 1 + nHost + nBar;
+  int total = 0;
+  for (int i = 0; i < nn; i++) total += theNodes[i]->getNumberDOF();
+  if (total == nn * ndm) {
+    dofMap = ID();
+    nDOF = nn * ndm;
+  } else {
+    dofMap.resize(nn * ndm);
+    int off = 0;
+    for (int i = 0; i < nn; i++) {
+      for (int k = 0; k < ndm; k++) dofMap(i * ndm + k) = off + k;
+      off += theNodes[i]->getNumberDOF();
+    }
+    nDOF = total;
+    Kx.resize(nDOF, nDOF);
+    Mx.resize(nDOF, nDOF);
+    Px.resize(nDOF);
+  }
   this->DomainComponent::setDomain(theDomain);
 }
 
@@ -439,6 +459,26 @@ int LadrunoEmbeddedRebar::update(void)
   return 0;
 }
 
+const Matrix& LadrunoEmbeddedRebar::expandMatrix(const Matrix& A, Matrix& B)
+{
+  if (dofMap.Size() == 0) return A;
+  B.Zero();
+  const int n = dofMap.Size();
+  for (int i = 0; i < n; i++)
+    for (int j = 0; j < n; j++)
+      B(dofMap(i), dofMap(j)) = A(i, j);
+  return B;
+}
+
+const Vector& LadrunoEmbeddedRebar::expandVector(const Vector& a)
+{
+  if (dofMap.Size() == 0) return a;
+  Px.Zero();
+  const int n = dofMap.Size();
+  for (int i = 0; i < n; i++) Px(dofMap(i)) = a(i);
+  return Px;
+}
+
 // ===========================================================================
 //  matrices / forces:  P = B^T t,  K = B^T D B,  coeff c = [1, -N_1, ..., -N_M]
 // ===========================================================================
@@ -461,7 +501,7 @@ const Vector& LadrunoEmbeddedRebar::getResistingForce(void)
 
   // P = Bᵀt: block 0 (rebar) +t, block (1+i) -N_i t (shared kernel, ADR 23 §D1).
   LadrunoEmbedded::assembleResistingForce(*P, Nshape, t, ndm);
-  return *P;
+  return this->expandVector(*P);
 }
 
 const Vector& LadrunoEmbeddedRebar::getResistingForceIncInertia(void)
@@ -477,7 +517,7 @@ const Vector& LadrunoEmbeddedRebar::getResistingForceIncInertia(void)
       for (int k = 0; k < ndm; k++) (*P)(k) += mPenalty * aR(k);
     }
   }
-  return *P;
+  return this->expandVector(*P);
 }
 
 const Matrix& LadrunoEmbeddedRebar::getTangentStiff(void)
@@ -500,7 +540,7 @@ const Matrix& LadrunoEmbeddedRebar::getTangentStiff(void)
 
   // K = Bᵀ D B (shared kernel, ADR 23 §D1; c = [1, -N_1, ..., -N_M]).
   LadrunoEmbedded::assembleTangent(*K, Nshape, D, ndm);
-  return *K;
+  return this->expandMatrix(*K, Kx);
 }
 
 const Matrix& LadrunoEmbeddedRebar::getInitialStiff(void)
@@ -517,7 +557,7 @@ const Matrix& LadrunoEmbeddedRebar::getInitialStiff(void)
     }
   // K = Bᵀ D B against the REFERENCE axis (shared kernel, ADR 23 §D1).
   LadrunoEmbedded::assembleTangent(*K, Nshape, D, ndm);
-  return *K;
+  return this->expandMatrix(*K, Kx);
 }
 
 const Matrix& LadrunoEmbeddedRebar::getMass(void)
@@ -542,7 +582,7 @@ const Matrix& LadrunoEmbeddedRebar::getMass(void)
     this->resolveBipenalty();
     for (int k = 0; k < ndm; k++) (*M0)(k, k) = mPenalty;
   }
-  return *M0;
+  return this->expandMatrix(*M0, Mx);
 }
 
 // ===========================================================================
