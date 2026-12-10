@@ -150,7 +150,8 @@ class LadrunoEmbeddedRebar : public LadrunoUndampedElement
  private:
   int ndm;                  // 2 or 3
   int nHost;                // number of host nodes M
-  int nDOF;                 // (1 + M) * ndm
+  int nDOF;                 // element DOFs: (1 + M) * ndm, or the sum of the node ndf
+                            // when a node has more than ndm DOFs (see dofMap)
   ID connectedNodes;        // [rebar, host_1..host_M]
   Vector Nshape;            // host shape-function weights N_i (size M)
   Vector dir;               // REFERENCE unit bar-axis direction (size ndm, frozen)
@@ -239,6 +240,17 @@ class LadrunoEmbeddedRebar : public LadrunoUndampedElement
   double barStrain(void);   // current max strain of the bar segments at the tie
   double omegaOf(double eps) const;
   void allocateNodes(void); // size theNodes, K, P, M0 for 1 + nHost + nBar nodes
+
+  // J.A. Abell (ladruno): nodes with ndf > ndm (e.g. 6-DOF beam bar nodes in a
+  // 3-DOF brick mesh). K, P and M0 stay in the compact layout (ndm per node, the
+  // translations); the matrices handed out are scattered into the element layout
+  // (all DOFs of every node, extra DOFs zero). dofMap is empty when every node has
+  // exactly ndm DOFs, and the compact objects are returned as before.
+  ID dofMap;                // compact index -> element index
+  Matrix Kx, Mx;            // element-layout copies (only when dofMap is set)
+  Vector Px;
+  const Matrix& expandMatrix(const Matrix& A, Matrix& B);
+  const Vector& expandVector(const Vector& a);
 
   struct SnapSaved { Vector lambda, dirCur; double ypEpsMax, ypOmega; };
   LadrunoStateSlots<SnapSaved>* snap;   // null until a snapshot is taken
