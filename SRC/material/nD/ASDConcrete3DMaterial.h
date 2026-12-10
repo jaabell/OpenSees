@@ -320,6 +320,10 @@ public:
 	const Matrix& getInitialTangent(void);
 	int getUnloadingTangent(Matrix& U);
 
+	// -shearRetention (ladruno): restore beta0/(1 + eps_nn/eps0) of the shear stress lost to
+	// damage on the plane of the committed crack normal. beta0 = 0 (default) is the original law.
+	void setShearRetention(double beta0, double eps0);
+
 	// handle state
 	int commitState(void);
 	int revertToLastCommit(void);
@@ -443,6 +447,12 @@ private:
 	Matrix unl_PC = Matrix(6, 6);
 	double unl_dt = 0.0;
 	double unl_dc = 0.0;
+	// -shearRetention
+	double shear_retention = 0.0;
+	double shear_retention_eps0 = 1.0;
+	Vector sr_normal = Vector(3);
+	Vector sr_normal_commit = Vector(3);
+	static void shearRetentionProjector(const double n[3], Matrix& P);
 	// other variables for output purposes
 	double dt_bar = 0.0;
 	double dc_bar = 0.0;
