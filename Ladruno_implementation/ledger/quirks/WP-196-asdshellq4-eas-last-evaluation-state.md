@@ -19,3 +19,11 @@ date: 2026-10-14
 - **Rule.** Treat "evaluate it fewer (or more) times" as a state change for EAS ASDShellQ4.
   `ASDShellQ4::ladrunoEnergyRayleighOnly()` answers false with EAS; `-noeas` shells (the
   Paper 1 decks) are evaluation-count neutral.
+
+#### Follow-up (WP-263): the EAS state also depends on the material TANGENT
+
+Two runs that differ only in the material tangent follow different equilibrium paths with EAS on.
+In the WP-263 M1 harness, the 2x2 RC panel under DisplacementControl ended at 1.5 mm at 191.09 kN
+(LadrunoRCConcrete default tangent) vs 167.12 kN (`-dualTangent`). With `-noeas` the curves agree
+to 2e-8. So an iteration-count comparison of two tangents on an EAS ASDShellQ4 compares two
+problems. `tests/_testbed/rc_newton_count.py` flags such cases `eas` and checks curve agreement.

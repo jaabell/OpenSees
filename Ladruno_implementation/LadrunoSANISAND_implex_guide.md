@@ -734,6 +734,14 @@ parser refuses the combination). A flag that could not act on the deck is refuse
   missing from dR/deps (1e-4..1e-3 on the volumetric column); and after a SUCCESSFUL halving the
   tangent handed out is the second half-increment's (O(1) errors). The plane-strain wrapper hands
   out the same object (FD-checked). `-cppmTangent vanilla` is kept for reproduction only.
+- **WP-278: the dual tangent, with a safe first step, is the parser default on IntScheme 2 +
+  TanType 2** (no `-implex`). After a plain converged plastic return the element then gets the
+  implicit-function tangent at the CPPM root (WP-272) instead of `+CSigma`; a halved, explicit or
+  refused return keeps `+CSigma`, and so does the safe step: each point's first real plastic
+  step after a stage flip, and the retry after any failed step.
+  `-dualTangent off` restores the `-cppmTangent fixed` tangent above bit for bit (the WP-130
+  fixed baseline is pinned that way), and `-cppmTangent vanilla` turns the dual default off by
+  itself (a reproduction deck keeps reproducing).
 - **A CPPM refusal under a DISCARDING element** (SSPquad, stdBrick, BbarBrick, SSPbrick, BrickUP,
   LadrunoSolidShell) is caught at `commitState`: the refusal is declared to `Domain::commit()`
   (WP-99's channel), the commit aborts and the point latches -- analyze < 0, nothing drifts. **The

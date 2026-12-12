@@ -726,7 +726,9 @@ def test_tantype_2_costs_fewer_newton_iterations():
     on; the numbers are printed for the record.
     """
     n0, it0, _, _ = _run_triaxial(21, (1, 0, 1, 1.0e-7, 1.0e-7))   # elastic
-    n2, it2, _, _ = _run_triaxial(22, (1, 2, 1, 1.0e-7, 1.0e-7))   # consistent
+    # consistent: WP-278 made the dual tangent the parser default, so the
+    # mCep_Consistent leg this warrant (and its measured numbers) is about is named
+    n2, it2, _, _ = _run_triaxial(22, (1, 2, 1, 1.0e-7, 1.0e-7, '-dualTangent', 'off'))
 
     assert n0 == _TX_N_DEV and n2 == _TX_N_DEV, (
         'the pinned settings no longer get BOTH legs through all %d steps, so '
@@ -827,7 +829,10 @@ def test_tantype_does_not_change_the_converged_answer():
     leaves a smaller residual inside the same tolerance ball.
     """
     n0, _, uz0, sig0 = _run_triaxial(31, (1, 0, 1, 1.0e-7, 1.0e-7))
-    n2, _, uz2, sig2 = _run_triaxial(32, (1, 2, 1, 1.0e-7, 1.0e-7))
+    # WP-278: the mCep_Consistent leg is `-dualTangent off` (the measured numbers
+    # above are its); the NEW default, the dual tangent, must pass the same gate
+    n2, _, uz2, sig2 = _run_triaxial(32, (1, 2, 1, 1.0e-7, 1.0e-7, '-dualTangent', 'off'))
+    nd, _, uzd, sigd = _run_triaxial(33, (1, 2, 1, 1.0e-7, 1.0e-7))     # default: dual
 
     assert n0 == n2 == _TX_N_DEV, (
         'the two legs did not both complete the push, so they are not at the '
@@ -850,3 +855,13 @@ def test_tantype_does_not_change_the_converged_answer():
         'that premise is wrong here and the default change is not warranted.',
         dict(uz=(uz0, uz2, d_uz), stress_reldiff=d_sig,
              floor=_TX_ANSWER_FLOOR))
+
+    # WP-278: the same answer warrant for the dual tangent, the default since then
+    assert nd == _TX_N_DEV, ('the default (dual tangent) leg did not complete the push', nd)
+    d_uzd = abs(uzd - uz0) / max(abs(uz0), 1.0e-30)
+    d_sigd = sani._reldiff(sig0, sigd)
+    print('  dual (default) vs TanType 0: uz rel %.3e, GP1 stress reldiff %.3e' % (d_uzd, d_sigd))
+    assert d_uzd < _TX_ANSWER_FLOOR and d_sigd < _TX_ANSWER_FLOOR, (
+        'the WP-278 default (the dual tangent) converged to a different answer '
+        'than TanType 0 on the same deck under NormUnbalance',
+        dict(uz=(uz0, uzd, d_uzd), stress_reldiff=d_sigd, floor=_TX_ANSWER_FLOOR))

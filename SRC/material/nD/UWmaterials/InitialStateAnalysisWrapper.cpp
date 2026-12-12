@@ -357,69 +357,60 @@ InitialStateAnalysisWrapper::Print(OPS_Stream &s, int flag)
 int
 InitialStateAnalysisWrapper::setParameter(const char **argv, int argc, Parameter &param)
 {
+	// Ladruno (WP-282): vanilla answered only its five own names aimed at ITS tag and returned -1
+	// Ladruno (WP-282): for the rest, so a wrapped material was unreachable by
+	// Ladruno (WP-282): `updateMaterialStage <its own tag>`, `parameter`/`setParameter` names and the
+	// Ladruno (WP-282): WP-274 tokens. Now every other name goes to the wrapped material, which
+	// Ladruno (WP-282): registers itself with its own ids. An owned name is forwarded only when it is
+	// Ladruno (WP-282): aimed at the WRAPPED material's tag; aimed at any other tag it stays refused, as
+	// Ladruno (WP-282): vanilla: MaterialStageParameter stops at the first element that claims it, and a
+	// Ladruno (WP-282): wrapped material that does not check the tag (stressDensity) would otherwise
+	// Ladruno (WP-282): claim an updateMaterialStage meant for another material.
+	if (argc < 1 || theMainMaterial == 0)	// Ladruno (WP-282): vanilla read argv[0] unchecked
+		return -1;	// Ladruno (WP-282)
+	const bool atMain = (argc >= 2 && atoi(argv[1]) == theMainMaterial->getTag());	// Ladruno (WP-282)
+
 	// this allows for the use of updateMaterialStage command for the main material
 	if (strcmp(argv[0], "updateMaterialStage") == 0) {
-		if (argc < 2) {
-			return -1;
-		}
-		int matTag = atoi(argv[1]);
-		if (this->getTag() == matTag) {
+		if (argc >= 2 && this->getTag() == atoi(argv[1])) {	// Ladruno (WP-282)
 			return param.addObject(1,this);
-		} else {
-			return -1;
 		}
+		if (!atMain)	// Ladruno (WP-282): else forward
+			return -1;
 	} else if (strcmp(argv[0], "shearModulus") == 0) {
-		if (argc < 2) {
-			return -1;
-		}
-		int matTag = atoi(argv[1]);
-		if (this->getTag() == matTag) {
+		if (argc >= 2 && this->getTag() == atoi(argv[1])) {	// Ladruno (WP-282)
 			return param.addObject(10,this);
-		} else {
-			return -1;
 		}
+		if (!atMain)	// Ladruno (WP-282): else forward
+			return -1;
 	} else if (strcmp(argv[0], "bulkModulus") == 0) {
-		if (argc < 2) {
-			return -1;
-		}
-		int matTag = atoi(argv[1]);
-		if (this->getTag() == matTag) {
+		if (argc >= 2 && this->getTag() == atoi(argv[1])) {	// Ladruno (WP-282)
 			return param.addObject(11,this);
-		} else {
-			return -1;
 		}
+		if (!atMain)	// Ladruno (WP-282): else forward
+			return -1;
 	} else if (strcmp(argv[0], "frictionAngle") == 0) {
-		if (argc < 2) {
-			return -1;
-		}
-		int matTag = atoi(argv[1]);
-		if (this->getTag() == matTag) {
+		if (argc >= 2 && this->getTag() == atoi(argv[1])) {	// Ladruno (WP-282)
 			return param.addObject(12,this);
-		} else {
-			return -1;
 		}
+		if (!atMain)	// Ladruno (WP-282): else forward
+			return -1;
 	} else if (strcmp(argv[0], "cohesion") == 0) {
-		if (argc < 2) {
-			return -1;
-		}
-		int matTag = atoi(argv[1]);
-		if (this->getTag() == matTag) {
+		if (argc >= 2 && this->getTag() == atoi(argv[1])) {	// Ladruno (WP-282)
 			return param.addObject(13,this);
-		} else {
-			return -1;
 		}
+		if (!atMain)	// Ladruno (WP-282): else forward
+			return -1;
 	}
 
-	return -1;
+	return theMainMaterial->setParameter(argv, argc, param);	// Ladruno (WP-282): was return -1
 }
 
 int
 InitialStateAnalysisWrapper::updateParameter(int responseID, Information &info)
 {
 	// routes the updateParameter call to the main material
-	theMainMaterial->updateParameter(responseID, info);
-	
-	return 0;
+	return theMainMaterial->updateParameter(responseID, info);	// Ladruno (WP-282): vanilla discarded the code and returned 0
 }
 
 Response*

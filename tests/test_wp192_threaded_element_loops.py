@@ -101,8 +101,10 @@ _HYST = [491.0, 0.002455, 492.18599, 0.02, 652.29469, 0.1,
          -491.0, -0.002455, -492.18599, -0.02, -652.29469, -0.1, 0.5, 0.8, 0.0, 0.0]
 
 
-def _materials(implex):
+def _materials(implex, sr=False):
     flags = ["-implex"] if implex else []
+    if sr:  # WP-293: -shearRetention adds the crack-plane shear block (its own thread_local work matrices)
+        flags += ["-shearRetention", 0.1, 5.0e-3]
     ops.nDMaterial("ASDConcrete3D", 1, 28356.2, 0.2, "-Te", *_TE, "-Ts", *_TS,
                    "-Td", *_TD, "-Ce", *_CE, "-Cs", *_CS, "-Cd", *_CD,
                    "-rho", 2.4e-9, "-Kc", 2.0 / 3.0, *flags,
@@ -124,10 +126,10 @@ def _materials(implex):
 #  model 1: RC wall of layered ASDShellQ4 + two fiber forceBeamColumns +
 #           a rigid diaphragm on top (TransformationFE path)
 # ---------------------------------------------------------------------------
-def _shell_frame(nx=6, nz=6, implex=False, unaudited=False):
+def _shell_frame(nx=6, nz=6, implex=False, unaudited=False, sr=False):
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 6)
-    _materials(implex)
+    _materials(implex, sr)
     L, H = 3000.0, 3000.0
     nid = {}
     t = 1
@@ -231,8 +233,8 @@ def _gravity_push_and_shake(nid, master, steps_push, steps_dyn, tag):
     return h.hexdigest(), rcs
 
 
-def _run_shell(n, implex=False, unaudited=False):
-    nid, master = _shell_frame(implex=implex, unaudited=unaudited)
+def _run_shell(n, implex=False, unaudited=False, sr=False):
+    nid, master = _shell_frame(implex=implex, unaudited=unaudited, sr=sr)
     ops.ladrunoThreads(n)
     try:
         return _gravity_push_and_shake(nid, master, 6, 12, "shell")
@@ -240,14 +242,15 @@ def _run_shell(n, implex=False, unaudited=False):
         ops.ladrunoThreads(1)
 
 
-@pytest.mark.parametrize("implex", [False, True])
-def test_shell_frame_bit_identity_across_thread_counts(implex, capfd):
+@pytest.mark.parametrize("implex,sr", [(False, False), (True, False), (False, True), (True, True)],
+                         ids=["implicit", "implex", "implicit-sr", "implex-sr"])
+def test_shell_frame_bit_identity_across_thread_counts(implex, sr, capfd):
     counts = _threads_available()
     if len(counts) < 2:
         pytest.skip("single hardware thread")
     digests, rcss = {}, {}
     for n in counts:
-        d, rcs = _run_shell(n, implex=implex)
+        d, rcs = _run_shell(n, implex=implex, sr=sr)
         # Equality is the claim, convergence is not: a step that fails must fail
         # identically at every thread count. The static push (6 steps) must
         # converge, or the deck tests nothing.
@@ -260,6 +263,15 @@ def test_shell_frame_bit_identity_across_thread_counts(implex, capfd):
     assert "element update loop THREADED" in text, text
     assert "element tangent loop threaded" in text, text
     assert "element residual loop threaded" in text, text
+
+
+@pytest.mark.parametrize("implex", [False, True])
+def test_shell_frame_shear_retention_changes_the_result(implex):
+    """WP-293: the deck must crack for the -shearRetention cases above to test anything, so the
+    retained shear has to move the answer (one thread)."""
+    d0, _ = _run_shell(1, implex=implex)
+    d1, _ = _run_shell(1, implex=implex, sr=True)
+    assert d0 != d1
 
 
 def test_mixed_unaudited_element_runs_serial_in_place(capfd):

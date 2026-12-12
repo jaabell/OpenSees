@@ -182,6 +182,12 @@ ladrunoContactInfo(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char
 int
 ladrunoContactForce(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv);
 
+int   // Ladruno #1227
+ladrunoNtsOwner(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv);
+
+int   // Ladruno WP-274
+ladrunoContactTangent(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv);
+
 int
 ladrunoMortarPenetration(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv);
 

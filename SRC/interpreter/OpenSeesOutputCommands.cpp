@@ -309,6 +309,11 @@ int OPS_LadrunoProjectionTieForce()
 #include <LadrunoContactDomain.h>
 #include <LadrunoContactSurface.h>
 #include <LadrunoContactAbort.h>   // ADR-78 P4 finding 1: refusal => MPI teardown
+#include <AnalysisModel.h>         // Ladruno WP-274: contactTangent reaches the live adapters
+#include <FE_EleIter.h>
+#include <LadrunoContactFE.h>
+#include <atomic>
+#include "LadrunoTangentSwitch.h"  // Ladruno WP-274: the D-B refusal under DDM
 
 // ---------------------------------------------------------------------------
 // Ladruno (ADR-78 P4, finding 1) — a declaration refusal is only HALF a contract
@@ -1151,6 +1156,14 @@ static int ladrunoContactImpl()
                   "relative displacement, so the as-meshed gap is already strain-free (ADR-155)\n";
         return -1;
     }
+    if (isTie && consistentNormal) {
+        // Ladruno WP-270: refused BEFORE addMortarContact (a refusal after it would leave a plain tie
+        // under the tag). The setter keeps the same refusal for the database-unpack path.
+        opserr << "WARNING contact -geomtan does not apply to -tie (the mortar tie tangent is the "
+                  "penalty Gram of the displacement jump; WP-270 linearizes the contact normal "
+                  "force only)\n";
+        return -1;
+    }
     if (isTie && (mortarMu > 0.0 || cohesion > 0.0 || tauMax > 0.0)) {
         // A tie is an EQUALITY bond — it has no friction cone. Refuse the combination explicitly.
         opserr << "WARNING contact -tie is mutually exclusive with friction "
@@ -1234,12 +1247,13 @@ static int ladrunoContactImpl()
                   "tangent needs a non-symmetric solver (system FullGeneral/UmfPack/BandGeneral); "
                   "symmetric solvers will silently corrupt it.\n";
     if (consistentNormal && isMortar) {
-        // B3 (P2b-2c) is the NTS SEGMENT geometric tangent; the mortar lane's geometric
-        // ∂{D,M,n}/∂u block is a SEPARATE deferral (C2 shipped the penalty Gram only). Refuse
-        // rather than silently ignore -geomtan on a mortar contact.
-        opserr << "WARNING contact -geomtan is an NTS (node-to-segment) option; it does not "
-                  "apply to -mortar (the mortar geometric tangent is separately deferred)\n";
-        return -1;
+        // Ladruno WP-270: on -mortar, -geomtan assembles the CONSISTENT normal-contact tangent
+        // (LadrunoMortarKernel::pairNormalTangent, dual numbers: p.dD, p.dM, p.dn, the exact
+        // d(g~/a)) instead of the penalty Gram. It is NOT symmetric (unlike the NTS B3 block), so
+        // warn about the solver the way -consistanttan does. -tie is refused at the setter.
+        opserr << "WARNING contact -mortar -geomtan: the consistent mortar tangent is "
+                  "non-symmetric; it needs a non-symmetric solver (system FullGeneral/UmfPack/"
+                  "BandGeneral/Pardiso mtype 11); symmetric solvers will silently corrupt it.\n";
     }
     if (enableReemit && isMortar) {
         // ADR-60: re-emit is an NTS feature. The mortar lane is brute-force (every master facet is
@@ -1319,6 +1333,9 @@ static int ladrunoContactImpl()
         // names every refusal (-tie, an augmenting contact, -smoothT without friction).
         if (mres == 0 && (smoothN > 0.0 || smoothT > 0.0))
             mres = cd->setMortarSmoothing(idata[0], smoothN, smoothT);
+        // Ladruno WP-270: the consistent mortar tangent (only when given => byte-identical otherwise).
+        if (mres == 0 && consistentNormal)
+            mres = cd->setMortarGeomTangent(idata[0], true);
         return mres;
     }
     // D2: -visc μ_c (NTS viscous normal stabilization; 0 ⇒ off, byte-identical).
@@ -1660,6 +1677,145 @@ int OPS_LadrunoContactForce()
     if (OPS_SetDoubleOutput(&one, &f, true) < 0)
         return -1;
     return 0;
+}
+
+// Ladruno #1227 -- ladrunoNtsOwner contactTag slaveTag -> [committedSeg, trialSeg]: the GLOBAL
+// segment ordinal of the 3D faceted NTS facet that OWNS the slave (LadrunoContactProjection::
+// resolveOwner3D), committed and at the last trial resolution; -1 = none / never resolved / no
+// engine. A diagnostic of the ownership rule and of its commit/revert double-buffer.
+int OPS_LadrunoNtsOwner()
+{
+    if (OPS_GetNumRemainingInputArgs() < 2) {
+        opserr << "WARNING want - ladrunoNtsOwner contactTag slaveTag\n";
+        return -1;
+    }
+    int id[2], two = 2;
+    if (OPS_GetIntInput(&two, id) < 0) {
+        opserr << "WARNING ladrunoNtsOwner - could not read contactTag slaveTag\n";
+        return -1;
+    }
+    int out[2] = {-1, -1};
+    Domain *theDomain = OPS_GetDomain();
+    if (theDomain != 0) {
+        LadrunoContactDomain *cd = theDomain->getLadrunoContactDomain();
+        if (cd != 0) {
+            out[0] = cd->getNtsOwnerCommitted(id[0], id[1]);
+            out[1] = cd->getNtsOwnerTrial(id[0], id[1]);
+        }
+    }
+    if (OPS_SetIntOutput(&two, out, false) < 0)
+        return -1;
+    return 0;
+}
+
+// Ladruno WP-274 -- contactTangent $tag ?mode?: the runtime tangent switch of a contact.
+//
+//   contactTangent $tag                      -> 1 if the exact (geomtan) tangent is on, else 0
+//   contactTangent $tag geomtan|exact|1      -> the consistent tangent (`-geomtan`)
+//   contactTangent $tag gram|robust|0        -> mortar: the penalty Gram (the default)
+//   contactTangent $tag frozen|robust|0      -> NTS segment: the frozen-normal kn·BᵀB (the default)
+//
+// Both lanes: the contact RECORD (the next handle() and the definitions stream: the mortar v6
+// slot, the NTS consistentNormal slot) and the LIVE adapters of an analysis that already ran
+// handle() (LadrunoContactFE::setMortarGeomTangent / setConsistentNormal), so the switch takes
+// effect at the next tangent formation with no rebuild and no domainChange. Refused by name, with
+// nothing changed: an unknown tag, -tie, a 2D pair, NTS -smoothNormal (the lanes where -geomtan
+// does not apply), a lane-mismatched name (gram on NTS, frozen on mortar), an unknown mode.
+// Not reachable through `setParameter ... exactTangent`: that command visits domain ELEMENTS, and
+// contact adapters are FE_Elements of the AnalysisModel built by the handler, not elements.
+int OPS_LadrunoContactTangent()
+{
+    if (OPS_GetNumRemainingInputArgs() < 1) {
+        opserr << "WARNING want - contactTangent $tag <geomtan|exact|gram|frozen|robust>\n";
+        return -1;
+    }
+    int tag = 0, one = 1;
+    if (OPS_GetIntInput(&one, &tag) < 0) {
+        opserr << "WARNING contactTangent - could not read the contact tag\n";
+        return -1;
+    }
+    Domain *theDomain = OPS_GetDomain();
+    LadrunoContactDomain *cd = (theDomain != 0) ? theDomain->getLadrunoContactDomain() : 0;
+    bool geomTan = false, isTie = false, twoD = false;
+    const int lane = (cd != 0) ? cd->getContactTangentLane(tag, geomTan, isTie, twoD) : 0;
+    if (lane == 0) {
+        opserr << "WARNING contactTangent " << tag << ": no NTS or mortar contact has this tag\n";
+        return -1;
+    }
+    const char *laneName = (lane == 2) ? "mortar" : "NTS";
+    if (OPS_GetNumRemainingInputArgs() < 1) {      // the readback
+        int m = geomTan ? 1 : 0;
+        return (OPS_SetIntOutput(&one, &m, true) < 0) ? -1 : 0;
+    }
+    // a numeric 1 / 0 is accepted too (openseespy passes an int; OPS_GetString would refuse it)
+    const char *mode = 0;
+    int ival = -1;
+    if (OPS_GetIntInput(&one, &ival) == 0)
+        mode = (ival == 1) ? "1" : (ival == 0) ? "0" : "<int>";
+    else {
+        OPS_ResetCurrentInputArg(-1);
+        mode = OPS_GetString();
+    }
+    int on = -1;
+    if (strcmp(mode, "geomtan") == 0 || strcmp(mode, "exact") == 0 || strcmp(mode, "1") == 0)
+        on = 1;
+    else if (strcmp(mode, "robust") == 0 || strcmp(mode, "0") == 0)
+        on = 0;
+    else if (strcmp(mode, "gram") == 0 || strcmp(mode, "frozen") == 0) {
+        const bool fits = (lane == 2) == (strcmp(mode, "gram") == 0);
+        if (!fits) {
+            opserr << "WARNING contactTangent " << tag << ": '" << mode << "' is not the "
+                   << laneName << " lane's robust tangent; use '" << (lane == 2 ? "gram" : "frozen")
+                   << "' (or 'robust'). Nothing changed (WP-274)\n";
+            return -1;
+        }
+        on = 0;
+    }
+    if (on < 0) {
+        opserr << "WARNING contactTangent " << tag << ": unknown mode '" << mode
+               << "' (want geomtan|exact|1, or robust|0, gram (mortar), frozen (NTS)). Nothing "
+                  "changed (WP-274)\n";
+        return -1;
+    }
+    if (on == 0 && ladruno_tangent_switch::refuseRobustUnderDDM("contactTangent", 0.0))
+        return -1;                                  // D-B: refused before anything changes
+    if (on == 1 && lane == 2 && twoD) {
+        opserr << "WARNING contactTangent " << tag << ": -geomtan on -mortar is a 3D-mortar option "
+                  "(WP-270); this pair is 2D. Refused, nothing changed (WP-274)\n";
+        return -1;
+    }
+    const int res = (lane == 2) ? cd->setMortarGeomTangent(tag, on == 1)   // refuses -tie by name
+                                : cd->setNtsGeomTangent(tag, on == 1);     // refuses 2D / smoothNormal
+    if (res < 0) {
+        opserr << "WARNING contactTangent " << tag << " " << mode << ": refused, nothing changed "
+                  "(WP-274)\n";
+        return -1;
+    }
+    // the live adapters (none before the first handle(); the handler then builds them from the
+    // record just written)
+    AnalysisModel **am = OPS_GetAnalysisModel();
+    if (am != 0 && *am != 0) {
+        FE_EleIter &fes = (*am)->getFEs();
+        FE_Element *fe;
+        while ((fe = fes()) != 0) {
+            LadrunoContactFE *cfe = dynamic_cast<LadrunoContactFE *>(fe);
+            if (cfe == 0 || cfe->getLadrunoContactTag() != tag)
+                continue;
+            if (lane == 2 && cfe->isLadrunoMortar3D())
+                cfe->setMortarGeomTangent(on == 1);
+            else if (lane == 1 && cfe->isLadrunoSegment3D())
+                cfe->setConsistentNormal(on == 1);
+        }
+    }
+    if (on == 1 && lane == 2) {
+        static std::atomic<bool> warned(false);
+        if (!warned.exchange(true))
+            opserr << "WARNING contactTangent: the consistent mortar tangent is non-symmetric; it "
+                      "needs a non-symmetric solver (system FullGeneral/UmfPack/BandGeneral/Pardiso "
+                      "mtype 11). Printed once per process (WP-274)\n";
+    }
+    int m = on;
+    return (OPS_SetIntOutput(&one, &m, true) < 0) ? -1 : 0;
 }
 
 // ladrunoBeginAugment / ladrunoEndAugment -> open / close a held-load within-step contact

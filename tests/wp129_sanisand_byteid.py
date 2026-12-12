@@ -82,14 +82,30 @@ def _run(n_conf, n_steps, ladruno=True):
     return rows
 
 
+# WP-278: `-dualTangent on` became the LadrunoSANISAND parser default wherever it can
+# act (IntScheme 1 or 2 with TanType 2, no -implex). These decks pin the EXISTING
+# schemes, tangent included, so those decks name the pre-WP-278 default explicitly:
+# `-dualTangent off`. Every other deck is quietly off already (an explicit `off` would
+# be accepted there as a no-op since the owner's WP-278 ruling, but is not needed).
+_OFF = ("-dualTangent", "off")
+
+
+def _dual_could_act(scheme, tantype):
+    return scheme in (1, 2) and tantype == 2
+
+
 def _deck_3d(matcmd, scheme, tantype, incs):
     opts = (scheme, tantype, 1, 1.0e-7, 1.0e-7)
+    if matcmd == "LadrunoSANISAND" and _dual_could_act(scheme, tantype):
+        opts += _OFF
     w127._build_3d(matcmd, _PARAMS, opts, 10, 3.0e-6, incs)
     return _run(10, len(incs), ladruno=(matcmd == "LadrunoSANISAND"))
 
 
 def _deck_ps(tantype, incs):
     opts = (1, tantype) + tuple(w127._CAMPAIGN_OPTS[2:])
+    if _dual_could_act(1, tantype):
+        opts += _OFF
     w127._build_ps(_CAMPAIGN, opts, 10, 3.0e-6, incs)
     return _run(10, len(incs))
 

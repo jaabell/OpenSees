@@ -156,6 +156,19 @@ TclModelBuilderParameterCommand(ClientData clientData, Tcl_Interp *interp,
   // Now handle the parameter according to which command is invoked
   if (strcmp(argv[0],"parameter") == 0 || strcmp(argv[0],"addToParameter") == 0) {
 
+    // Ladruno WP-274 (review of #1207, M3a): the WP-274 tangent switches are not
+    // registrable as parameter components -- that route has no DDM (D-B) check and
+    // discards refusals. Switch them with `setParameter`. (Same rule as the DL
+    // OPS_Parameter / OPS_addToParameter: SRC/interpreter/LadrunoTangentSwitch.h.)
+    for (int i = 2; i < argc; i++)
+      if (strcmp(argv[i], "dualTangent") == 0 || strcmp(argv[i], "cornerSens") == 0 ||
+          strcmp(argv[i], "corotTangent") == 0 || strcmp(argv[i], "exactTangent") == 0) {
+        opserr << "WARNING " << argv[0] << ": '" << argv[i] << "' is a WP-274 tangent switch; "
+                  "switch it with `setParameter -val 1|0 ... " << argv[i] << "` (which checks "
+                  "DDM and surfaces refusals), not through a parameter object. Refused.\n";
+        return TCL_ERROR;
+      }
+
     DomainComponent *theObject;
 
     if (strstr(argv[2],"randomVariable") != 0) {

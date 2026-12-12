@@ -438,38 +438,162 @@ def test_material_statelessness_audit():
 def test_phase15_tangent_vs_fd_and_openmp():
     """Phase 1.5 cross-check: verify -jvp tangent vs -jvp fd, -precond block vs diag,
     and -openmp 1 parallel tangentMatVec agree to machine precision on 2D DP+fbar."""
-    def _run(jvp, pre, omp):
+    def _run(jvp, pre, n_thr):
         ops.wipe()
-        ops.model("basic", "-ndm", 2, "-ndf", 2)
-        E, nu = 1.0e7, 0.3
-        K = E / (3.0 * (1.0 - 2.0 * nu)); G = E / (2.0 * (1.0 + nu))
-        ops.nDMaterial("DruckerPrager", 1, K, G, 2.0e4, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1900.0)
-        ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", 0.25, "-cells", 10, 6, "-basis", "bspline2")
-        ops.mpm("body", 1, "box", 0.0, 0.0, 2.5, 1.5, "-ppc", 2, "-mat", 1, "-rho", 1900.0)
-        ops.mpm("fix", "xmin", "x"); ops.mpm("fix", "xmax", "x"); ops.mpm("fix", "ymin", "xy")
-        ops.mpm("gravity", 0.0, -9.81); ops.mpm("massCutoff", 1.0e-6); ops.mpm("antiLocking", "fbar")
-        ops.mpm("gridvel", "foot", "box", 0.75, 1.49, 1.75, 1.51, "v", 0.0, -0.25)
-        ops.mpm("mode", "implicit", "-matrixFree")
-        ops.mpm("solver", "matrixFree", "-tol", 1e-10, "-newmark", 0.5, 0.25,
-                "-jvp", jvp, "-precond", pre, "-openmp", omp)
-        x0 = np.array(ops.mpm("particleData", "x"), dtype=float)
-        assert ops.mpm("analyze", 3, 0.02) == 0
-        return (
-            np.array(ops.mpm("particleData", "x"), dtype=float) - x0,
-            np.array(ops.mpm("particleData", "sig"), dtype=float),
-            ops.mpm("info", "mfResEvals"),
-            ops.mpm("info", "mfMatVecs"),
-        )
+        ops.ladrunoThreads(n_thr)
+        try:
+            ops.model("basic", "-ndm", 2, "-ndf", 2)
+            E, nu = 1.0e7, 0.3
+            K = E / (3.0 * (1.0 - 2.0 * nu)); G = E / (2.0 * (1.0 + nu))
+            ops.nDMaterial("DruckerPrager", 1, K, G, 2.0e4, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1900.0)
+            ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", 0.25, "-cells", 10, 6, "-basis", "bspline2")
+            ops.mpm("body", 1, "box", 0.0, 0.0, 2.5, 1.5, "-ppc", 2, "-mat", 1, "-rho", 1900.0)
+            ops.mpm("fix", "xmin", "x"); ops.mpm("fix", "xmax", "x"); ops.mpm("fix", "ymin", "xy")
+            ops.mpm("gravity", 0.0, -9.81); ops.mpm("massCutoff", 1.0e-6); ops.mpm("antiLocking", "fbar")
+            ops.mpm("gridvel", "foot", "box", 0.75, 1.49, 1.75, 1.51, "v", 0.0, -0.25)
+            ops.mpm("mode", "implicit", "-matrixFree")
+            ops.mpm("solver", "matrixFree", "-tol", 1e-10, "-newmark", 0.5, 0.25,
+                    "-jvp", jvp, "-precond", pre)
+            x0 = np.array(ops.mpm("particleData", "x"), dtype=float)
+            assert ops.mpm("analyze", 3, 0.02) == 0
+            return (
+                np.array(ops.mpm("particleData", "x"), dtype=float) - x0,
+                np.array(ops.mpm("particleData", "sig"), dtype=float),
+                ops.mpm("info", "mfResEvals"),
+                ops.mpm("info", "mfMatVecs"),
+            )
+        finally:
+            ops.ladrunoThreads(1)
 
-    u_fd, s_fd, res_fd, mv_fd = _run("fd", "diag", 0)
+    u_fd, s_fd, res_fd, mv_fd = _run("fd", "diag", 1)
     assert mv_fd == 0 and res_fd > 100
-    for cfg in (("tangent", "diag", 0), ("tangent", "block", 0), ("tangent", "block", 1)):
+    for cfg in (("tangent", "diag", 1), ("tangent", "block", 1), ("tangent", "block", 4)):
         u_t, s_t, res_t, mv_t = _run(*cfg)
         du = np.linalg.norm(u_t - u_fd) / max(np.linalg.norm(u_fd), 1e-12)
         ds = np.linalg.norm(s_t - s_fd) / max(np.linalg.norm(s_fd), 1.0)
         print(f"[PASS Phase 1.5 {cfg}] du={du:.2e} ds={ds:.2e} resEvals={res_t} (vs FD {res_fd}) matVecs={mv_t}")
         assert du < 1e-9 and ds < 1e-9
         assert mv_t > 0 and res_t < res_fd // 4
+
+
+def test_r28_threaded_bit_identical_and_loop_structure():
+    """R2-8(b,c,d): WP-253 threading contract in matrix-free implicit MPM.
+    - 3D ElasticIsotropic, 3D DruckerPrager, 2D DruckerPrager, 2D LadrunoHS thread BOTH transfer
+      and material loops (mpm debug threads == [nT, nT]) and are BIT-IDENTICAL to 1 thread.
+    - 2D ElasticIsotropic and 2D LadrunoJ2 thread transfer/matvec ONLY ([nT, 1]) and are
+      BIT-IDENTICAL to 1 thread.
+    """
+    hw = int(ops.ladrunoThreads(1024))
+    ops.ladrunoThreads(1)
+    if hw < 2:
+        return
+    t_list = sorted({n for n in (1, min(4, hw), min(8, hw))})
+    E, nu = 1.0e7, 0.3
+    K = E / (3.0 * (1.0 - 2.0 * nu)); G = E / (2.0 * (1.0 + nu))
+    cases = [
+        ("3D_Elastic", 3, ("ElasticIsotropic", 1, E, nu), False, True),
+        ("3D_DP",      3, ("DruckerPrager", 1, K, G, 2.0e4, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1900.0), True, True),
+        ("2D_DP_fbar", 2, ("DruckerPrager", 1, K, G, 2.0e4, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1900.0), True, True),
+        ("2D_Elastic", 2, ("ElasticIsotropic", 1, E, nu), False, False),
+        ("2D_J2",      2, ("LadrunoJ2", 1, K, G, "-iso", "voce", 2.0e4, 0.0, 0.0, 0.0), False, False),
+    ]
+    FIELDS = ("x", "v", "V", "F", "R", "epsHat", "sigHat", "sig")
+
+    def _run_case(nd, mat_args, use_fbar, n_thr):
+        ops.wipe()
+        ops.ladrunoThreads(n_thr)
+        try:
+            ops.model("basic", "-ndm", nd, "-ndf", nd)
+            ops.nDMaterial(*mat_args)
+            if nd == 3:
+                ops.mpm("grid", 1, "-origin", 0.0, 0.0, 0.0, "-h", 0.5, "-cells", 4, 4, 3, "-basis", "bspline2")
+                ops.mpm("body", 1, "box", 0.0, 0.0, 0.0, 2.0, 2.0, 1.5, "-ppc", 2, "-mat", 1, "-rho", 1900.0)
+                ops.mpm("fix", "xmin", "x"); ops.mpm("fix", "xmax", "x")
+                ops.mpm("fix", "ymin", "y"); ops.mpm("fix", "ymax", "y"); ops.mpm("fix", "zmin", "xyz")
+                ops.mpm("gravity", 0.0, 0.0, -9.81)
+                ops.mpm("gridvel", "foot", "box", 0.5, 0.5, 1.49, 1.5, 1.5, 1.51, "v", 0.0, 0.0, -0.2)
+            else:
+                ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", 0.25, "-cells", 8, 5, "-basis", "bspline2")
+                ops.mpm("body", 1, "box", 0.0, 0.0, 2.0, 1.25, "-ppc", 2, "-mat", 1, "-rho", 1900.0)
+                ops.mpm("fix", "xmin", "x"); ops.mpm("fix", "xmax", "x"); ops.mpm("fix", "ymin", "xy")
+                ops.mpm("gravity", 0.0, -9.81)
+                ops.mpm("gridvel", "foot", "box", 0.5, 1.24, 1.5, 1.26, "v", 0.0, -0.2)
+            ops.mpm("massCutoff", 1.0e-6)
+            if use_fbar:
+                ops.mpm("antiLocking", "fbar")
+            ops.mpm("mode", "implicit", "-matrixFree")
+            ops.mpm("solver", "matrixFree", "-tol", 1e-9, "-newmark", 0.5, 0.25)
+            assert ops.mpm("analyze", 2, 0.02) == 0
+            thr = tuple(ops.mpm("debug", "threads"))
+            snap = {f: tuple(ops.mpm("particleData", f)) for f in FIELDS}
+            return thr, snap
+        finally:
+            ops.ladrunoThreads(1)
+
+    for name, nd, mat_args, use_fbar, expect_mat_par in cases:
+        thr1, ref = _run_case(nd, mat_args, use_fbar, 1)
+        assert thr1 == (1, 1), f"{name}: 1T expected (1, 1), got {thr1}"
+        for nt in t_list:
+            if nt == 1:
+                continue
+            thr_n, cur = _run_case(nd, mat_args, use_fbar, nt)
+            exp_thr = (nt, nt if expect_mat_par else 1)
+            assert thr_n == exp_thr, f"{name} ({nt}T): expected threads {exp_thr}, got {thr_n}"
+            for f in FIELDS:
+                assert cur[f] == ref[f], f"{name} ({nt}T): field {f} is NOT bit-identical to 1T!"
+        print(f"[PASS R2-8 Bit-Identical {name:10s}] threads={t_list} matThreaded={expect_mat_par} -> 0 ULP diff")
+
+
+def test_r28_threaded_trial_refusal_lowest_index():
+    """R2-8(e): inject a trial refusal on two particles and assert the reported refuser is
+    identically the LOWER particle index at 1 and 8 threads."""
+    import subprocess
+    hw = int(ops.ladrunoThreads(1024))
+    ops.ladrunoThreads(1)
+    n_high = min(8, hw)
+    if n_high < 2:
+        return
+    repo = str(REPO)
+    script = f"""
+import sys, os
+sys.path.insert(0, os.path.join({repo!r}, 'dist', 'bin'))
+import opensees as ops
+nt = int(sys.argv[1])
+ops.wipe()
+ops.ladrunoThreads(nt)
+ops.model('basic', '-ndm', 3, '-ndf', 3)
+E, nu = 1.0e7, 0.3
+K = E / (3.0 * (1.0 - 2.0 * nu)); G = E / (2.0 * (1.0 + nu))
+ops.nDMaterial('DruckerPrager', 1, K, G, 2.0e4, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1900.0)
+ops.mpm('grid', 1, '-origin', 0.0, 0.0, 0.0, '-h', 0.5, '-cells', 4, 4, 3, '-basis', 'bspline2')
+ops.mpm('body', 1, 'box', 0.0, 0.0, 0.0, 2.0, 2.0, 1.5, '-ppc', 2, '-mat', 1, '-rho', 1900.0)
+ops.mpm('fix', 'xmin', 'x'); ops.mpm('fix', 'xmax', 'x')
+ops.mpm('fix', 'ymin', 'y'); ops.mpm('fix', 'ymax', 'y'); ops.mpm('fix', 'zmin', 'xyz')
+ops.mpm('gravity', 0.0, 0.0, -9.81)
+ops.mpm('mode', 'implicit', '-matrixFree')
+ops.mpm('cut', 2.0, 0)
+pids = ops.mpm('particleData', 'id')
+id_hi, id_lo = int(pids[250]), int(pids[17])
+ops.mpm('debug', 'failTrial', id_hi, id_lo)
+print('EXPECT_ID=', id_lo, flush=True)
+try:
+    rc = ops.mpm('analyze', 1, 0.02)
+except Exception:
+    rc = -1
+print('RC=', rc, flush=True)
+"""
+    outs = {}
+    for nt in (1, n_high):
+        p = subprocess.run([sys.executable, "-c", script, str(nt)], capture_output=True, text=True, check=False)
+        combined = p.stdout + "\n" + p.stderr
+        assert "RC= -1" in combined, f"Expected failure at {nt}T, got:\n{combined}"
+        err_lines = [ln.strip() for ln in combined.splitlines() if "ERROR mpm analyze (matrixFree)" in ln]
+        assert err_lines, f"Missing ERROR line at {nt}T:\n{combined}"
+        outs[nt] = err_lines[-1]
+        exp_id = [ln.split("EXPECT_ID=")[1].strip() for ln in combined.splitlines() if "EXPECT_ID=" in ln][-1]
+        assert f"particle id {exp_id}" in outs[nt], f"Expected lower particle id {exp_id} in: {outs[nt]}"
+    assert outs[1] == outs[n_high], f"Refusal diagnostic differed between 1T and {n_high}T:\n1T: {outs[1]}\n{n_high}T: {outs[n_high]}"
+    print(f"[PASS R2-8(e) Refusal Lowest Index 1T=={n_high}T] {outs[1]}")
 
 
 if __name__ == "__main__":
@@ -480,6 +604,8 @@ if __name__ == "__main__":
     test_2d_dp_footing_fbar_parity()
     test_2d_staged_soil_parity()
     test_phase15_tangent_vs_fd_and_openmp()
+    test_r28_threaded_bit_identical_and_loop_structure()
+    test_r28_threaded_trial_refusal_lowest_index()
     test_material_statelessness_audit()
     test_3d_dp_parity_and_speedup()
     print("\nALL END-TO-END OPENSEESPY PARITY, AUDIT & 3D SPEEDUP TESTS PASSED!")

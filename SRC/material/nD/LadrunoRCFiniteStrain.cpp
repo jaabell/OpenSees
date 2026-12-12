@@ -127,6 +127,8 @@ void* OPS_LadrunoRCFiniteStrain(void)
     else if (strcmp(opt, "-lublinerReduced") == 0)   lubRed = true;
     else if (strcmp(opt, "-secant") == 0)            tanMode = 1;
     else if (strcmp(opt, "-numericalTangent") == 0)  tanMode = 2;
+    // Ladruno WP-263: d(tau)/d(eps_e) by one Dual<6> pass of the return map (exact, valid under -implex)
+    else if (strcmp(opt, "-dualTangent") == 0)       tanMode = 3;
     else if (strcmp(opt, "-interlock") == 0)         interlockOn = true;
     else if (strcmp(opt, "-cyclic") == 0)            interlockCyclic = true;
     else if (strcmp(opt, "-agg") == 0)          { int nd = 1; if (OPS_GetDoubleInput(&nd, &aggSize) < 0)      { opserr << "LadrunoRCFiniteStrain: -agg needs a value.\n";          return 0; } }
@@ -337,9 +339,9 @@ int LadrunoRCFiniteStrain::regularizeIfNeeded(void)
   return 0;
 }
 
-void LadrunoRCFiniteStrain::integrate(bool do_implex, double tfac)
+void LadrunoRCFiniteStrain::integrate(bool do_implex, double tfac, bool do_tangent)
 {
-  status = returnMap3D(P, strain6, histN, stress6, Dtan, histTr, true, 0, do_implex, tfac);
+  status = returnMap3D(P, strain6, histN, stress6, Dtan, histTr, do_tangent, 0, do_implex, tfac);
 }
 
 // ===========================================================================
@@ -423,7 +425,11 @@ int LadrunoRCFiniteStrain::commitState(void)
 {
   if (P.implex) {
     double dt_ex = histTr.dt_bar, dc_ex = histTr.dc_bar;
-    this->integrate(false, 1.0);                       // implicit pass -> histTr = true state
+    // Ladruno WP-263 (m1): under -dualTangent the implicit commit pass builds no tangent, so Dtan stays
+    // the explicit pass's (condensed on PlaneStress/PlateFiber): the derivative of the map the step
+    // executed, which DisplacementControl::newStep reads for its predictor. Modes 0/1/2 keep the
+    // pre-WP behaviour (the implicit tangent is left here), bit-identical.
+    this->integrate(false, 1.0, P.tangentMode != 3);   // implicit pass -> histTr = true state
     implexError = fmax(fabs(dt_ex - histTr.dt_bar), fabs(dc_ex - histTr.dc_bar));
     histTr.xt_old = histN.xt; histTr.xc_old = histN.xc; histTr.eps1_old = histN.eps1;
     dtime_n_commit = dtime_n;

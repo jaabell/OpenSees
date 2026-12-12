@@ -35,6 +35,7 @@
 // What: "@(#) VariableTimeStepDirectIntegrationAnalysis.C, revA"
 
 #include <VariableTimeStepDirectIntegrationAnalysis.h>
+#include <LadrunoMaterialStatus.h>   // Ladruno WP-278: the failed-step revert flag
 #include <EquiSolnAlgo.h>
 #include <TransientIntegrator.h>
 #include <Domain.h>
@@ -87,7 +88,8 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
     if (theModel->analysisStep(currentDt) < 0) {
       opserr << "DirectIntegrationAnalysis::analyze() - the AnalysisModel failed in newStepDomain";
       opserr << " at time " << theDom->getCurrentTime() << endln;
-      theDom->revertToLastCommit();
+      { LadrunoFailedStepRevertScope ladrunoFailedStep;   // Ladruno WP-278: a FAILED step
+        theDom->revertToLastCommit(); }
       return -2;
     }
 
@@ -125,7 +127,8 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
 	opserr << "VariableTimeStepDirectIntegrationAnalysis::analyze() - the SensitivityAlgorithm failed";
 	opserr << " at time ";
 	opserr << theDom->getCurrentTime() << endln;
-	theDom->revertToLastCommit();
+	{ LadrunoFailedStepRevertScope ladrunoFailedStep;   // Ladruno WP-278: a FAILED step
+	  theDom->revertToLastCommit(); }
 	theIntegrator->revertToLastStep();
 	return -5;
       }    
@@ -148,7 +151,8 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
     else {
 
       // invoke the revertToLastCommit
-      theDom->revertToLastCommit();	    
+      { LadrunoFailedStepRevertScope ladrunoFailedStep;   // Ladruno WP-278: a FAILED step
+        theDom->revertToLastCommit(); }
       theIntegratr->revertToLastStep();
 
       // if last dT was <= min specified the analysis FAILS - return FAILURE

@@ -50,6 +50,7 @@
 #include <LadrunoElementShell.h>   // Ladruno (WP-124): shared Element-contract helpers
 #include <SolidTransformation.h>          // Ladruno — geometry-method seam (2/3)
 #include <SolidTransformationLinear.h>    // Ladruno — v1 identity method
+#include <SolidTransformationCorot.h>     // Ladruno (WP-274): the runtime corot tangent switch
 #include <FiniteStrainNDMaterial.h>       // Ladruno — v3 finite: setTrialF(F) seam
 #include <shp3d.h>
 #include <Renderer.h>
@@ -68,6 +69,8 @@
 #include <profiler/ProfilerMacros.h>  // Ladruno (ADR-68 T3 drill): brick.geo/brick.inertia deep scopes
 #include <DummyStream.h>
 #include <LadrunoHypoKernel.h>        // Ladruno (ADR 79): -geom hypo objective increment
+#include <LadrunoThreads.h>           // Ladruno WP-260f: LadrunoOutputGuard
+#include <atomic>                     // Ladruno WP-260f: the refusal-report budget
 
 // Ladruno — Tier-A damage-scaled hourglass stabilization: residual fraction of
 // the elastic Kstab kept in a fully-damaged element so it never goes completely
@@ -78,11 +81,11 @@
 // kHgFloorDefault = 1e-4; the pre-C3a 0.01 is kHgFloorLegacy, reachable with -hgLegacy).
 
 //static data
-double  LadrunoBrick::xl[3][8];
+thread_local double  LadrunoBrick::xl[3][8];
 
-Matrix  LadrunoBrick::stiff(24, 24);
-Vector  LadrunoBrick::resid(24);
-Matrix  LadrunoBrick::mass(24, 24);
+thread_local Matrix  LadrunoBrick::stiff(24, 24);
+thread_local Vector  LadrunoBrick::resid(24);
+thread_local Matrix  LadrunoBrick::mass(24, 24);
 
 //quadrature data (full 2x2x2)
 const double  LadrunoBrick::root3 = sqrt(3.0);
@@ -91,7 +94,7 @@ const double  LadrunoBrick::sg[] = { -one_over_root3, one_over_root3 };
 const double  LadrunoBrick::wg[] = { 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
 
 //file-scope B workspace (computeB returns a reference to this, as in Brick)
-static Matrix B(6, 3);
+static thread_local Matrix B(6, 3);
 
 // Node natural coordinates, Brick order (nodes 0-3 = zeta- face, 4-7 = zeta+):
 //   0(-,-,-) 1(+,-,-) 2(+,+,-) 3(-,+,-) 4(-,-,+) 5(+,-,+) 6(+,+,+) 7(-,+,+)
@@ -132,6 +135,7 @@ LadrunoBrick::LadrunoBrick()
    formulation(Formulation::STD),
    hourglassType(Hourglass::PHYSICAL), hourglassCoeff(0.0),
    bulkVisc_b1(0.0), bulkVisc_b2(0.0),        // Ladruno (W2-E1): bulk viscosity off
+   bvCdCacheDisabled(false),                  // Ladruno (WP-260b): bulk-visc c_d cache
    applyLoad(0), load(0), Ki(0),
    massType(0),
    inertiaSkip(true),                          // Ladruno (ADR-68 T7)
@@ -141,7 +145,7 @@ LadrunoBrick::LadrunoBrick()
    sspBnot(0), sspKstab(0), sspVol(0.0),      // Ladruno — ssp (built in setDomain)
    alpha(9), alphaCommit(9), easJ0inv(3, 3), easJ0det(0.0), easDegenerate(false)   // Ladruno — eas state
 {
-  for (int i = 0; i < 8; i++) { hgShadow[i] = 0; hgShadowDmg[i] = 0; }   // Ladruno (C3a)
+  for (int i = 0; i < 8; i++) { hgShadow[i] = 0; hgShadowDmg[i] = 0; bvCdCache[i] = 0.0; bvRhoCache[i] = 0.0; bvCdValid[i] = false; }   // Ladruno (C3a, WP-260b)
   B.Zero();
   alpha.Zero();
   alphaCommit.Zero();
@@ -182,6 +186,7 @@ LadrunoBrick::LadrunoBrick(int tag,
    formulation(form),
    hourglassType(hgType), hourglassCoeff(hgCoeff),
    bulkVisc_b1(b1bv), bulkVisc_b2(b2bv),      // Ladruno (W2-E1): bulk-viscosity coeffs
+   bvCdCacheDisabled(false),                  // Ladruno (WP-260b): bulk-visc c_d cache
    applyLoad(0), load(0), Ki(0),
    massType(matype),
    inertiaSkip(true),                          // Ladruno (ADR-68 T7)
@@ -191,7 +196,7 @@ LadrunoBrick::LadrunoBrick(int tag,
    sspBnot(0), sspKstab(0), sspVol(0.0),      // Ladruno — ssp (built in setDomain)
    alpha(9), alphaCommit(9), easJ0inv(3, 3), easJ0det(0.0), easDegenerate(false)   // Ladruno — eas state
 {
-  for (int i = 0; i < 8; i++) { hgShadow[i] = 0; hgShadowDmg[i] = 0; }   // Ladruno (C3a)
+  for (int i = 0; i < 8; i++) { hgShadow[i] = 0; hgShadowDmg[i] = 0; bvCdCache[i] = 0.0; bvRhoCache[i] = 0.0; bvCdValid[i] = false; }   // Ladruno (C3a, WP-260b)
   alpha.Zero();
   alphaCommit.Zero();
 
@@ -271,6 +276,7 @@ LadrunoBrick::~LadrunoBrick()
 //set domain
 void  LadrunoBrick::setDomain(Domain *theDomain)
 {
+  for (int i = 0; i < 8; i++) bvCdValid[i] = false;   // Ladruno (WP-260b)
   for (int i = 0; i < 8; i++)
     nodePointers[i] = theDomain->getNode(connectedExternalNodes(i));
 
@@ -425,9 +431,9 @@ LadrunoBrick::evalHgShadows(bool commit)
   ops_TheActiveElement = this;                 // crack-band lch latch of the shadow copies
   computeBasis();
   const Vector &uCore = this->computeLocalDisp();
-  static Vector strain(6);
-  static Vector ulj(3);
-  static double shp[4][8];
+  static thread_local Vector strain(6);
+  static thread_local Vector ulj(3);
+  static thread_local double shp[4][8];
   double om = hgOmegaShadow;
   int g = 0;
   for (int i = 0; i < 2; i++)
@@ -509,8 +515,10 @@ int  LadrunoBrick::commitState(void)
 {
   int success = 0;
 
-  if ((success = this->Element::commitState()) != 0)
+  if ((success = this->Element::commitState()) != 0) {
+    LadrunoOutputGuard ladrunoGuard;   // Ladruno WP-260f: the commit loop threads
     opserr << "LadrunoBrick::commitState () - failed in base class";
+  }
 
   for (int i = 0; i < 8; i++)
     success += materialPointers[i]->commitState();
@@ -603,9 +611,11 @@ int  LadrunoBrick::revertToStart(void)
   alphaCommit.Zero();
 
   // Ladruno (ADR 79) — hypo: reset the accumulated feed strain
-  for (int g = 0; g < 8; g++)
+  for (int g = 0; g < 8; g++) {
+    bvCdValid[g] = false;   // Ladruno (WP-260b)
     for (int c = 0; c < 6; c++)
       hypoFeed[g][c] = hypoFeedCommit[g][c] = 0.0;
+  }
 
   return success;
 }
@@ -766,17 +776,17 @@ const Matrix &  LadrunoBrick::getInitialStiff(void)
 
   double xsj;
   double volume = 0.0;
-  static double dvol[numberGauss];
-  static double gaussPoint[3];
-  static double shp[nShape][numberNodes];
-  static double Shape[nShape][numberNodes][numberGauss];
-  static double shpBar[nShape][numberNodes];
-  static Matrix stiffJK(ndf, ndf);
-  static Matrix dd(nstress, nstress);
-  static Matrix BJ(nstress, ndf);
-  static Matrix BJtran(ndf, nstress);
-  static Matrix BK(nstress, ndf);
-  static Matrix BJtranD(ndf, nstress);
+  static thread_local double dvol[numberGauss];
+  static thread_local double gaussPoint[3];
+  static thread_local double shp[nShape][numberNodes];
+  static thread_local double Shape[nShape][numberNodes][numberGauss];
+  static thread_local double shpBar[nShape][numberNodes];
+  static thread_local Matrix stiffJK(ndf, ndf);
+  static thread_local Matrix dd(nstress, nstress);
+  static thread_local Matrix BJ(nstress, ndf);
+  static thread_local Matrix BJtran(ndf, nstress);
+  static thread_local Matrix BK(nstress, ndf);
+  static thread_local Matrix BJtranD(ndf, nstress);
 
   const bool useBbar = (formulation == Formulation::BBAR);
 
@@ -840,14 +850,14 @@ const Matrix &  LadrunoBrick::getInitialStiff(void)
   // R = I) so the initial stiffness is the un-rotated core tangent regardless
   // of when it is queried — never a stale current-frame R (sweep #7).  // Ladruno
   {
-    static Matrix refC(8, 3), curC(8, 3);
+    static thread_local Matrix refC(8, 3), curC(8, 3);
     for (int i = 0; i < 8; i++) {
       const Vector &X = nodePointers[i]->getCrds();
       for (int d = 0; d < 3; d++) { refC(i, d) = X(d); curC(i, d) = X(d); }
     }
     theGeom->update(8, refC, curC);
   }
-  static Vector zeroF(24);
+  static thread_local Vector zeroF(24);
   theGeom->globalizeStiff(stiff, zeroF, stiff);
 
   LadrunoShell::cacheKi(Ki, stiff);
@@ -930,7 +940,7 @@ const Vector &  LadrunoBrick::getResistingForce(void)
 
 const Vector &  LadrunoBrick::getResistingForceIncInertia(void)
 {
-  static Vector res(24);
+  static thread_local Vector res(24);
 
   formResidAndTangent(0);
   // ADR-87 D2 gate -- before inertia and Rayleigh damping are added, so the
@@ -940,8 +950,22 @@ const Vector &  LadrunoBrick::getResistingForceIncInertia(void)
 
   res = resid;
 
-  if (alphaM != 0.0 || betaK != 0.0 || betaK0 != 0.0 || betaKc != 0.0)
+  if (alphaM != 0.0 && betaK == 0.0 && betaK0 == 0.0 && betaKc == 0.0 && massType == 1) {
+    // Ladruno (WP-260b): O(n) diagonal alphaM fast path for lumped mass (skips
+    // Element::getRayleighDampingForces()'s dense 24x24 copy + matvec; 0-ULP G-BYTE
+    // on finite inputs; on an already-diverged Inf/NaN velocity it affects only its
+    // own DOF whereas the dense matvec poisons every element DOF via 0*Inf=NaN).
+    const Matrix &Ml = this->getMass();
+    for (int j = 0; j < 8; j++) {
+      const Vector &vj = nodePointers[j]->getTrialVel();
+      const int c0 = 3 * j;
+      res(c0)     += (alphaM * Ml(c0,     c0))     * vj(0);
+      res(c0 + 1) += (alphaM * Ml(c0 + 1, c0 + 1)) * vj(1);
+      res(c0 + 2) += (alphaM * Ml(c0 + 2, c0 + 2)) * vj(2);
+    }
+  } else if (alphaM != 0.0 || betaK != 0.0 || betaK0 != 0.0 || betaKc != 0.0) {
     res += this->getRayleighDampingForces();
+  }
 
   if (load != 0) res -= *load;
 
@@ -960,10 +984,17 @@ void   LadrunoBrick::formInertiaTerms(int tangFlag)
 
   double xsj;
   double dvol[numberGauss];
-  static double shp[nShape][numberNodes];
-  static double Shape[nShape][numberNodes][numberGauss];
-  static double gaussPoint[ndm];
-  static Vector momentum(ndf);
+  // WP-260f (serial cost, timing job 15304: brick.inertia +73% at 1 thread): as in
+  // formResidAndTangent, the plain arrays live on the stack (written in full
+  // before they are read) and the Matrix/Vector scratch is reached through
+  // references bound once per call. Same storage, same operations, same order.
+  double shp[nShape][numberNodes];
+  double Shape[nShape][numberNodes][numberGauss];
+  double gaussPoint[ndm];
+  static thread_local Vector tlMomentum(ndf);
+  Vector &momentum = tlMomentum;
+  Matrix &mass = LadrunoBrick::mass;     // the class's per-thread buffers (qualified:
+  Vector &resid = LadrunoBrick::resid;   // the local names shadow the members)
   double mL[8] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};   // Ladruno (WP-139): lumped nodal mass
 
   double temp, rho, massJK;
@@ -1091,6 +1122,54 @@ LadrunoBrick::isSinglePoint(void) const
   return false;
 }
 
+// Ladruno WP-260f -- the threaded-loop opt-in (Element.h items 1-5, over the
+// update, tangent / residual and commit call graphs). The audit is in
+// Ladruno_implementation/260f_ladruno_element_threading.md section 2; in short:
+//   1. scratch: every mutable class-, file- and function-scope static on those
+//      paths is thread_local (stiff / resid / mass / xl, B, the per-formulation
+//      work arrays), so each thread fills its own copy and the serial path is
+//      bit-identical; per-instance state (Ki, the mass cache, the bulk-viscosity
+//      c_d cache, alpha, hgDissipated, uPrevCommit) belongs to one element;
+//   2. node state: read only (getCrds / getTrial*); no element writes a node;
+//   3. materials: deferred -- every Gauss-point material must answer true;
+//   4. opserr: the refusal reporter's budget is an atomic claim and every print
+//      reachable from these paths takes LadrunoOutputGuard;
+//   5. throw: nothing on these paths throws.
+// Refused (serial in place) and why:
+//   * -geom corot / finite / hypo: SolidTransformationCorot prints unguarded on
+//     its failure paths and the finite / hypo kernels were not in the gate;
+//   * a Damping object: Damping is not audited (the stdBrick precedent, WP-192);
+//   * the Tier-A damage probe (ssp, uri stiffness, on a material with a
+//     "damage" response): damageScale() / evalHgShadows() call the material's
+//     getResponse(), outside the material contract, and the shadow copies set
+//     ops_TheActiveElement.
+bool
+LadrunoBrick::ladrunoThreadSafeUpdate(void) const
+{
+  if (theGeom == 0 || theGeom->getMethodID() != SolidTransformation::METHOD_LINEAR)
+    return false;
+  if (damageResponse != 0 || hgShadow[0] != 0)
+    return false;
+  for (int i = 0; i < 8; i++) {
+    if (theDamping[i] != 0)
+      return false;
+    if (materialPointers[i] == 0 || !materialPointers[i]->ladrunoThreadSafeUpdate())
+      return false;
+  }
+  return true;
+}
+
+bool
+LadrunoBrick::ladrunoThreadSafeForm(void) const
+{
+  if (!this->ladrunoThreadSafeUpdate())
+    return false;
+  for (int i = 0; i < 8; i++)
+    if (!materialPointers[i]->ladrunoThreadSafeForm())
+      return false;
+  return true;
+}
+
 // Ladruno (ADR-86b): THROTTLED reporter for a material that REFUSED the trial
 // strain -- i.e. returned LADRUNO_MATERIAL_REFUSED, and only that. A failed state determination happens at every Gauss point of every
 // element the analysis is currently probing, inside a Newton iteration, inside a
@@ -1100,24 +1179,30 @@ LadrunoBrick::isSinglePoint(void) const
 // diagnostic under its own noise. Same PROCESS-budget shape as the
 // ManzariDafalias clamp notices: first 10 events print, then one suppression
 // notice, then silence -- 11 lines for a mesh of any size.
-// THREAD SAFETY: plain `static int`, and the element loop is exactly what
-// ADR-75b Lane 3 (threaded assembly) targets. Under threading the increment
-// races and the budget becomes approximate -- fine for a throttle, and it must
-// never be given a job that affects the answer. Promote to std::atomic<int> if
-// Lane 3 lands. Same note on ManzariDafalias's three sibling budgets.
+// THREAD SAFETY (Ladruno WP-260f): update() runs on the threaded element loop
+// (WP-107 / WP-192), so the budget is an exact atomic CLAIM, the LadrunoConcrete3D
+// pattern (WP-259 section 2.1): event k prints when k < 10, and the event that
+// takes the 10th slot also prints the suppression line, under the same output
+// guard. Serially that is the old sequence line for line; under threads exactly
+// 10 events print (which 10 depends on the schedule) and none overshoots. The
+// claim saturates, so the counter never wraps. It feeds nothing but opserr.
 static void
 ladrunoBrickReportTrialStrainFailure(int eleTag, const char *where, int gp)
 {
-  static int budget = 0;                                            // Ladruno
-  if (budget >= 10)
-    return;
+  static std::atomic<int> budget(0);                                // Ladruno WP-260f
+  int k = budget.load(std::memory_order_relaxed);
+  do {
+    if (k >= 10)
+      return;
+  } while (!budget.compare_exchange_weak(k, k + 1, std::memory_order_relaxed));
+  LadrunoOutputGuard guard;                                         // Ladruno WP-260f
   opserr << "WARNING LadrunoBrick::update - element " << eleTag
          << ": the material REFUSED the trial strain at " << where;
   if (gp >= 0)
     opserr << " (Gauss point " << gp << ")";
   opserr << ". Failing the step so the analysis can cut it; the committed state"
             " is unchanged." << endln;
-  if (++budget == 10)
+  if (k + 1 == 10)
     opserr << "WARNING LadrunoBrick: further trial-strain refusal reports"
               " suppressed (budget 10 per process)." << endln;
 }
@@ -1150,7 +1235,7 @@ LadrunoBrick::update(void)
     if (sspBnot == 0) buildSSP();   // safety (normally built in setDomain)
     computeBasis();
     const Vector &uCore = this->computeLocalDisp();   // identity for linear
-    static Vector strainE(6);
+    static thread_local Vector strainE(6);
     strainE.addMatrixVector(0.0, *sspBnot, uCore, 1.0);   // strain = Bnot * u
     // Single integration point: evaluate ONLY material slot 0 (the centroid).
     // formSSP reads only slot 0; slots 1-7 are output mirrors (getResponse /
@@ -1192,7 +1277,7 @@ LadrunoBrick::update(void)
       // physical: assumed-strain at the full 2x2x2 rule, one material per GP.
       double gp0[3] = {0.0, 0.0, 0.0};
       double detJ0;
-      static double shpC[4][8];
+      static thread_local double shpC[4][8];
       shp3d(gp0, detJ0, shpC, xl);
       double bC[3][8];
       for (int i = 0; i < 3; i++)
@@ -1201,8 +1286,8 @@ LadrunoBrick::update(void)
       double gamma[4][8];
       computeGammaHourglass(bC, gamma, 0.125);
 
-      static double Bbar[8][6][3];
-      static Vector strainG(6);
+      static thread_local double Bbar[8][6][3];
+      static thread_local Vector strainG(6);
       int gpIdx = 0;
       // Ladruno (ADR-86b): DO NOT return from inside this loop. Bailing out early
       // leaves the remaining Gauss points holding the PREVIOUS iteration's trial
@@ -1241,12 +1326,12 @@ LadrunoBrick::update(void)
     // mirrors (isSinglePoint()) — avoids 7 redundant return maps.  // Ladruno
     double gp[3] = {0.0, 0.0, 0.0};
     double detJ;
-    static double shpC[4][8];
+    static thread_local double shpC[4][8];
     shp3d(gp, detJ, shpC, xl);
 
-    static Vector strainC(6);
-    static Matrix Bc(6, 3);
-    static Vector ulj(3);
+    static thread_local Vector strainC(6);
+    static thread_local Matrix Bc(6, 3);
+    static thread_local Vector ulj(3);
     strainC.Zero();
     for (int J = 0; J < 8; J++) {
       Bc = computeB(J, shpC);
@@ -1273,13 +1358,13 @@ LadrunoBrick::update(void)
 
   double xsj;
   double volume = 0.0;
-  static double dvol[numberGauss];
-  static double gaussPoint[3];
-  static Vector strain(nstress);
-  static double shp[nShape][numberNodes];
-  static double Shape[nShape][numberNodes][numberGauss];
-  static double shpBar[nShape][numberNodes];
-  static Matrix BJ(nstress, ndf);
+  static thread_local double dvol[numberGauss];
+  static thread_local double gaussPoint[3];
+  static thread_local Vector strain(nstress);
+  static thread_local double shp[nShape][numberNodes];
+  static thread_local double Shape[nShape][numberNodes][numberGauss];
+  static thread_local double shpBar[nShape][numberNodes];
+  static thread_local Matrix BJ(nstress, ndf);
 
   const bool useBbar = (formulation == Formulation::BBAR);
 
@@ -1308,7 +1393,7 @@ LadrunoBrick::update(void)
   }
 
   const Vector &uCore = this->computeLocalDisp();   // seam 0+2 (identity for linear)
-  static Vector ulj(3);
+  static thread_local Vector ulj(3);
 
   // Ladruno (ADR-86b): see the note in the URI branch above -- every Gauss point
   // gets its trial strain set before the element reports failure, so no point is
@@ -1382,21 +1467,42 @@ void  LadrunoBrick::formResidAndTangent(int tang_flag)
 
   double xsj;
   double volume = 0.0;
-  static double dvol[numberGauss];
-  static double gaussPoint[3];
-  static double shp[nShape][numberNodes];
-  static double Shape[nShape][numberNodes][numberGauss];
-  static double shpBar[nShape][numberNodes];
-  static Vector residJ(ndf);
-  static Vector bodyForce(numberNodes * ndf);   // external (global-frame) body load
-  static Matrix stiffJK(ndf, ndf);
-  static Vector stress(nstress);
-  static Vector dampingStress(nstress);
-  static Matrix dd(nstress, nstress);
-  static Matrix BJ(nstress, ndf);
-  static Matrix BJtran(ndf, nstress);
-  static Matrix BK(nstress, ndf);
-  static Matrix BJtranD(ndf, nstress);
+  // WP-260f (serial cost, timing job 15274: elem.tangent +61%, elem.residual +25%
+  // at 1 thread): the per-thread scratch is taken ONCE per call. Every use of a
+  // dynamically initialised thread_local goes through its init guard and a TLS
+  // lookup, and the J x K loop below uses this scratch about 44 times per pass.
+  // The plain arrays are written in full before they are read, so they live on
+  // the stack (private to the thread, no lookup); the Matrix/Vector scratch stays
+  // thread_local (a stack Matrix allocates) and is reached through a reference.
+  // Same storage, same operations, same order: results are bit-identical.
+  double dvol[numberGauss];
+  double gaussPoint[3];
+  double shp[nShape][numberNodes];
+  double Shape[nShape][numberNodes][numberGauss];
+  double shpBar[nShape][numberNodes];
+  static thread_local Vector tlResidJ(ndf);
+  static thread_local Vector tlBodyForce(numberNodes * ndf);   // external (global-frame) body load
+  static thread_local Matrix tlStiffJK(ndf, ndf);
+  static thread_local Vector tlStress(nstress);
+  static thread_local Vector tlDampingStress(nstress);
+  static thread_local Matrix tlDd(nstress, nstress);
+  static thread_local Matrix tlBJ(nstress, ndf);
+  static thread_local Matrix tlBJtran(ndf, nstress);
+  static thread_local Matrix tlBK(nstress, ndf);
+  static thread_local Matrix tlBJtranD(ndf, nstress);
+  static thread_local Vector tlDForce(ndf);                    // damping force (element damping only)
+  Vector &residJ = tlResidJ;
+  Vector &bodyForce = tlBodyForce;
+  Matrix &stiffJK = tlStiffJK;
+  Vector &stress = tlStress;
+  Vector &dampingStress = tlDampingStress;
+  Matrix &dd = tlDd;
+  Matrix &BJ = tlBJ;
+  Matrix &BJtran = tlBJtran;
+  Matrix &BK = tlBK;
+  Matrix &BJtranD = tlBJtranD;
+  Matrix &stiff = LadrunoBrick::stiff;   // the class's per-thread buffers (qualified:
+  Vector &resid = LadrunoBrick::resid;   // the local names shadow the members)
 
   const bool useBbar = (formulation == Formulation::BBAR);
 
@@ -1472,8 +1578,24 @@ void  LadrunoBrick::formResidAndTangent(int tang_flag)
       if (edotV != 0.0) {
         double rhoBV = materialPointers[i]->getRho();
         if (rhoBV > 0.0) {
-          const Matrix &ddBV = materialPointers[i]->getInitialTangent();
-          double cd = sqrt(fabs(ddBV(0,0)) / rhoBV);        // elastic dilatational speed
+          // Ladruno (WP-260b): cache elastic dilatational speed c_d per GP ONLY for
+          // materials with guaranteed constant getInitialTangent() (excludes stress/
+          // stage-dependent soils such as LadrunoHS, PDMY*, SANISAND, and wrappers),
+          // guarded by rho and disabled on setParameter() (0-ULP G-BYTE).
+          const bool canCacheCd =
+              !bvCdCacheDisabled && LadrunoShell::hasConstantInitialTangent(materialPointers[i]);
+          double cd;
+          if (canCacheCd && bvCdValid[i] && bvRhoCache[i] == rhoBV) {
+            cd = bvCdCache[i];
+          } else {
+            const Matrix &ddBV = materialPointers[i]->getInitialTangent();
+            cd = sqrt(fabs(ddBV(0,0)) / rhoBV);             // elastic dilatational speed
+            if (canCacheCd) {
+              bvCdCache[i]  = cd;
+              bvRhoCache[i] = rhoBV;
+              bvCdValid[i]  = true;
+            }
+          }
           double cbulk = bulkVisc_b1 * rhoBV * cd * bvLe;   // linear: both signs
           if (edotV < 0.0)                                  // quadratic: compression only
             cbulk += bulkVisc_b2 * bulkVisc_b2 * rhoBV * bvLe * bvLe * (-edotV);
@@ -1504,7 +1626,7 @@ void  LadrunoBrick::formResidAndTangent(int tang_flag)
       residJ.addMatrixVector(0.0, BJtran, stress, 1.0);
 
       if (theDamping[i]) {
-        static Vector dForce(ndf);
+        Vector &dForce = tlDForce;
         dForce.addMatrixVector(0.0, BJtran, dampingStress, 1.0);
         residJ += dForce;
       }
@@ -1566,8 +1688,8 @@ void   LadrunoBrick::computeBasis(void)
 const Vector &
 LadrunoBrick::computeLocalDisp(void)
 {
-  static Matrix refCrds(8, 3), curCrds(8, 3);
-  static Vector uGlobal(24), uCore(24);
+  static thread_local Matrix refCrds(8, 3), curCrds(8, 3);
+  static thread_local Vector uGlobal(24), uCore(24);
 
   for (int i = 0; i < 8; i++) {
     const Vector &X = nodePointers[i]->getCrds();
@@ -1646,7 +1768,7 @@ invert3x3(const double F[9], double Finv[9])
 double
 LadrunoBrick::centroidFbar(double (*G0)[8])
 {
-  static double shp0[4][8];
+  static thread_local double shp0[4][8];
   double detJ0c;
   double pt0[3] = { 0.0, 0.0, 0.0 };
   shp3d(pt0, detJ0c, shp0, xl);            // shp0[0..2][a] = ∂Nₐ/∂X at the centroid
@@ -1677,8 +1799,8 @@ LadrunoBrick::updateFinite(void)
 {
   computeBasis();                          // xl = reference nodal coordinates
 
-  static double shp[4][8];
-  static Matrix Fm(3, 3);
+  static thread_local double shp[4][8];
+  static thread_local Matrix Fm(3, 3);
   double detJ0;
 
   const bool useFbar = (formulation == Formulation::BBAR);
@@ -1759,16 +1881,16 @@ LadrunoBrick::formResidAndTangentFinite(int tang_flag)
   resid.Zero();
   computeBasis();                          // reference coordinates
 
-  static double shpRef[4][8];              // [0..2]=∂Nₐ/∂X, [3]=Nₐ
-  static double g[3][8];                   // spatial gradients ∂Nₐ/∂x_j
-  static Vector stress(6);
+  static thread_local double shpRef[4][8];              // [0..2]=∂Nₐ/∂X, [3]=Nₐ
+  static thread_local double g[3][8];                   // spatial gradients ∂Nₐ/∂x_j
+  static thread_local Vector stress(6);
 
   // F-bar (bbar + finite): the eq 15.10 tangent gains a (generally UNSYMMETRIC)
   // coupling to the element-centroid gradient operator G0. The residual is
   // unchanged — F-bar enters it only through σ̄ (set in updateFinite, eq 15.9 /
   // Remark 15.2). G0 is element-wide; compute it once.  // Ladruno
   const bool useFbar = (formulation == Formulation::BBAR);
-  static double G0[3][8];
+  static thread_local double G0[3][8];
   if (useFbar && tang_flag == 1)
     this->centroidFbar(G0);
 
@@ -1826,7 +1948,7 @@ LadrunoBrick::formResidAndTangentFinite(int tang_flag)
         // nodal gradients.  // Ladruno
         FiniteStrainNDMaterial *fsm =
           dynamic_cast<FiniteStrainNDMaterial *>(materialPointers[gp]);
-        static double cmat[3][3][3][3];
+        static thread_local double cmat[3][3][3][3];
         if (fsm == 0 || fsm->getSpatialTangentTensor(cmat) != 0) {
           opserr << "LadrunoBrick::formResidAndTangentFinite - material at GP " << gp
                  << " did not provide a full spatial tangent (getSpatialTangentTensor); "
@@ -1866,7 +1988,7 @@ LadrunoBrick::formResidAndTangentFinite(int tang_flag)
               M[i][j] = (a4[i][j][0][0] + a4[i][j][1][1] + a4[i][j][2][2]) / 3.0
                       - (2.0 / 3.0) * sig[i][j];
 
-          static double Lfac[8][3];        // Lfac[a][i] = Σ_j g[j][a] q_ij
+          static thread_local double Lfac[8][3];        // Lfac[a][i] = Σ_j g[j][a] q_ij
           for (int a = 0; a < numberNodes; a++)
             for (int i = 0; i < 3; i++) {
               double s = 0.0;
@@ -1921,9 +2043,9 @@ LadrunoBrick::updateHypo(void)
 {
   computeBasis();                          // xl = reference nodal coordinates
 
-  static double shpRef[4][8];              // [0..2]=∂Nₐ/∂X, [3]=Nₐ
-  static double dNdX[24], un[24], u1[24];
-  static Vector strain(6);
+  static thread_local double shpRef[4][8];              // [0..2]=∂Nₐ/∂X, [3]=Nₐ
+  static thread_local double dNdX[24], un[24], u1[24];
+  static thread_local Vector strain(6);
   double detJ0;
 
   for (int a = 0; a < 8; a++) {
@@ -1998,9 +2120,9 @@ LadrunoBrick::formResidAndTangentHypo(int tang_flag)
   resid.Zero();
   computeBasis();                          // reference coordinates
 
-  static double shpRef[4][8];              // [0..2]=∂Nₐ/∂X, [3]=Nₐ
-  static double dNdX[24], u1[24];
-  static double g[3][8];                   // spatial gradients ∂Nₐ/∂x_j
+  static thread_local double shpRef[4][8];              // [0..2]=∂Nₐ/∂X, [3]=Nₐ
+  static thread_local double dNdX[24], u1[24];
+  static thread_local double g[3][8];                   // spatial gradients ∂Nₐ/∂x_j
 
   for (int a = 0; a < 8; a++) {
     const Vector &ut = nodePointers[a]->getTrialDisp();
@@ -2079,7 +2201,7 @@ LadrunoBrick::formResidAndTangentHypo(int tang_flag)
 
         // K_mat via nodal 6×3 B-blocks: B_a rows {xx,yy,zz,xy,yz,zx} from g.
         // (B(r,i) pattern of computeB, with spatial gradients.)
-        static double Ba[6][3], Bb[6][3], DB[6][3];
+        static thread_local double Ba[6][3], Bb[6][3], DB[6][3];
         for (int a = 0; a < numberNodes; a++) {
           for (int r = 0; r < 6; r++)
             for (int c = 0; c < 3; c++) Ba[r][c] = 0.0;
@@ -2162,9 +2284,14 @@ LadrunoBrick::computeB(int node, const double shp[4][8])
 const Matrix &
 LadrunoBrick::computeBbar(int node, const double shp[4][8], const double shpBar[4][8])
 {
-  static Matrix Bbar(6, 3);
-  static double Bdev[3][3];
-  static double BbarVol[3][3];
+  // WP-260f (serial cost): take the thread_local once per call. Every use of a
+  // dynamically initialised thread_local goes through its guard and TLS lookup;
+  // in the B-bar assembly this function runs 72 times per Gauss point. Bdev and
+  // BbarVol are written in full before they are read, so they live on the stack.
+  static thread_local Matrix tlBbar(6, 3);
+  Matrix &Bbar = tlBbar;
+  double Bdev[3][3];
+  double BbarVol[3][3];
   static const double one3 = 1.0 / 3.0;
 
   Bbar.Zero();
@@ -2257,7 +2384,7 @@ LadrunoBrick::formUri(int tang_flag, bool useInitialTangent)
   // centroid shape functions & gradients (the single integration point)
   double gp[3] = {0.0, 0.0, 0.0};
   double detJ;
-  static double shpC[4][8];
+  static thread_local double shpC[4][8];
   shp3d(gp, detJ, shpC, xl);
   const double vol = 8.0 * detJ;   // 1-point Gauss weight (2^3) x |J| at centroid
 
@@ -2266,61 +2393,71 @@ LadrunoBrick::formUri(int tang_flag, bool useInitialTangent)
     for (int I = 0; I < numberNodes; I++)
       bC[i][I] = shpC[i][I];
 
-  static Vector bodyForce(numberNodes * ndf);   // external (global-frame) body load
-  stiff.Zero();
+  static thread_local Vector bodyForce(numberNodes * ndf);   // external (global-frame) body load
+  // Ladruno (WP-260b): skip zeroing the 4.6 KB stiff matrix on residual-only calls (tang_flag==0).
+  if (tang_flag == 1)
+    stiff.Zero();
   if (!useInitialTangent) {
     resid.Zero();
     bodyForce.Zero();
   }
 
-  // material tangent at the centroid (drives K and the hourglass modulus)
-  static Matrix dd(nstress, nstress);
-  dd = useInitialTangent ? materialPointers[0]->getInitialTangent()
-                         : materialPointers[0]->getTangent();
+  // Ladruno (WP-260b): avoid copying the 6x6 tangent matrix (or calling getTangent()
+  // at all when damageResponse drives stiffness-hourglass via G0) on residual-only
+  // calls (tang_flag==0 && !useInitialTangent). Bit-identical (G-BYTE).
+  const bool needFullDd = (tang_flag == 1 || useInitialTangent);
+  static thread_local Matrix dd(nstress, nstress);
+  if (needFullDd) {
+    dd = useInitialTangent ? materialPointers[0]->getInitialTangent()
+                           : materialPointers[0]->getTangent();
+  }
 
-  // hourglass stiffness coefficient (FB "stiffness" form):
+  // hourglass stiffness coefficient (FB "stiffness" form; unused in VISCOUS mode):
   //   kappa = scale * G * vol * sum_iI bC_iI^2 ,  G ~ dd(3,3) (shear row)
-  double bb = 0.0;
-  for (int i = 0; i < 3; i++)
-    for (int I = 0; I < numberNodes; I++)
-      bb += bC[i][I] * bC[i][I];
-  const double Ghg = dd(3, 3);
-  const double scale = (hourglassCoeff > 0.0) ? hourglassCoeff : 0.05;
-  double kappa = scale * Ghg * vol * bb;
-
-  // Ladruno — Tier-A: for a softening material (a "damage" channel is present)
-  // base the STIFFNESS hourglass stiffness on the ELASTIC shear and degrade it
-  // explicitly by a floored damage scale, so a fully-cracked element keeps
-  // residual hourglass control (κ → floor·κ_elastic, not 0). Using the current
-  // secant shear (Ghg) here would let κ → 0 at full damage and defeat the floor.
-  // The VISCOUS flavour adds damping not stiffness, so it is NOT degraded (full
-  // hourglass control in the cracked band is desirable there). Non-softening
-  // materials (no damage channel) keep the existing current-tangent κ unchanged.
-  if (!useInitialTangent && hourglassType == Hourglass::STIFFNESS && damageResponse != 0) {
-    const double G0 = materialPointers[0]->getInitialTangent()(3, 3);
-    kappa = scale * G0 * vol * bb * this->damageScale();
+  double kappa = 0.0;
+  if (hourglassType != Hourglass::VISCOUS) {
+    double bb = 0.0;
+    for (int i = 0; i < 3; i++)
+      for (int I = 0; I < numberNodes; I++)
+        bb += bC[i][I] * bC[i][I];
+    const double scale = (hourglassCoeff > 0.0) ? hourglassCoeff : 0.05;
+    // Ladruno — Tier-A: for a softening material (a "damage" channel is present)
+    // base the STIFFNESS hourglass stiffness on the ELASTIC shear and degrade it
+    // explicitly by a floored damage scale, so a fully-cracked element keeps
+    // residual hourglass control (κ → floor·κ_elastic, not 0). Using the current
+    // secant shear (Ghg) here would let κ → 0 at full damage and defeat the floor.
+    // The VISCOUS flavour adds damping not stiffness, so it is NOT degraded (full
+    // hourglass control in the cracked band is desirable there). Non-softening
+    // materials (no damage channel) keep the existing current-tangent κ unchanged.
+    if (!useInitialTangent && hourglassType == Hourglass::STIFFNESS && damageResponse != 0) {
+      const double G0 = materialPointers[0]->getInitialTangent()(3, 3);
+      kappa = scale * G0 * vol * bb * this->damageScale();
+    } else {
+      const double Ghg = needFullDd ? dd(3, 3) : materialPointers[0]->getTangent()(3, 3);
+      kappa = scale * Ghg * vol * bb;
+    }
   }
 
   double gamma[4][8];
   computeGammaHourglass(bC, gamma, 1.0);   // stiffness: beta absorbed into kappa
 
   // --- 1-point constant-strain contribution ---
-  static Matrix ddVol(nstress, nstress);
+  static thread_local Matrix ddVol(nstress, nstress);
   if (tang_flag == 1) {
     ddVol = dd;
     ddVol *= vol;
   }
 
-  static Vector stress0(nstress);
+  static thread_local Vector stress0(nstress);
   if (!useInitialTangent) {
     stress0 = materialPointers[0]->getStress();
     stress0 *= vol;
   }
 
-  static Matrix BJ(nstress, ndf), BK(nstress, ndf);
-  static Matrix BJtran(ndf, nstress), BJtranD(ndf, nstress);
-  static Matrix stiffJK(ndf, ndf);
-  static Vector residJ(ndf);
+  static thread_local Matrix BJ(nstress, ndf), BK(nstress, ndf);
+  static thread_local Matrix BJtran(ndf, nstress), BJtranD(ndf, nstress);
+  static thread_local Matrix stiffJK(ndf, ndf);
+  static thread_local Vector residJ(ndf);
 
   int jj = 0;
   for (int j = 0; j < numberNodes; j++) {
@@ -2367,7 +2504,8 @@ LadrunoBrick::formUri(int tang_flag, bool useInitialTangent)
     if (!useInitialTangent) {
       double rho = materialPointers[0]->getRho();
       if (rho > 0.0) {
-        const double cd = sqrt(dd(0, 0) / rho);
+        const double dd00 = needFullDd ? dd(0, 0) : materialPointers[0]->getTangent()(0, 0);
+        const double cd = sqrt(dd00 / rho);
         const double epsV = (hourglassCoeff > 0.0) ? hourglassCoeff : 0.1;
         const double cVisc = epsV * rho * cd * pow(vol, 2.0 / 3.0);
         // generalized hourglass velocities qdot_ai = sum_J gamma_aJ v_iJ
@@ -2432,7 +2570,7 @@ LadrunoBrick::formUri(int tang_flag, bool useInitialTangent)
   // seam 3: globalize the core-frame f/K back to global DOFs, adding K_geo.
   // identity for -geom linear. resid is assembled only when !useInitialTangent;
   // the initial-stiffness call uses zero internal force (zero stress => no K_geo).
-  static Vector zeroF(24);                                                  // Ladruno
+  static thread_local Vector zeroF(24);                                                  // Ladruno
   const Vector &fCore = useInitialTangent ? zeroF : resid;
   if (tang_flag == 1)
     theGeom->globalizeStiff(stiff, fCore, stiff);
@@ -2556,7 +2694,7 @@ LadrunoBrick::formPhysical(int tang_flag, bool useInitialTangent)
   // hourglass-mode coefficient so the assumed strain matches the compatible one)
   double gp0[3] = {0.0, 0.0, 0.0};
   double detJ0;
-  static double shpC[4][8];
+  static thread_local double shpC[4][8];
   shp3d(gp0, detJ0, shpC, xl);
   double bC[3][8];
   for (int i = 0; i < 3; i++)
@@ -2569,10 +2707,10 @@ LadrunoBrick::formPhysical(int tang_flag, bool useInitialTangent)
   if (!useInitialTangent)
     resid.Zero();
 
-  static double Bbar[8][6][3];
-  static Matrix dd(nstress, nstress), BJ(nstress, ndf), BJtran(ndf, nstress);
-  static Matrix BK(nstress, ndf), BJtranD(ndf, nstress), stiffJK(ndf, ndf);
-  static Vector stress(nstress), residJ(ndf);
+  static thread_local double Bbar[8][6][3];
+  static thread_local Matrix dd(nstress, nstress), BJ(nstress, ndf), BJtran(ndf, nstress);
+  static thread_local Matrix BK(nstress, ndf), BJtranD(ndf, nstress), stiffJK(ndf, ndf);
+  static thread_local Vector stress(nstress), residJ(ndf);
 
   int gpIdx = 0;
   for (int gi = 0; gi < 2; gi++) {
@@ -3147,7 +3285,7 @@ LadrunoBrick::formSSP(int tang_flag, bool useInitialTangent)
 
   stiff.Zero();
   resid.Zero();
-  static Vector bodyForce(24);   // external (global-frame) body load  // Ladruno (COROT-1)
+  static thread_local Vector bodyForce(24);   // external (global-frame) body load  // Ladruno (COROT-1)
   bodyForce.Zero();
 
   // Ladruno — Tier-A: degrade the constant elastic stabilization with damage
@@ -3196,7 +3334,7 @@ LadrunoBrick::formSSP(int tang_flag, bool useInitialTangent)
 
     // body force: 2x2x2 Gauss integral of b * N_I (matches std/bbar)
     double xsj;
-    static double shpBF[4][8];
+    static thread_local double shpBF[4][8];
     int cnt = 0;
     for (int gi = 0; gi < 2; gi++)
       for (int gj = 0; gj < 2; gj++)
@@ -3217,7 +3355,7 @@ LadrunoBrick::formSSP(int tang_flag, bool useInitialTangent)
   }
 
   // seam 3: globalize core-frame f/K to global DOFs (identity for -geom linear)
-  static Vector zeroF(24);
+  static thread_local Vector zeroF(24);
   const Vector &fCore = useInitialTangent ? zeroF : resid;
   if (tang_flag == 1)
     theGeom->globalizeStiff(stiff, fCore, stiff);
@@ -3278,6 +3416,7 @@ LadrunoBrick::buildEAStrue(void)
   double scale = cmax * cmax * cmax;
   easDegenerate = (scale <= 0.0) || (fabs(easJ0det) < 1.0e-10 * scale);
   if (easDegenerate) {
+    LadrunoOutputGuard ladrunoGuard;   // Ladruno WP-260f: may run on a worker thread
     opserr << "WARNING LadrunoBrick::buildEAStrue() - element " << this->getTag()
            << ": near-degenerate centroid Jacobian (det=" << easJ0det
            << ", volume-ratio=" << (scale > 0.0 ? fabs(easJ0det) / scale : 0.0)
@@ -3369,19 +3508,20 @@ LadrunoBrick::formEAStrue(int tang_flag, bool useInitialTangent)
   // enhanced-strain operator below. stiff/resid are already zeroed above so this
   // returns a clean (not stale) result.
   if (easDegenerate) {
+    LadrunoOutputGuard ladrunoGuard;   // Ladruno WP-260f: may run on a worker thread
     opserr << "WARNING LadrunoBrick::formEAStrue() - element " << this->getTag()
            << ": refusing to form eas terms on a near-degenerate element\n";
     return -1;
   }
 
   // precompute shape functions, |J|, dvol and natural coords at the 8 GPs
-  static double Shape[4][8][8];
-  static double dvol[8];
-  static double jdetGP[8];
-  static double gpNat[8][3];
+  static thread_local double Shape[4][8][8];
+  static thread_local double dvol[8];
+  static thread_local double jdetGP[8];
+  static thread_local double gpNat[8][3];
   {
     double xsj;
-    static double shpTmp[4][8];
+    static thread_local double shpTmp[4][8];
     int cnt = 0;
     for (int gi = 0; gi < 2; gi++)
       for (int gj = 0; gj < 2; gj++)
@@ -3398,18 +3538,18 @@ LadrunoBrick::formEAStrue(int tang_flag, bool useInitialTangent)
         }
   }
 
-  static Matrix B(6, 24), M(6, 9);
-  static Matrix dd(6, 6), DB(6, 24), DM(6, 9);
-  static Matrix Kaa(9, 9), Kda(24, 9), Kad(9, 24), KaaInvKad(9, 24);
-  static Vector residE(9), dalpha(9), strain(6), stress(6), contrib(9);
-  static double shp[4][8];
+  static thread_local Matrix B(6, 24), M(6, 9);
+  static thread_local Matrix dd(6, 6), DB(6, 24), DM(6, 9);
+  static thread_local Matrix Kaa(9, 9), Kda(24, 9), Kad(9, 24), KaaInvKad(9, 24);
+  static thread_local Vector residE(9), dalpha(9), strain(6), stress(6), contrib(9);
+  static thread_local double shp[4][8];
 
   // helper macro-ish: build the compatible 6x24 B at the current saved GP `g`
   // (filled inline below to avoid a member; computeB returns the 6x3 node block)
 
   // -------- getInitialStiff: condensed initial elastic tangent at alpha=0 --------
   if (useInitialTangent) {
-    static Vector zeroF(24);
+    static thread_local Vector zeroF(24);
     Kaa.Zero(); Kda.Zero(); Kad.Zero();
     for (int g = 0; g < 8; g++) {
       for (int p = 0; p < 4; p++) for (int q = 0; q < 8; q++) shp[p][q] = Shape[p][q][g];
@@ -3429,6 +3569,7 @@ LadrunoBrick::formEAStrue(int tang_flag, bool useInitialTangent)
       Kaa.addMatrixTransposeProduct(1.0, M, DM, 1.0);     //     += M^T dd M
     }
     if (Kaa.Solve(Kad, KaaInvKad) != 0) {
+      LadrunoOutputGuard ladrunoGuard;   // Ladruno WP-260f: may run on a worker thread
       opserr << "WARNING LadrunoBrick::formEAStrue() - element " << this->getTag()
              << ": singular enhanced-stiffness Kaa in getInitialStiff (returning "
                 "uncondensed Kdd)\n";
@@ -3467,6 +3608,7 @@ LadrunoBrick::formEAStrue(int tang_flag, bool useInitialTangent)
       // update() paths were changed to match.
       if (materialPointers[g]->setTrialStrain(strain)
             == LADRUNO_MATERIAL_REFUSED) {                    // Ladruno (ADR-86b)
+        LadrunoOutputGuard ladrunoGuard;   // Ladruno WP-260f: may run on a worker thread
         opserr << "WARNING LadrunoBrick::formEAStrue() - element " << this->getTag()
                << ": material " << g << " REFUSED the trial strain (increment not"
                   " integrated); failing the step so it can be cut\n";
@@ -3506,6 +3648,7 @@ LadrunoBrick::formEAStrue(int tang_flag, bool useInitialTangent)
       // damage) residual noise can tip r just over the floor on the last
       // iteration. Escalating this to update() failure breaks otherwise-valid
       // analysis steps; the warning plus best-available alpha is intentional.
+      LadrunoOutputGuard ladrunoGuard;   // Ladruno WP-260f: may run on a worker thread
       opserr << "LadrunoBrick::formEAStrue - element " << this->getTag()
              << ": enhanced-strain Newton did not converge in " << maxIters
              << " iters (||r||=" << r << ", r0=" << r0 << ")\n";
@@ -3513,6 +3656,7 @@ LadrunoBrick::formEAStrue(int tang_flag, bool useInitialTangent)
     }
     dalpha.Zero();
     if (Kaa.Solve(residE, dalpha) != 0) {     // dalpha = -Kaa^-1 h  (residE = -h)
+      LadrunoOutputGuard ladrunoGuard;   // Ladruno WP-260f: may run on a worker thread
       opserr << "WARNING LadrunoBrick::formEAStrue() - element " << this->getTag()
              << ": singular enhanced-stiffness Kaa in the inner Newton loop\n";
       status = -1;
@@ -3524,7 +3668,7 @@ LadrunoBrick::formEAStrue(int tang_flag, bool useInitialTangent)
   }
 
   // -------- final assembly at converged alpha (Kaa preserved from the loop) ------
-  static Vector bodyForce(24);
+  static thread_local Vector bodyForce(24);
   bodyForce.Zero();
   Kda.Zero(); Kad.Zero();
   for (int g = 0; g < 8; g++) {
@@ -3557,6 +3701,7 @@ LadrunoBrick::formEAStrue(int tang_flag, bool useInitialTangent)
 
   if (tang_flag == 1) {
     if (Kaa.Solve(Kad, KaaInvKad) != 0) {                 // Kaa from the inner loop
+      LadrunoOutputGuard ladrunoGuard;   // Ladruno WP-260f: may run on a worker thread
       opserr << "WARNING LadrunoBrick::formEAStrue() - element " << this->getTag()
              << ": singular enhanced-stiffness Kaa in final condensation (returning "
                 "uncondensed Kdd)\n";
@@ -3756,6 +3901,11 @@ int  LadrunoBrick::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker
   // Ladruno (W2-E1): restore bulk-viscosity coeffs
   bulkVisc_b1 = dData(9);
   bulkVisc_b2 = dData(10);
+  // Ladruno (WP-260b): invalidate cached c_d values, but do NOT reset
+  // bvCdCacheDisabled here: constructors already initialize it to false for new
+  // brokered elements, whereas an in-place Domain::recvSelf restore keeps live
+  // materials and any attached Parameter pointing at them.
+  for (int i = 0; i < 8; i++) bvCdValid[i] = false;
   hgFloor       = dData(11);        // Ladruno (C3a)
   hgDamageMode  = (int)dData(12);
   hgOmegaShadow = dData(13);
@@ -3933,7 +4083,7 @@ LadrunoBrick::viscousHourglassIncrement(void)
   computeBasis();
   double gp[3] = {0.0, 0.0, 0.0};
   double detJ;
-  static double shpC[4][8];
+  static thread_local double shpC[4][8];
   shp3d(gp, detJ, shpC, xl);
   const double vol = 8.0 * detJ;
 
@@ -3989,7 +4139,7 @@ LadrunoBrick::computeVolume(void)
   computeBasis();   // xl = reference nodal coordinates
 
   double xsj;
-  static double shp[4][8];
+  static thread_local double shp[4][8];
   double gp[3];
   double V = 0.0;
 
@@ -4074,7 +4224,7 @@ LadrunoBrick::getInterpolationGradients(const Vector &xi, Matrix &dNdx)
   computeBasis();   // xl = reference nodal coordinates
   double gp[3] = { xi(0), xi(1), xi(2) };
   double detJ = 0.0;
-  static double shp[4][8];
+  static thread_local double shp[4][8];
   shp3d(gp, detJ, shp, xl);
   if (detJ <= 0.0) {
     opserr << "LadrunoBrick::getInterpolationGradients - degenerate Jacobian "
@@ -4107,7 +4257,7 @@ LadrunoBrick::hourglassEnergy(void)
   if (formulation == Formulation::SSP) {
     if (sspKstab == 0) buildSSP();
     const Vector &uCore = this->computeLocalDisp();   // identity for linear
-    static Vector Ku(24);
+    static thread_local Vector Ku(24);
     Ku.addMatrixVector(0.0, *sspKstab, uCore, 1.0);
     double e = 0.0;
     for (int i = 0; i < 24; i++) e += uCore(i) * Ku(i);
@@ -4121,7 +4271,7 @@ LadrunoBrick::hourglassEnergy(void)
     computeBasis();
     double gp[3] = {0.0, 0.0, 0.0};
     double detJ;
-    static double shpC[4][8];
+    static thread_local double shpC[4][8];
     shp3d(gp, detJ, shpC, xl);
     const double vol = 8.0 * detJ;
 
@@ -4201,6 +4351,11 @@ LadrunoBrick::setResponse(const char **argv, int argc, OPS_Stream &output)
 
   } else if (LadrunoResp::is(argv[0], "stiffInitial")) {
     theResponse = new ElementResponse(this, 10, Matrix(24, 24));
+
+  } else if (strcmp(argv[0], "tangentMode") == 0) {   // Ladruno (WP-274)
+    // the element's own corot tangent: 1 consistent, 0 v2.0, -1 not -geom corot
+    output.tag("ResponseType", "corotTangent");
+    theResponse = new ElementResponse(this, 27411, Vector(1));
 
   } else if (LadrunoResp::is(argv[0], "material")) {
     if (argc > 1) {                        // guard before reading argv[1]
@@ -4399,14 +4554,48 @@ LadrunoBrick::getResponse(int responseID, Information &eleInfo)
   } else if (responseID == 10)
     return eleInfo.setMatrix(this->getInitialStiff());
 
+  else if (responseID == 27411) {   // Ladruno (WP-274): tangentMode
+    Vector m(1);
+    m(0) = (theGeom == 0 || !SolidTransformation::isCorot(theGeom->getMethodID())) ? -1.0
+         : (theGeom->getMethodID() == SolidTransformation::METHOD_COROT_CONSISTENT) ? 1.0 : 0.0;
+    return eleInfo.setVector(m);
+  }
+
   return this->Element::getResponse(responseID, eleInfo);
 }
+
+// Ladruno (WP-274): the runtime corot tangent switch. Element-level parameter ids
+// (the materials register their own ids on the same Parameter, as objects of their
+// own, so these never reach a material). 27411 = switch, 27412 = refuse by name.
+static const int kLadrunoBrickCorotTangentID = 27411;
+static const int kLadrunoBrickCorotRefuseID  = 27412;
 
 int
 LadrunoBrick::setParameter(const char **argv, int argc, Parameter &param)
 {
   int res = -1;
   if (argc < 1) return -1;
+
+  // Ladruno (WP-274): `corotTangent` (1 consistent / 0 v2.0) is element-only and
+  // always claimed, so `-geom` other than corot is refused BY NAME in
+  // updateParameter. The umbrella `exactTangent` is claimed at the element only
+  // under corot, and ALSO forwarded to every material point (a SANISAND / RC /
+  // HS point switches its own tangent).
+  if (strcmp(argv[0], "corotTangent") == 0) {
+    param.setValue((theGeom != 0 &&
+                    theGeom->getMethodID() == SolidTransformation::METHOD_COROT_CONSISTENT) ? 1.0 : 0.0);
+    return param.addObject((theGeom != 0 && SolidTransformation::isCorot(theGeom->getMethodID()))
+                               ? kLadrunoBrickCorotTangentID : kLadrunoBrickCorotRefuseID, this);
+  }
+  if (strcmp(argv[0], "exactTangent") == 0) {
+    if (theGeom != 0 && SolidTransformation::isCorot(theGeom->getMethodID())) {
+      param.addObject(kLadrunoBrickCorotTangentID, this);
+      res = 0;
+    }
+    bvCdCacheDisabled = true;   // Ladruno (WP-260b): a material parameter may attach
+    int matRes = LadrunoShell::forwardToMaterials(materialPointers, 8, argv, argc, param);
+    return (matRes != -1) ? matRes : res;
+  }
 
   // damping  (// Ladruno: upstream Brick looped i<4 over an 8-entry array — bug.
   //           LadrunoBrick iterates all 8.)
@@ -4423,11 +4612,14 @@ LadrunoBrick::setParameter(const char **argv, int argc, Parameter &param)
 
   // specific material point
   // single-point: every k -> live slot 0; Ladruno (WP-124 C10): not materialState
-  if (LadrunoShell::isMaterialPointToken(argv[0]))
+  if (LadrunoShell::isMaterialPointToken(argv[0])) {
+    bvCdCacheDisabled = true;   // Ladruno (WP-260b): parameter attached -> never serve stale c_d
     return LadrunoShell::forwardToMaterialPoint(materialPointers, 8, this->isSinglePoint(),
                                                 argv, argc, param);
+  }
 
   // all material points
+  bvCdCacheDisabled = true;     // Ladruno (WP-260b)
   return LadrunoShell::forwardToMaterials(materialPointers, 8, argv, argc, param);
 }
 
@@ -4439,6 +4631,29 @@ LadrunoBrick::updateParameter(int parameterID, Information &info)
 
   if (parameterID == res)
     return -1;
+
+  // Ladruno (WP-274): the corot tangent switch. The method id follows the flag
+  // (getMethodID), so sendSelf persists the runtime value; the frame state is
+  // kept (no transformation rebuild), so the switch is a no-op on everything but
+  // the next globalizeStiff.
+  if (parameterID == kLadrunoBrickCorotRefuseID) {
+    opserr << "WARNING LadrunoBrick " << this->getTag()
+           << ": corotTangent applies to -geom corot only (this element runs -geom "
+           << (theGeom ? theGeom->getName() : "?") << "); refused (WP-274)\n";
+    return -1;
+  }
+  if (parameterID == kLadrunoBrickCorotTangentID) {
+    const double v = info.theDouble;
+    SolidTransformationCorot *c = dynamic_cast<SolidTransformationCorot *>(theGeom);
+    if (c == 0 || (v != 0.0 && v != 1.0)) {
+      opserr << "WARNING LadrunoBrick " << this->getTag()
+             << ": corotTangent / exactTangent wants 1 (consistent) or 0 (v2), got " << v
+             << "; refused (WP-274)\n";
+      return -1;
+    }
+    c->setConsistentTangent(v == 1.0);
+    return 0;
+  }
 
   for (int i = 0; i < 8; i++)
     matRes = materialPointers[i]->updateParameter(parameterID, info);

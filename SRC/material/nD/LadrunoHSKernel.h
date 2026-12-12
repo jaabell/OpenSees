@@ -52,10 +52,36 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <vector>
+
+#include "LadrunoDual.h"
 
 namespace LadrunoHSKernel {
 
 static constexpr double kPi = 3.141592653589793238462643383279502884;
+
+// ---------------------------------------------------------------------------
+//  Scalar-generic helpers (WP-268). The regime residuals and the functions they
+//  call are templated on the scalar T (double or ladruno_dual::Dual<N>). The
+//  double instantiation must be bit-identical to the pre-WP-268 code, so:
+//    * hs_max / hs_min reproduce std::max / std::min EXACTLY (std::max(a, b) is
+//      (a < b) ? b : a, std::min(a, b) is (b < a) ? b : a) and, for a Dual, pick
+//      the active branch by value;
+//    * math calls are unqualified (pow, exp, fabs): ::pow for double (the same
+//      function std::pow(double, double) calls), ladruno_dual::pow by ADL;
+//    * inputs are taken in a non-deduced context (hs_nd<T>::type), so T comes from
+//      the output references and double arguments convert to T.
+// ---------------------------------------------------------------------------
+template <class T> struct hs_nd { typedef T type; };
+
+inline double hs_max(double a, double b) { return std::max(a, b); }
+inline double hs_min(double a, double b) { return std::min(a, b); }
+template <class T> inline T hs_max(const T& a, const T& b) { return (a < b) ? b : a; }
+template <class T> inline T hs_max(double a, const T& b) { return (a < b) ? b : T(a); }
+template <class T> inline T hs_max(const T& a, double b) { return (a < b) ? T(b) : a; }
+template <class T> inline T hs_min(const T& a, const T& b) { return (b < a) ? b : a; }
+template <class T> inline T hs_min(double a, const T& b) { return (b < a) ? b : T(a); }
+template <class T> inline T hs_min(const T& a, double b) { return (b < a) ? T(b) : a; }
 
 enum LodeShape : int {
   LODE_MC = 0,  // Mohr-Coulomb (Schanz et al. 1999 / PLAXIS HS / FLAC PH)
@@ -65,6 +91,22 @@ enum LodeShape : int {
 enum StiffStress : int {
   STIFF_SIGMA3 = 0,  // minor principal stress sigma'_3 (PLAXIS HS default)
   STIFF_MEAN_P = 1   // mean effective stress p' (GHS / isotropic variant)
+};
+
+enum CornerSens : int {
+  CORNER_SENS_FD   = 0,  // central difference of eval_regime4_residuals (shipped default)
+  CORNER_SENS_DUAL = 1   // Dual<6> IFT pass on the converged residual (WP-268)
+};
+
+// Overconsolidated initial state (WP-282 G03, `-ocrPath k0nc|radial|auto`). The kernel function
+// initialize_state_with_history() takes K0NC, RADIAL or AUTO_ISO; OCR_PATH_AUTO_ISO is the parser's
+// resolution of `auto` for an isotropic -sig0/-sig03: at the start it is the pre-WP-282 arithmetic
+// (the memory-free primitive with OCR and POP, review finding 3), at the stage 0 -> 1 flip K0NC
+// (ocr_path_for_route). `auto` on any other deck resolves to K0NC.
+enum OcrPath : int {
+  OCR_PATH_K0NC     = 0,  // PLAXIS (MMM 2015 Eqs 2.41-2.46): sigma_p on the K0nc line
+  OCR_PATH_RADIAL   = 1,  // FLAC3D-like: p_p = lam p_eq(current), no shear memory
+  OCR_PATH_AUTO_ISO = 2   // isotropic -sig0/-sig03 start: max(OCR p_eq, p_eq + POP); k0nc at the flip
 };
 
 enum ActiveRegime : int {
@@ -91,9 +133,22 @@ struct HSParams {
   double p_ref    = 100.0;
   double Rf       = 0.90;
   double K0nc     = -1.0;     // <= 0 -> auto Jaky (1 - sin(phi))
+  // Ladruno WP-282 G06: the user's -K0nc (> 0), or <= 0 = auto Jaky that follows phi; read only
+  // by the material's update path (it resets K0nc to this before finalize), never by finalize().
+  double user_K0nc = -1.0;
   double sigma_t  = 0.0;
   double OCR      = 1.0;
   double pop      = 0.0;
+  // WP-282 (G03): how OCR/POP build the initial p_p and gamma_p (OcrPath). A parse-time
+  // constant: no setParameter id changes it.
+  int    ocr_path = OCR_PATH_K0NC;
+  // WP-282 review (finding 1): `-vertical 2|3`, the vertical axis as a kernel stress index (1 y,
+  // 2 z; 0 = not given, sigma_v = sigma_1). A parse-time constant read only by the material,
+  // which hands sigma_v = sig[vertical_axis] to initialize_state_with_history (the K0nc branch);
+  // no kernel function reads it.
+  int    vertical_axis = 0;
+  // The OC threshold of every initial-state route (applyStageTransition's test before G03).
+  bool overconsolidated() const { return OCR > 1.0 + 1.0e-12 || pop > 1.0e-12; }
   double e0       = 0.50;
   double emax     = -1.0;     // <= 0 -> dilatancy cutoff disabled
 
@@ -105,6 +160,19 @@ struct HSParams {
   // Formulation switches:
   int    lode_shape   = LODE_MC;
   int    stiff_stress = STIFF_SIGMA3;
+  // Corner-regime (4/5) sensitivity matrix (WP-268): CORNER_SENS_FD = the shipped
+  // central difference of eval_regime4_residuals (h = 1e-8); CORNER_SENS_DUAL = one
+  // Dual<6> pass on the converged residual (implicit-function theorem, exact). Only the
+  // tangent changes; the stress path is the same either way.
+  int    corner_sens  = 0;
+  // WP-282 G06: strength-reduction mode only. A zero strain increment still returns a committed
+  // stress that violates the (reduced) surfaces. false = the shipped nil-step shortcut.
+  bool   zero_step_return = false;
+  // Ladruno WP-285 (G14): -substep <tol>, tol = 10^-substep_exp. 0 = off (the default map, one
+  // return_map_3d_comp per call); k in 1..12 = modified-Euler substepping of the stiffness scale s
+  // with local error control (return_map_3d_comp_substep). A parse-time constant (slot-30 bits 5-8
+  // of the wire); nothing is derived from it.
+  int    substep_exp = 0;
 
   // Cap parameters (<= 0 -> closed-form auto-calibration from Eoed_ref & K0nc):
   double alpha_cap      = -1.0;
@@ -166,17 +234,18 @@ struct HSParams {
   // ramped in linearly over the first kPsiRampFrac * sin(phi) above the threshold; outside that
   // band this is the PLAXIS rule.
   static constexpr double kPsiRampFrac = 0.05;
-  double mobilised_sin_psi(double s_phim, double* dRowe_out = nullptr) const {
-    if (dRowe_out) *dRowe_out = 0.0;
+  template <class T>
+  T mobilised_sin_psi(const T& s_phim, T* dRowe_out = nullptr) const {
+    if (dRowe_out) *dRowe_out = T(0.0);
     double s_t = 0.75 * sin_phi;
-    if (sin_psi <= 0.0 || s_phim < s_t) return 0.0;
-    double den  = 1.0 - s_phim * sin_phicv;
-    double rowe = (s_phim - sin_phicv) / den;
-    if (rowe <= 0.0) return 0.0;
-    double drowe = (1.0 - sin_phicv * sin_phicv) / (den * den);
+    if (sin_psi <= 0.0 || s_phim < s_t) return T(0.0);
+    T den  = 1.0 - s_phim * sin_phicv;
+    T rowe = (s_phim - sin_phicv) / den;
+    if (rowe <= 0.0) return T(0.0);
+    T drowe = (1.0 - sin_phicv * sin_phicv) / (den * den);
     double delta = kPsiRampFrac * sin_phi;
     if (s_phim < s_t + delta) {
-      double r = (s_phim - s_t) / delta;
+      T r = (s_phim - s_t) / delta;
       if (dRowe_out) *dRowe_out = drowe * r + rowe / delta;
       return rowe * r;
     }
@@ -193,7 +262,11 @@ struct HSParams {
     if (psi_deg < 0.0 || psi_deg > phi_deg + 1.0e-12) return false;
     if (nu_ur <= -0.99 || nu_ur >= 0.499) return false;
     if (p_ref <= 0.0 || Rf <= 0.0 || Rf >= 1.0) return false;
+    // Ladruno WP-282 (G22): c < 0 puts the apex a = c cot(phi) on the compressive side; PLAXIS
+    // asks c >= 0. Written !(c >= 0) so NaN is refused too.
+    if (!(c >= 0.0)) return false;
     if (use_small_strain && (G0_ref <= 0.0 || gamma_07 <= 0.0)) return false;
+    if (substep_exp < 0 || substep_exp > 12) return false;   // Ladruno WP-285 (G14)
 
     phi     = phi_deg * (kPi / 180.0);
     psi     = psi_deg * (kPi / 180.0);
@@ -310,6 +383,11 @@ struct HSState {
   double H_hist[3][3]   = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
   bool   is_virgin      = true;
   double gamma_hist_max = 0.0;
+  // Ladruno WP-285 (G08): the deviatoric strain at the last small-strain reset (0 at the start;
+  // dev(eps) at the 0 -> 1 flip and at resetSmallStrain). The extended-Masing rejoin measures
+  // |e_dev - e_dev_ref| and re-seeds H with it, so strain from before a reset (stage-0 gravity)
+  // never re-enters the history. Zero on every path without a reset: those keep their bits.
+  double e_dev_ref[3][3] = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
 };
 
 // ---------------------------------------------------------------------------
@@ -456,9 +534,11 @@ inline void k1_and_deriv(const HSParams& p, double x_sin3, double& k1, double& d
 // With the radial deviatoric flow at the trial Lode angle, e_1^p = (3/2) k1 d(eps_q^p), so
 //   d(gamma^p) = c_gam * d(eps_q^p),  c_gam = 3 k1 / (1 - sin(psi_m) / 3).
 // c_gam = 2 in TXC with psi_m = 0 (the previous 2 d(eps_q^p) everywhere); 1 in TXE (psi_m = 0).
-inline void gamma_factor(double k1, double dk1_dx, double s_psim,
-                         double& c_gam, double& dc_dx, double& dc_dspsi) {
-  double w = 1.0 - s_psim / 3.0;
+template <class T>
+inline void gamma_factor(const typename hs_nd<T>::type& k1, const typename hs_nd<T>::type& dk1_dx,
+                         const typename hs_nd<T>::type& s_psim,
+                         T& c_gam, T& dc_dx, T& dc_dspsi) {
+  T w = 1.0 - s_psim / 3.0;
   c_gam    = 3.0 * k1 / w;
   dc_dx    = 3.0 * dk1_dx / w;
   dc_dspsi = k1 / (w * w);
@@ -540,165 +620,170 @@ inline void invariants_and_lode_grad(
 // ---------------------------------------------------------------------------
 //  Constitutive Helper Functions in 3D Haigh-Westergaard Space (p, q, x)
 // ---------------------------------------------------------------------------
+template <class T>
 inline void stiffness_scale_and_derivs(
-    const HSParams& p, double p_mean, double q,
-    double& s, double& ds_dp, double& ds_dq,
-    double k3 = 1.0 / 3.0, double* ds_dk3_out = nullptr) {
-  double p_hat = p_mean + p.a_apex;
+    const HSParams& p, const typename hs_nd<T>::type& p_mean, const typename hs_nd<T>::type& q,
+    T& s, T& ds_dp, T& ds_dq,
+    const typename hs_nd<T>::type& k3 = T(1.0 / 3.0), T* ds_dk3_out = nullptr) {
+  T p_hat = p_mean + p.a_apex;
   if (p.stiff_stress == STIFF_SIGMA3) {
-    double sig3_hat = p_hat - k3 * q;
+    T sig3_hat = p_hat - k3 * q;
     if (sig3_hat <= p.p_min) {
-      s     = std::pow(p.p_min / p.p_hat_ref, p.m);
-      ds_dp = 0.0;
-      ds_dq = 0.0;
-      if (ds_dk3_out) *ds_dk3_out = 0.0;
+      s     = T(std::pow(p.p_min / p.p_hat_ref, p.m));
+      ds_dp = T(0.0);
+      ds_dq = T(0.0);
+      if (ds_dk3_out) *ds_dk3_out = T(0.0);
       return;
     }
-    double ratio  = sig3_hat / p.p_hat_ref;
-    s             = std::pow(ratio, p.m);
-    double ds_ds3 = (p.m > 0.0) ? ((p.m / p.p_hat_ref) * std::pow(ratio, p.m - 1.0)) : 0.0;
-    ds_dp         = ds_ds3;
-    ds_dq         = -k3 * ds_ds3;
+    T ratio  = sig3_hat / p.p_hat_ref;
+    s        = pow(ratio, p.m);
+    T ds_ds3 = (p.m > 0.0) ? T((p.m / p.p_hat_ref) * pow(ratio, p.m - 1.0)) : T(0.0);
+    ds_dp    = ds_ds3;
+    ds_dq    = -k3 * ds_ds3;
     if (ds_dk3_out) *ds_dk3_out = -q * ds_ds3;
   } else {
     if (p_hat <= p.p_min) {
-      s     = std::pow(p.p_min / p.p_hat_ref, p.m);
-      ds_dp = 0.0;
-      ds_dq = 0.0;
-      if (ds_dk3_out) *ds_dk3_out = 0.0;
+      s     = T(std::pow(p.p_min / p.p_hat_ref, p.m));
+      ds_dp = T(0.0);
+      ds_dq = T(0.0);
+      if (ds_dk3_out) *ds_dk3_out = T(0.0);
       return;
     }
-    double ratio = p_hat / p.p_hat_ref;
-    s            = std::pow(ratio, p.m);
-    ds_dp        = (p.m > 0.0) ? ((p.m / p.p_hat_ref) * std::pow(ratio, p.m - 1.0)) : 0.0;
-    ds_dq        = 0.0;
-    if (ds_dk3_out) *ds_dk3_out = 0.0;
+    T ratio = p_hat / p.p_hat_ref;
+    s       = pow(ratio, p.m);
+    ds_dp   = (p.m > 0.0) ? T((p.m / p.p_hat_ref) * pow(ratio, p.m - 1.0)) : T(0.0);
+    ds_dq   = T(0.0);
+    if (ds_dk3_out) *ds_dk3_out = T(0.0);
   }
 }
 
+template <class T>
 inline void phi_shear(
-    const HSParams& p, double p_mean, double q,
-    double& Phi_s, double& dPhi_dp, double& dPhi_dq,
-    double k3 = 1.0 / 3.0, double Theta_sig = 1.0,
-    double dk3_dx = 0.0, double dTheta_sig_dx = 0.0,
-    double* dPhi_dx_out = nullptr) {
-  double p_hat     = std::max(p.p_min, p_mean + p.a_apex);
-  double s3_raw    = p_hat - k3 * q;
-  double sig3_hat  = std::max(p.p_min, s3_raw);
+    const HSParams& p, const typename hs_nd<T>::type& p_mean, const typename hs_nd<T>::type& q,
+    T& Phi_s, T& dPhi_dp, T& dPhi_dq,
+    const typename hs_nd<T>::type& k3 = T(1.0 / 3.0), const typename hs_nd<T>::type& Theta_sig = T(1.0),
+    const typename hs_nd<T>::type& dk3_dx = T(0.0), const typename hs_nd<T>::type& dTheta_sig_dx = T(0.0),
+    T* dPhi_dx_out = nullptr) {
+  T p_hat          = hs_max(p.p_min, p_mean + p.a_apex);
+  T s3_raw         = p_hat - k3 * q;
+  T sig3_hat       = hs_max(p.p_min, s3_raw);
   double dsig3_dp  = (s3_raw > p.p_min && (p_mean + p.a_apex) > p.p_min) ? 1.0 : 0.0;
-  double dsig3_dq  = (s3_raw > p.p_min) ? -k3 : 0.0;
-  double dsig3_dk3 = (s3_raw > p.p_min) ? -q  : 0.0;
+  T dsig3_dq       = (s3_raw > p.p_min) ? T(-k3) : T(0.0);
+  T dsig3_dk3      = (s3_raw > p.p_min) ? T(-q)  : T(0.0);
 
-  double q_sig      = Theta_sig * q;
-  double dqsig_dq   = Theta_sig;
-  double dqsig_dThs = q;
+  T q_sig      = Theta_sig * q;
+  T dqsig_dq   = Theta_sig;
+  T dqsig_dThs = q;
 
   double kf      = 2.0 * p.sin_phi / (1.0 - p.sin_phi);
-  double qa      = (kf / p.Rf) * sig3_hat;
+  T qa           = (kf / p.Rf) * sig3_hat;
   double dqa_ds3 = kf / p.Rf;
 
-  double r_raw    = q_sig / qa;
-  double r        = std::min(0.9999, std::max(0.0, r_raw));
-  double dr_ds3   = 0.0;
-  double dr_dqsig = 0.0;
+  T r_raw    = q_sig / qa;
+  T r        = hs_min(0.9999, hs_max(0.0, r_raw));
+  T dr_ds3   = T(0.0);
+  T dr_dqsig = T(0.0);
   if (r_raw > 0.0 && r_raw < 0.9999) {
     dr_ds3   = -(q_sig / (qa * qa)) * dqa_ds3;
     dr_dqsig = 1.0 / qa;
   }
 
-  double one_m_r   = 1.0 - r;
-  double c_hyp_raw = 2.0 / (p.Ei_ref * one_m_r) - 2.0 / p.Eur_ref;
-  double c_hyp     = std::max(0.0, c_hyp_raw);
-  double dc_dr     = (c_hyp_raw > 0.0) ? (2.0 / (p.Ei_ref * one_m_r * one_m_r)) : 0.0;
+  T one_m_r   = 1.0 - r;
+  T c_hyp_raw = 2.0 / (p.Ei_ref * one_m_r) - 2.0 / p.Eur_ref;
+  T c_hyp     = hs_max(0.0, c_hyp_raw);
+  T dc_dr     = (c_hyp_raw > 0.0) ? T(2.0 / (p.Ei_ref * one_m_r * one_m_r)) : T(0.0);
 
-  double s = 1.0, ds_dp = 0.0, ds_dq = 0.0, ds_dk3 = 0.0;
-  stiffness_scale_and_derivs(p, p_mean, q, s, ds_dp, ds_dq, k3, &ds_dk3);
+  T s = T(1.0), ds_dp = T(0.0), ds_dq = T(0.0), ds_dk3 = T(0.0);
+  stiffness_scale_and_derivs<T>(p, p_mean, q, s, ds_dp, ds_dq, k3, &ds_dk3);
 
   Phi_s = c_hyp * q_sig / s;
 
-  double dc_dp = dc_dr * (dr_ds3 * dsig3_dp);
-  double dc_dq = dc_dr * (dr_ds3 * dsig3_dq + dr_dqsig * dqsig_dq);
-  dPhi_dp      = (dc_dp * q_sig) / s - (Phi_s / s) * ds_dp;
-  dPhi_dq      = (dc_dq * q_sig + c_hyp * dqsig_dq) / s - (Phi_s / s) * ds_dq;
+  T dc_dp = dc_dr * (dr_ds3 * dsig3_dp);
+  T dc_dq = dc_dr * (dr_ds3 * dsig3_dq + dr_dqsig * dqsig_dq);
+  dPhi_dp = (dc_dp * q_sig) / s - (Phi_s / s) * ds_dp;
+  dPhi_dq = (dc_dq * q_sig + c_hyp * dqsig_dq) / s - (Phi_s / s) * ds_dq;
 
   if (dPhi_dx_out) {
-    double dsig3_dx = dsig3_dk3 * dk3_dx;
-    double dqsig_dx = dqsig_dThs * dTheta_sig_dx;
-    double ds_dx    = ds_dk3 * dk3_dx;
-    double dc_dx    = dc_dr * (dr_ds3 * dsig3_dx + dr_dqsig * dqsig_dx);
-    *dPhi_dx_out    = (dc_dx * q_sig + c_hyp * dqsig_dx) / s - (Phi_s / s) * ds_dx;
+    T dsig3_dx   = dsig3_dk3 * dk3_dx;
+    T dqsig_dx   = dqsig_dThs * dTheta_sig_dx;
+    T ds_dx      = ds_dk3 * dk3_dx;
+    T dc_dx      = dc_dr * (dr_ds3 * dsig3_dx + dr_dqsig * dqsig_dx);
+    *dPhi_dx_out = (dc_dx * q_sig + c_hyp * dqsig_dx) / s - (Phi_s / s) * ds_dx;
   }
 }
 
+template <class T>
 inline void rowe_dilatancy(
-    const HSParams& p, double p_mean, double q, double void_ratio,
-    double& s_psim, double& dspsim_dp, double& dspsim_dq,
-    double k3 = 1.0 / 3.0, double Theta_sig = 1.0,
-    double dk3_dx = 0.0, double dTheta_sig_dx = 0.0,
-    double* dspsim_dx_out = nullptr) {
-  double p_hat     = std::max(p.p_min, p_mean + p.a_apex);
-  double s3_raw    = p_hat - k3 * q;
-  double sig3_hat  = std::max(p.p_min, s3_raw);
+    const HSParams& p, const typename hs_nd<T>::type& p_mean, const typename hs_nd<T>::type& q,
+    double void_ratio,
+    T& s_psim, T& dspsim_dp, T& dspsim_dq,
+    const typename hs_nd<T>::type& k3 = T(1.0 / 3.0), const typename hs_nd<T>::type& Theta_sig = T(1.0),
+    const typename hs_nd<T>::type& dk3_dx = T(0.0), const typename hs_nd<T>::type& dTheta_sig_dx = T(0.0),
+    T* dspsim_dx_out = nullptr) {
+  T p_hat          = hs_max(p.p_min, p_mean + p.a_apex);
+  T s3_raw         = p_hat - k3 * q;
+  T sig3_hat       = hs_max(p.p_min, s3_raw);
   double dsig3_dp  = (s3_raw > p.p_min && (p_mean + p.a_apex) > p.p_min) ? 1.0 : 0.0;
-  double dsig3_dq  = (s3_raw > p.p_min) ? -k3 : 0.0;
-  double dsig3_dk3 = (s3_raw > p.p_min) ? -q  : 0.0;
+  T dsig3_dq       = (s3_raw > p.p_min) ? T(-k3) : T(0.0);
+  T dsig3_dk3      = (s3_raw > p.p_min) ? T(-q)  : T(0.0);
 
-  double q_sig      = Theta_sig * q;
-  double dqsig_dq   = Theta_sig;
-  double dqsig_dThs = q;
+  T q_sig      = Theta_sig * q;
+  T dqsig_dq   = Theta_sig;
+  T dqsig_dThs = q;
 
-  double denom_raw    = 2.0 * sig3_hat + q_sig;
-  double denom        = std::max(p.p_min, denom_raw);
-  double sp_raw       = q_sig / denom;
-  double s_phim       = std::min(0.995, std::max(0.0, sp_raw));
-  double dsphim_ds3   = 0.0;
-  double dsphim_dqsig = 0.0;
+  T denom_raw    = 2.0 * sig3_hat + q_sig;
+  T denom        = hs_max(p.p_min, denom_raw);
+  T sp_raw       = q_sig / denom;
+  T s_phim       = hs_min(0.995, hs_max(0.0, sp_raw));
+  T dsphim_ds3   = T(0.0);
+  T dsphim_dqsig = T(0.0);
   if (sp_raw > 0.0 && sp_raw < 0.995 && denom_raw > p.p_min) {
     dsphim_ds3   = -2.0 * q_sig / (denom * denom);
     dsphim_dqsig =  2.0 * sig3_hat / (denom * denom);
   }
 
-  double dspsim_dsphim = 0.0;
+  T dspsim_dsphim = T(0.0);
   s_psim = p.mobilised_sin_psi(s_phim, &dspsim_dsphim);
 
   if (p.emax > 0.0 && void_ratio >= p.emax && s_psim > 0.0) {
-    s_psim    = 0.0;
-    dspsim_dp = 0.0;
-    dspsim_dq = 0.0;
-    if (dspsim_dx_out) *dspsim_dx_out = 0.0;
+    s_psim    = T(0.0);
+    dspsim_dp = T(0.0);
+    dspsim_dq = T(0.0);
+    if (dspsim_dx_out) *dspsim_dx_out = T(0.0);
     return;
   }
   dspsim_dp = dspsim_dsphim * (dsphim_ds3 * dsig3_dp);
   dspsim_dq = dspsim_dsphim * (dsphim_ds3 * dsig3_dq + dsphim_dqsig * dqsig_dq);
   if (dspsim_dx_out) {
-    double dsig3_dx = dsig3_dk3 * dk3_dx;
-    double dqsig_dx = dqsig_dThs * dTheta_sig_dx;
-    *dspsim_dx_out  = dspsim_dsphim * (dsphim_ds3 * dsig3_dx + dsphim_dqsig * dqsig_dx);
+    T dsig3_dx     = dsig3_dk3 * dk3_dx;
+    T dqsig_dx     = dqsig_dThs * dTheta_sig_dx;
+    *dspsim_dx_out = dspsim_dsphim * (dsphim_ds3 * dsig3_dx + dsphim_dqsig * dqsig_dx);
   }
 }
 
+template <class T>
 inline void cap_pp_and_deriv(
-    const HSParams& p, double p_p_n, double deps_v_pc,
-    double& p_p_new, double& dpp_ddeps) {
+    const HSParams& p, double p_p_n, const typename hs_nd<T>::type& deps_v_pc,
+    T& p_p_new, T& dpp_ddeps, bool force_active = false) {
   double pp_hat_n = std::max(p.p_min, p_p_n + p.a_apex);
-  if (deps_v_pc <= 0.0) {
-    p_p_new   = p_p_n;
-    dpp_ddeps = 0.0;
+  if (!force_active && deps_v_pc <= 0.0) {
+    p_p_new   = T(p_p_n);
+    dpp_ddeps = T(0.0);
     return;
   }
   if (std::abs(1.0 - p.m) > 1.0e-8) {
-    double om         = 1.0 - p.m;
-    double base_n     = std::pow(pp_hat_n / p.p_hat_ref, om);
-    double inc        = om * deps_v_pc / (p.beta_cap * p.p_hat_ref);
-    double val        = std::max(1.0e-12, base_n + inc);
-    double pp_hat_new = p.p_hat_ref * std::pow(val, 1.0 / om);
-    dpp_ddeps         = (1.0 / p.beta_cap) * std::pow(pp_hat_new / p.p_hat_ref, p.m);
-    p_p_new           = pp_hat_new - p.a_apex;
+    double om     = 1.0 - p.m;
+    double base_n = std::pow(pp_hat_n / p.p_hat_ref, om);
+    T inc         = om * deps_v_pc / (p.beta_cap * p.p_hat_ref);
+    T val         = hs_max(1.0e-12, base_n + inc);
+    T pp_hat_new  = p.p_hat_ref * pow(val, 1.0 / om);
+    dpp_ddeps     = (1.0 / p.beta_cap) * pow(pp_hat_new / p.p_hat_ref, p.m);
+    p_p_new       = pp_hat_new - p.a_apex;
   } else {
-    double arg        = deps_v_pc / (p.beta_cap * p.p_hat_ref);
-    double pp_hat_new = pp_hat_n * std::exp(std::min(50.0, arg));
-    dpp_ddeps         = pp_hat_new / (p.beta_cap * p.p_hat_ref);
-    p_p_new           = pp_hat_new - p.a_apex;
+    T arg        = deps_v_pc / (p.beta_cap * p.p_hat_ref);
+    T pp_hat_new = pp_hat_n * exp(hs_min(50.0, arg));
+    dpp_ddeps    = pp_hat_new / (p.beta_cap * p.p_hat_ref);
+    p_p_new      = pp_hat_new - p.a_apex;
   }
 }
 
@@ -712,8 +797,9 @@ inline void initialize_state_from_stress(
   st.void_ratio = p.e0;
   for (int i = 0; i < 3; ++i) {
     for (int j = 0; j < 3; ++j) {
-      st.e_dev[i][j]  = 0.0;
-      st.H_hist[i][j] = 0.0;
+      st.e_dev[i][j]     = 0.0;
+      st.H_hist[i][j]    = 0.0;
+      st.e_dev_ref[i][j] = 0.0;   // Ladruno WP-285 (G08): the strain origin is the reset point
     }
   }
   st.is_virgin      = true;
@@ -742,26 +828,259 @@ inline void initialize_state_from_stress(
 }
 
 // ---------------------------------------------------------------------------
+//  WP-282 (G03): the overconsolidated initial state of every route
+// ---------------------------------------------------------------------------
+// The parser's resolution of `-ocrPath auto` (the default), shared with recvSelf for a database
+// written before WP-282: an isotropic -sig0/-sig03 (isotropic, lab-style consolidation history)
+// gets OCR_PATH_AUTO_ISO, anything else (anisotropic -sig03, stress-free) OCR_PATH_K0NC. Decided
+// once on the INPUT stress, never on an evolving state, so round-off cannot switch it.
+inline int ocr_path_default(bool has_sig0, const double s[6]) {
+  const bool iso = has_sig0 && s[0] == s[1] && s[1] == s[2] && s[3] == 0.0 && s[4] == 0.0 && s[5] == 0.0;
+  return iso ? OCR_PATH_AUTO_ISO : OCR_PATH_K0NC;
+}
+
+// The path a route applies: OCR_PATH_AUTO_ISO stays AUTO_ISO at the start (constructor /
+// revertToStart: the pre-WP-282 arithmetic) and is k0nc at the stage 0 -> 1 flip, whose stage-0
+// stress is a gravity (K0) state.
+inline int ocr_path_for_route(int ocr_path, bool stage_flip) {
+  if (ocr_path == OCR_PATH_AUTO_ISO) return stage_flip ? OCR_PATH_K0NC : OCR_PATH_AUTO_ISO;
+  return ocr_path;
+}
+
+// One construction for the start (-sig0/-sig03 and stress-free) and the stage 0 -> 1 flip.
+// initialize_state_from_stress above stays the memory-free primitive. `path` is K0NC, RADIAL or
+// AUTO_ISO (ocr_path_for_route). With sigma_1 the major principal stress of sig_in, and sigma_v =
+// sig_v when the caller knows the vertical axis (sig_v >= 0: a K0y / K0z write, WP-282 G04, or
+// `-vertical`, review finding 1; a zero vertical stress is sigma_v = 0), else sigma_1:
+//   normally consolidated (!p.overconsolidated()), and AUTO_ISO (an isotropic -sig0/-sig03 start,
+//     review finding 3): the primitive with p.OCR / p.pop, i.e. the pre-G03 call exactly, so
+//     p_p = max(p_min, max(OCR p_eq, p_eq + POP)) bit for bit (radial's lam p_eq below equals it
+//     only in exact arithmetic, and only for an isotropic stress: a condensed view starts at
+//     (s, s, 0), and below p_min radial takes the K0nc line);
+//   RADIAL (FLAC3D-like): p_p = lam p_eq(current), lam = max(OCR, 1 + POP / sigma_1), and
+//     gamma_p = Phi_s(current), no shear memory. With POP = 0 this is the pre-G03 -sig0/-sig03
+//     arithmetic bit for bit. A point with sigma_1 <= p_min and POP > 0 has no stress to scale and
+//     takes the K0NC branch;
+//   K0NC (PLAXIS 2015 Material Models Manual Eqs 2.41-2.46): sigma_p = max(OCR sigma_v,
+//     sigma_v + POP) (sigma_v = sigma_1 is wrong when K0 > 1: pass sig_v there), the pre-state
+//     sigma_1 = sigma_p, sigma_2 = sigma_3 = K0nc sigma_p on the UNSHIFTED line (Eq 2.45), and
+//     p_p = max(p_eq(current), p_eq(pre)), gamma_p = max(Phi_s(current), Phi_s(pre)), the pre-state
+//     q capped at 0.95 M_c p_hat / Theta as the stage route did. Stress-free with POP: sigma_v = 0, so
+//     sigma_p = POP, which reproduces the pre-G03 stress-free p_p bit for bit.
+inline void initialize_state_with_history(
+    const HSParams& p, const double sig_in[6], HSState& st, int path, double sig_v = -1.0) {
+  double s[6];
+  for (int i = 0; i < 6; ++i) s[i] = sig_in[i];   // the stage route passes st.sig itself
+  if (!p.overconsolidated() || path == OCR_PATH_AUTO_ISO) {
+    initialize_state_from_stress(p, s, st);
+    return;
+  }
+  const double A[3][3] = {{s[0], s[3], s[5]}, {s[3], s[1], s[4]}, {s[5], s[4], s[2]}};
+  double vals[3], vecs[3][3];
+  sym_eigen_3x3(A, vals, vecs);   // ascending; a diagonal input returns its diagonal exactly
+  const double sig1 = vals[2];
+
+  if (path == OCR_PATH_RADIAL && (sig1 > p.p_min || !(p.pop > 0.0))) {
+    double lam = p.OCR;
+    if (p.pop > 0.0) lam = std::max(lam, 1.0 + p.pop / sig1);
+    initialize_state_from_stress(p, s, st, lam, 0.0);
+    return;
+  }
+
+  initialize_state_from_stress(p, s, st, 1.0, 0.0);   // p_p = p_eq(current), gamma_p = Phi_s(current)
+  const double sv    = (sig_v >= 0.0) ? sig_v : std::max(0.0, sig1);   // review: >= (sigma_v = 0)
+  const double sp    = std::max(p.OCR * sv, sv + p.pop);
+  const double pre[6] = {sp, p.K0nc * sp, p.K0nc * sp, 0.0, 0.0, 0.0};
+  double p_pre = 0.0, q_pre = 0.0, x_pre = 1.0, Th_pre = 1.0, dTh_dx = 0.0;
+  double k3_pre = 1.0 / 3.0, dk3_dx = 0.0, Ths_pre = 1.0, dThs_dx = 0.0;
+  double dq[6], dTh[6];
+  invariants_and_lode_grad(p, pre, p_pre, q_pre, x_pre, Th_pre, dq, dTh);
+  lode_factors_and_derivs(p, x_pre, Th_pre, dTh_dx, k3_pre, dk3_dx, Ths_pre, dThs_dx);
+  const double p_hat_pre = std::max(p.p_min, p_pre + p.a_apex);
+  // the primitive's p_eq expression, operation for operation:
+  const double p_eq_pre =
+      std::sqrt(p_hat_pre * p_hat_pre + (q_pre / p.alpha_cap) * (q_pre / p.alpha_cap)) - p.a_apex;
+  st.p_p = std::max(st.p_p, p_eq_pre);
+  const double q_seed = std::min(q_pre, 0.95 * p.M_c * p_hat_pre / Th_pre);
+  if (q_seed > 1.0e-12) {
+    double Phi_pre = 0.0, d1 = 0.0, d2 = 0.0;
+    phi_shear(p, p_pre, q_seed, Phi_pre, d1, d2, k3_pre, Ths_pre);
+    st.gamma_p = std::max(st.gamma_p, std::max(0.0, Phi_pre));
+  }
+}
+
+// ---------------------------------------------------------------------------
 //  Benz (2007) HSsmall Paraelastic Predictor & Exact Fourth-Order Tangent
 // ---------------------------------------------------------------------------
+template <class T>
 inline void phi_hssmall_integral(
-    double G0, double Gur, double c_h, double gam,
-    double& phi_val, double& gt_val) {
+    double G0, double Gur, double c_h, const typename hs_nd<T>::type& gam,
+    T& phi_val, T& gt_val) {
   if (G0 <= Gur || c_h <= 0.0) {
     phi_val = Gur * gam;
-    gt_val  = Gur;
+    gt_val  = T(Gur);
     return;
   }
   double gam_cut = (std::sqrt(G0 / Gur) - 1.0) / c_h;
   if (gam <= gam_cut) {
-    double op = 1.0 + c_h * gam;
-    phi_val   = G0 * gam / op;
-    gt_val    = G0 / (op * op);
+    T op    = 1.0 + c_h * gam;
+    phi_val = G0 * gam / op;
+    gt_val  = G0 / (op * op);
   } else {
     double op_c = 1.0 + c_h * gam_cut;
     phi_val     = G0 * gam_cut / op_c + Gur * (gam - gam_cut);
-    gt_val      = Gur;
+    gt_val      = T(Gur);
   }
+}
+
+// G_sec as a function of the three strain norms the predictor uses (gam0 = |H0|,
+// gam1 = |H1|, gam_dev_new = |e_dev_new - e_dev_ref|, the deviatoric strain since the last
+// small-strain reset, WP-285 G08), with the branch decisions (Masing split, virgin) taken by the
+// double path. Its double instantiation is the predictor's value formula; hssmall_dgsec_deps
+// differentiates it (WP-268).
+template <class T>
+inline T hssmall_gsec_T(const HSParams& p, double G0, double Gur, bool split, bool virgin_new,
+                        double gamma_hist_max, const T& gam0, const T& gam1, const T& gam_dev_new) {
+  T dgam = gam1 - gam0;
+  if (split) {
+    double c_h_m = 0.385 / (2.0 * std::max(1.0e-12, p.gamma_07));
+    double c_h_v = 0.385 / std::max(1.0e-12, p.gamma_07);
+    T gam_v0 = hs_max(gamma_hist_max, gam_dev_new - dgam);
+    T dgam_v = hs_max(0.0, gam_dev_new - gam_v0);
+    T dgam_m = hs_max(0.0, dgam - dgam_v);
+    T gam_m1 = gam0 + dgam_m;
+    T phi_m1 = T(0.0), phi_m0 = T(0.0), phi_v1 = T(0.0), phi_v0 = T(0.0), gt = T(0.0);
+    phi_hssmall_integral<T>(G0, Gur, c_h_m, gam_m1,      phi_m1, gt);
+    phi_hssmall_integral<T>(G0, Gur, c_h_m, gam0,        phi_m0, gt);
+    phi_hssmall_integral<T>(G0, Gur, c_h_v, gam_dev_new, phi_v1, gt);
+    phi_hssmall_integral<T>(G0, Gur, c_h_v, gam_v0,      phi_v0, gt);
+    T dphi = (phi_m1 - phi_m0) + (phi_v1 - phi_v0);
+    return hs_max(Gur, hs_min(G0, dphi / dgam));
+  }
+  double m_fac = virgin_new ? 1.0 : 2.0;
+  double c_h   = 0.385 / (m_fac * std::max(1.0e-12, p.gamma_07));
+  T phi1 = T(0.0), gt1 = T(0.0), phi0 = T(0.0), gt0 = T(0.0);
+  phi_hssmall_integral<T>(G0, Gur, c_h, gam1, phi1, gt1);
+  phi_hssmall_integral<T>(G0, Gur, c_h, gam0, phi0, gt0);
+  return hs_max(Gur, hs_min(G0, (phi1 - phi0) / dgam));
+}
+
+// Exact dG_sec/deps of hssmall_predictor (WP-268), by one Dual<6> pass over the six
+// strains (the rejoin norm gdev = |E - e_dev_ref|, from the last small-strain reset, WP-285
+// G08). The predictor resets the history along every eigen-direction of the strain
+// increment that reverses (w_a = 0), so H0 = P_S H_hist P_S and H1 = H0 + de_dev, with
+// P_S the projector onto the NON-reversed eigen-directions. P_S depends on eps through
+// the eigenvectors of de_dev. Before WP-268 the hand-coded dGe_deps held H0 fixed, which
+// is exact only when no direction or every direction reverses (P_S = I or 0): after a
+// PARTIAL reversal it was wrong (measured: dG_sec/deps off by ~40x, C_alg by 6-13 %
+// at a Gauss point; quirk WP-268-hssmall-dgsec-drops-the-reversal-projector).
+// The eigen-solve stays in double; the projector's derivative is the spectral chain
+// rule dP_S = sum_{a in S, b not in S} (P_a dA P_b + P_b dA P_a) / (l_a - l_b), never a
+// dual through the Jacobi rotations (rule 6). Only cross-cluster pairs enter, so
+// repeated eigenvalues inside S or inside its complement are harmless; a cross pair
+// with l_a == l_b is where the reset itself is discontinuous, and its term is dropped.
+// Conditioning floor of the reset-projector derivative (WP-268 review M2). A cross pair
+// (a kept, b reset) with eigen-gap g = l_a - l_b rotates P_S by ~ dA / g, so it adds
+// ~ |H_hist| / g to dgam/deps: the true LOCAL derivative, but of a map that jumps when the
+// pair's reset flags swap, i.e. when the increment turns by ~ g / |de_dev|. Its share of
+// the tangent therefore scales as |H_hist| / g, and the linearisation is valid only within
+// a strain radius ~ g. The floor is relative to s = max(l_max, |H_hist|_F): below
+// g = kResetGapFloor * s the pair's term is dropped (the pre-WP-268 hand form for that
+// pair, the best a jump-straddling tangent can be). Measured (tests/ladruno_hs_dual_check.cpp,
+// DEGEN lines; increment eigenvalues (2a, -a + d, -a - d), non-coaxial history x 0.1-10,
+// a = 1e-4 and 1e-5): with the floor max|C| stays <= ~2.6 C_e; without it max|C| / C_e
+// grows like 1 + 0.013 |H| / g (1.1e15 / 1.9e5 at d/a = 3e-12). At 1e-2 the predicted
+// change of G over a strain step of 5e-4 |de_dev| is within 3 % of the true one; at 1e-4
+// it is 3.4x too large. The measured partial reversals have g / s >= 0.4 and keep the
+// exact derivative (FD-checked above the floor).
+static constexpr double kResetGapFloor = 1.0e-2;
+
+inline void hssmall_dgsec_deps(
+    const HSParams& p, const HSState& st_n, const double eps_new[6],
+    const double vals[3], const double vecs[3][3], const double w[3],
+    double G0, double Gur, bool split, bool virgin_new, double dGe_deps[6]) {
+  typedef ladruno_dual::Dual<6> D6;
+  D6 e[6];
+  for (int j = 0; j < 6; ++j) e[j] = D6::variable(eps_new[j], j);
+  D6 ev = e[0] + e[1] + e[2];
+  D6 E[3][3];
+  E[0][0] = e[0] - ev / 3.0; E[1][1] = e[1] - ev / 3.0; E[2][2] = e[2] - ev / 3.0;
+  E[0][1] = E[1][0] = 0.5 * e[3];
+  E[1][2] = E[2][1] = 0.5 * e[4];
+  E[0][2] = E[2][0] = 0.5 * e[5];
+  D6 dE[3][3];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) dE[i][j] = E[i][j] - st_n.e_dev[i][j];
+
+  double P[3][3][3];
+  for (int a = 0; a < 3; ++a)
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) P[a][i][j] = vecs[i][a] * vecs[j][a];
+  double lmax = std::max(std::fabs(vals[0]), std::max(std::fabs(vals[1]), std::fabs(vals[2])));
+  double hnorm = 0.0;
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) hnorm += st_n.H_hist[i][j] * st_n.H_hist[i][j];
+  const double gap_scale = std::max(lmax, std::sqrt(hnorm));
+  D6 PS[3][3];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      double v = 0.0;
+      for (int a = 0; a < 3; ++a) if (w[a] > 0.0) v += P[a][i][j];
+      PS[i][j] = D6(v);
+    }
+  for (int a = 0; a < 3; ++a) {
+    if (!(w[a] > 0.0)) continue;
+    for (int b = 0; b < 3; ++b) {
+      if (w[b] > 0.0) continue;
+      double gap = vals[a] - vals[b];
+      // conditioning floor (WP-268 review M2): below it, drop this pair's term (the
+      // hand form for that pair); see kResetGapFloor
+      if (!(std::fabs(gap) > kResetGapFloor * gap_scale)) continue;
+      for (int k = 0; k < 6; ++k) {
+        double dA[3][3];
+        for (int i = 0; i < 3; ++i)
+          for (int j = 0; j < 3; ++j) dA[i][j] = dE[i][j].d[k];
+        double PaA[3][3], PbA[3][3];
+        for (int i = 0; i < 3; ++i)
+          for (int j = 0; j < 3; ++j) {
+            double s1 = 0.0, s2 = 0.0;
+            for (int m = 0; m < 3; ++m) { s1 += P[a][i][m] * dA[m][j]; s2 += P[b][i][m] * dA[m][j]; }
+            PaA[i][j] = s1;
+            PbA[i][j] = s2;
+          }
+        for (int i = 0; i < 3; ++i)
+          for (int j = 0; j < 3; ++j) {
+            double s = 0.0;
+            for (int m = 0; m < 3; ++m) s += PaA[i][m] * P[b][m][j] + PbA[i][m] * P[a][m][j];
+            PS[i][j].d[k] += s / gap;
+          }
+      }
+    }
+  }
+  D6 H0[3][3], H1[3][3];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      D6 s = D6(0.0);
+      for (int m = 0; m < 3; ++m)
+        for (int n = 0; n < 3; ++n) s += PS[i][m] * st_n.H_hist[m][n] * PS[n][j];
+      H0[i][j] = s;
+      H1[i][j] = s + dE[i][j];
+    }
+  D6 s0 = D6(0.0), s1 = D6(0.0), sd = D6(0.0);
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      s0 += H0[i][j] * H0[i][j];
+      s1 += H1[i][j] * H1[i][j];
+      const D6 er = E[i][j] - st_n.e_dev_ref[i][j];   // WP-285 (G08): since the last reset
+      sd += er * er;
+    }
+  // sqrt at an exact zero norm (no history, or every direction reset) has a zero
+  // derivative here, not 0 * inf
+  D6 gam0 = (s0.v > 0.0) ? sqrt(2.0 * s0) : D6(0.0);
+  D6 gam1 = (s1.v > 0.0) ? sqrt(2.0 * s1) : D6(0.0);
+  D6 gdev = (sd.v > 0.0) ? sqrt(2.0 * sd) : D6(0.0);
+  D6 G = hssmall_gsec_T<D6>(p, G0, Gur, split, virgin_new, st_n.gamma_hist_max, gam0, gam1, gdev);
+  for (int j = 0; j < 6; ++j) dGe_deps[j] = std::isfinite(G.d[j]) ? G.d[j] : 0.0;
 }
 
 inline void build_isotropic_elastic_tangent(double Kur, double Gur, double C_e[6][6]) {
@@ -821,12 +1140,19 @@ inline void hssmall_predictor(
     return;
   }
 
+  // Ladruno WP-285 (G08): e_rel = e_dev_new - e_dev_ref, the deviatoric strain since the last
+  // small-strain reset (the start, the 0 -> 1 flip or resetSmallStrain). The rejoin test, its
+  // gamma_hist_max and the H re-seed below measure it; de_dev, the stress update and the returned
+  // e_dev_new (dev(eps)) do not. Keep the literal difference and this summation order: with
+  // e_dev_ref = 0, x - 0.0 == x is the bit-identity argument of every path without a reset.
   double de_dev[3][3];
+  double e_rel[3][3];
   double sum_edev_sq = 0.0;
   for (int i = 0; i < 3; ++i) {
     for (int j = 0; j < 3; ++j) {
       de_dev[i][j] = e_dev_new[i][j] - st_n.e_dev[i][j];
-      sum_edev_sq += e_dev_new[i][j] * e_dev_new[i][j];
+      e_rel[i][j]  = e_dev_new[i][j] - st_n.e_dev_ref[i][j];
+      sum_edev_sq += e_rel[i][j] * e_rel[i][j];
     }
   }
   double gam_dev_new = std::sqrt(std::max(0.0, 2.0 * sum_edev_sq));
@@ -860,6 +1186,12 @@ inline void hssmall_predictor(
   }
 
   virgin_new = st_n.is_virgin && (!reversed_any);
+  // WP-268: with SOME but not all directions reset, H0 = P_S H_hist P_S depends on eps
+  // through the eigenvectors of de_dev and the hand dGe_deps below (H0 held fixed) is
+  // wrong; hssmall_dgsec_deps differentiates the reset projector. With none or all reset
+  // (P_S = I or 0) the hand form is exact and stays (rule 7).
+  const int n_kept = (w[0] > 0.0 ? 1 : 0) + (w[1] > 0.0 ? 1 : 0) + (w[2] > 0.0 ? 1 : 0);
+  const bool partial_reset = (n_kept > 0 && n_kept < 3);
   double H0_hat[3][3], H1_hat[3][3];
   for (int a = 0; a < 3; ++a) {
     for (int b = 0; b < 3; ++b) {
@@ -900,15 +1232,18 @@ inline void hssmall_predictor(
       H_new[1][2],
       H_new[0][2]
   };
-  double edev_voigt[6] = {
-      e_dev_new[0][0], e_dev_new[1][1], e_dev_new[2][2],
-      e_dev_new[0][1], e_dev_new[1][2], e_dev_new[0][2]
+  double edev_voigt[6] = {   // d gam_dev_new / d eps = (2 / gam_dev_new) edev_voigt (e_rel is traceless)
+      e_rel[0][0], e_rel[1][1], e_rel[2][2],
+      e_rel[0][1], e_rel[1][2], e_rel[0][2]
   };
 
   // Extended Masing rule (Masing's 2nd rule): when reloading exceeds the historical
-  // maximum deviatoric strain norm (gam_dev_new > gamma_hist_max), split the step at
-  // gamma_hist_max so the loop closes on Masing (m_fac=2) and rejoins the virgin
-  // backbone (m_fac=1) beyond gamma_hist_max:
+  // maximum deviatoric strain norm since the last small-strain reset (gam_dev_new =
+  // |e_dev_new - e_dev_ref| > gamma_hist_max, WP-285 G08), split the step at gamma_hist_max
+  // so the loop closes on Masing (m_fac=2) and rejoins the virgin backbone (m_fac=1)
+  // beyond gamma_hist_max; H is re-seeded with e_rel. Before WP-285 the norm and the re-seed
+  // used the total e_dev_new, so the first rejoin after a flip loaded the stage-0 strain
+  // into H (quirk WP-285-hssmall-rejoin-measured-from-strain-origin):
   if (!virgin_new && st_n.gamma_hist_max > 0.0 &&
       gam_dev_new > st_n.gamma_hist_max + 1.0e-12 && dgam > 1.0e-12 && gam1 > 1.0e-14) {
     double c_h_m = 0.385 / (2.0 * std::max(1.0e-12, p.gamma_07));
@@ -929,23 +1264,27 @@ inline void hssmall_predictor(
     double dphi = (phi_m1 - phi_m0) + (phi_v1 - phi_v0);
     G_sec       = std::max(Gur, std::min(G0, dphi / dgam));
 
-    double coef_gam1 = 0.0, coef_gcur = 0.0;
-    if (gam_dev_new - dgam < st_n.gamma_hist_max) {
-      coef_gam1 = (gt_m1 - G_sec) / dgam;
-      coef_gcur = (gt_v1 - gt_m1) / dgam;
+    if (partial_reset) {
+      hssmall_dgsec_deps(p, st_n, eps_new, vals, vecs, w, G0, Gur, true, false, dGe_deps);
     } else {
-      coef_gam1 = (gt_v0 - G_sec) / dgam;
-      coef_gcur = (gt_v1 - gt_v0) / dgam;
-    }
-    for (int i = 0; i < 6; ++i) {
-      dGe_deps[i] = coef_gam1 * (2.0 / gam1) * H1_dev_voigt[i]
-                  + coef_gcur * (2.0 / gam_dev_new) * edev_voigt[i];
+      double coef_gam1 = 0.0, coef_gcur = 0.0;
+      if (gam_dev_new - dgam < st_n.gamma_hist_max) {
+        coef_gam1 = (gt_m1 - G_sec) / dgam;
+        coef_gcur = (gt_v1 - gt_m1) / dgam;
+      } else {
+        coef_gam1 = (gt_v0 - G_sec) / dgam;
+        coef_gcur = (gt_v1 - gt_v0) / dgam;
+      }
+      for (int i = 0; i < 6; ++i) {
+        dGe_deps[i] = coef_gam1 * (2.0 / gam1) * H1_dev_voigt[i]
+                    + coef_gcur * (2.0 / gam_dev_new) * edev_voigt[i];
+      }
     }
 
     virgin_new = true;
     for (int i = 0; i < 3; ++i)
       for (int j = 0; j < 3; ++j)
-        H_new[i][j] = e_dev_new[i][j];
+        H_new[i][j] = e_rel[i][j];   // WP-285 (G08): the history since the last reset
     if (gamma_hist_max_out) *gamma_hist_max_out = std::max(st_n.gamma_hist_max, gam_dev_new);
 
     double de_sig[6] = {
@@ -976,10 +1315,13 @@ inline void hssmall_predictor(
 
   if (std::abs(dgam) > 1.0e-12 && gam1 > 1.0e-14) {
     G_sec = std::max(Gur, std::min(G0, (phi1 - phi0) / dgam));
-    double dGsec_dgam1 = (gt1 - G_sec) / dgam;
-
-    for (int i = 0; i < 6; ++i) {
-      dGe_deps[i] = dGsec_dgam1 * (2.0 / gam1) * H1_dev_voigt[i];
+    if (partial_reset) {
+      hssmall_dgsec_deps(p, st_n, eps_new, vals, vecs, w, G0, Gur, false, virgin_new, dGe_deps);
+    } else {
+      double dGsec_dgam1 = (gt1 - G_sec) / dgam;
+      for (int i = 0; i < 6; ++i) {
+        dGe_deps[i] = dGsec_dgam1 * (2.0 / gam1) * H1_dev_voigt[i];
+      }
     }
 
     double de_sig[6] = {
@@ -1012,6 +1354,107 @@ inline bool solve_2x4_neg(const double J_y[2][2], const double J_tr[2][4], doubl
     sens[1][col] = inv_det * (-J_y[1][0] * J_tr[0][col] + J_y[0][0] * J_tr[1][col]);
   }
   return true;
+}
+
+// ---------------------------------------------------------------------------
+//  Regime residuals templated on the scalar (WP-268)
+// ---------------------------------------------------------------------------
+//  Each one is the equation set its solver drives to zero, written in the local
+//  unknowns y and the trial inputs z = (p_tr, q_tr, x, Ge). The Lode coordinate x
+//  enters through (Theta, k3, Theta_sig, k1)(x), the elastic modulus through
+//  (Ge, Ke = (Kur_ref / Gur_ref) Ge). A Dual pass seeded on (y, z) at the converged y
+//  gives J_y and J_z, and sens = -J_y^{-1} J_z (implicit-function theorem). Used by
+//  the dual oracle tests/ladruno_hs_dual_check.cpp for the hand sens matrices and,
+//  for the corner regimes, by the optional production sens (HSParams::corner_sens).
+//  The solvers below do not call them (regimes 1-3 and the tension corner keep their
+//  hand-coded residuals and Jacobians); the oracle ties each one to its solver by
+//  checking that it vanishes at the solver's converged y.
+
+// Regime 1 (shear hardening), y = (p, q):
+//   R0 = p - p_tr - Ke sin(psi_m) dgam,  R1 = Phi_s(p, q) - gamma_p_n - dgam,
+//   dgam = c_gam(k1, sin psi_m(p, q)) (q_tr - q) / (3 Ge).
+template <class T>
+inline void eval_regime1_residuals(
+    const HSParams& p,
+    const typename hs_nd<T>::type& p_v, const typename hs_nd<T>::type& q_v,
+    const typename hs_nd<T>::type& p_tr, const typename hs_nd<T>::type& q_tr,
+    const typename hs_nd<T>::type& k3, const typename hs_nd<T>::type& Theta_sig,
+    const typename hs_nd<T>::type& k1,
+    const typename hs_nd<T>::type& Ke, const typename hs_nd<T>::type& Ge,
+    double gamma_p_n, double void_ratio,
+    T& R0, T& R1, T& dgam) {
+  T s_psim = T(0.0), d1 = T(0.0), d2 = T(0.0);
+  rowe_dilatancy<T>(p, p_v, q_v, void_ratio, s_psim, d1, d2, k3, Theta_sig);
+  T Phi_s = T(0.0);
+  phi_shear<T>(p, p_v, q_v, Phi_s, d1, d2, k3, Theta_sig);
+  T cg = T(0.0), dc1 = T(0.0), dc2 = T(0.0);
+  gamma_factor<T>(k1, T(0.0), s_psim, cg, dc1, dc2);
+  T e  = (q_tr - q_v) / (3.0 * Ge);
+  dgam = cg * e;
+  R0   = p_v - p_tr - Ke * s_psim * dgam;
+  R1   = Phi_s - gamma_p_n - dgam;
+}
+
+// Regime 2 (failure line), y = (p, q), constant sin(psi) (0 above e_max):
+//   R0 = p - p_tr - Ke sin(psi) dgam,  R1 = Theta q - M_c (p + a),
+//   dgam = (q_tr - q) / (g Ge),  g = 3 / c_gam(k1, sin psi).
+template <class T>
+inline void eval_regime2_residuals(
+    const HSParams& p,
+    const typename hs_nd<T>::type& p_v, const typename hs_nd<T>::type& q_v,
+    const typename hs_nd<T>::type& p_tr, const typename hs_nd<T>::type& q_tr,
+    const typename hs_nd<T>::type& Theta, const typename hs_nd<T>::type& k1,
+    const typename hs_nd<T>::type& Ke, const typename hs_nd<T>::type& Ge,
+    double void_ratio,
+    T& R0, T& R1) {
+  double s_psi = (p.emax > 0.0 && void_ratio >= p.emax && p.sin_psi > 0.0) ? 0.0 : p.sin_psi;
+  T cg = T(0.0), dc1 = T(0.0), dc2 = T(0.0);
+  gamma_factor<T>(k1, T(0.0), T(s_psi), cg, dc1, dc2);
+  T g    = 3.0 / cg;
+  T dgam = (q_tr - q_v) / (g * Ge);
+  R0     = p_v - p_tr - Ke * s_psi * dgam;
+  R1     = Theta * q_v - p.M_c * (p_v + p.a_apex);
+}
+
+// Regime 3 (associative cap), y = (p, q):
+//   R0 = q - q_tr p_hat / (p_hat + c_q deps_v^pc),  R1 = q^2/alpha^2 + p_hat^2 - pp_hat^2,
+//   deps_v^pc = (p_tr - p) / Ke,  c_q = 3 Ge / alpha^2,  pp from cap_pp_and_deriv.
+template <class T>
+inline void eval_regime3_residuals(
+    const HSParams& p,
+    const typename hs_nd<T>::type& p_v, const typename hs_nd<T>::type& q_v,
+    const typename hs_nd<T>::type& p_tr, const typename hs_nd<T>::type& q_tr,
+    const typename hs_nd<T>::type& Ke, const typename hs_nd<T>::type& Ge,
+    double p_p_n,
+    T& R0, T& R1, T& pp_new) {
+  double alpha2 = p.alpha_cap * p.alpha_cap;
+  T deps_pos    = hs_max(0.0, (p_tr - p_v) / Ke);
+  T p_hat       = hs_max(p.p_min, p_v + p.a_apex);
+  T dpp         = T(0.0);
+  cap_pp_and_deriv<T>(p, p_p_n, deps_pos, pp_new, dpp);
+  T pp_hat = pp_new + p.a_apex;
+  T c_q    = (3.0 * Ge) / alpha2;
+  R0       = q_v - q_tr * p_hat / (p_hat + c_q * deps_pos);
+  R1       = (q_v * q_v) / alpha2 + p_hat * p_hat - pp_hat * pp_hat;
+}
+
+// Tension corner above the apex, shear-root mode, y = q (p = p_cut fixed):
+//   R = Phi_s(p_cut, q) - gamma_p_n - c_gam(k1, sin psi_m(p_cut, q)) (q_tr - q) / (3 Ge).
+template <class T>
+inline void eval_tension_residual(
+    const HSParams& p, double p_cut,
+    const typename hs_nd<T>::type& q, const typename hs_nd<T>::type& q_tr,
+    const typename hs_nd<T>::type& k3, const typename hs_nd<T>::type& Theta_sig,
+    const typename hs_nd<T>::type& k1, const typename hs_nd<T>::type& Ge,
+    double gamma_p_n, double void_ratio,
+    T& R) {
+  T Phi = T(0.0), d1 = T(0.0), d2 = T(0.0);
+  phi_shear<T>(p, T(p_cut), q, Phi, d1, d2, k3, Theta_sig);
+  T sp = T(0.0);
+  rowe_dilatancy<T>(p, T(p_cut), q, void_ratio, sp, d1, d2, k3, Theta_sig);
+  T cg = T(0.0), dc1 = T(0.0), dc2 = T(0.0);
+  gamma_factor<T>(k1, T(0.0), sp, cg, dc1, dc2);
+  R = Phi - gamma_p_n - cg * ((q_tr - q) / (3.0 * Ge));
 }
 
 // ---------------------------------------------------------------------------
@@ -1315,49 +1758,85 @@ inline bool solve_regime3_cap(
 // ---------------------------------------------------------------------------
 //  Regime 4: Two-Surface Corner Return Map (Shear/Failure + Cap Active)
 // ---------------------------------------------------------------------------
+template <class T>
 inline void eval_regime4_residuals(
     const HSParams& p,
-    double p_val, double q_val,
-    double p_tr_v, double q_tr_v,
-    double Th_v, double k3_v, double Th_sig_v, double k1_v,
-    double Ke_v, double Ge_v,
+    const typename hs_nd<T>::type& p_val, const typename hs_nd<T>::type& q_val,
+    const typename hs_nd<T>::type& p_tr_v, const typename hs_nd<T>::type& q_tr_v,
+    const typename hs_nd<T>::type& Th_v, const typename hs_nd<T>::type& k3_v,
+    const typename hs_nd<T>::type& Th_sig_v, const typename hs_nd<T>::type& k1_v,
+    const typename hs_nd<T>::type& Ke_v, const typename hs_nd<T>::type& Ge_v,
     double gamma_p_n, double p_p_n, double void_ratio, bool failure_mode,
-    double& R0, double& R1, double& dgam_p, double& deps_v_pc, double& pp_new) {
-  double alpha2   = p.alpha_cap * p.alpha_cap;
-  double p_hat    = std::max(p.p_min, p_val + p.a_apex);
-  double q_tilde  = Th_v * q_val;
-  double deps_v_p = (p_tr_v - p_val) / Ke_v;
-  double deps_q_p = (q_tr_v - q_val) / (3.0 * Ge_v);
+    T& R0, T& R1, T& dgam_p, T& deps_v_pc, T& pp_new, bool cap_active = false) {
+  double alpha2 = p.alpha_cap * p.alpha_cap;
+  T p_hat       = hs_max(p.p_min, p_val + p.a_apex);
+  T q_tilde     = Th_v * q_val;
+  T deps_v_p    = (p_tr_v - p_val) / Ke_v;
+  T deps_q_p    = (q_tr_v - q_val) / (3.0 * Ge_v);
 
-  double s_psim = 0.0, d1 = 0.0, d2 = 0.0;
+  T s_psim = T(0.0), d1 = T(0.0), d2 = T(0.0);
   if (failure_mode) {
-    s_psim = (p.emax > 0.0 && void_ratio >= p.emax && p.sin_psi > 0.0) ? 0.0 : p.sin_psi;
+    s_psim = T((p.emax > 0.0 && void_ratio >= p.emax && p.sin_psi > 0.0) ? 0.0 : p.sin_psi);
   } else {
-    rowe_dilatancy(p, p_val, q_val, void_ratio, s_psim, d1, d2, k3_v, Th_sig_v);
+    rowe_dilatancy<T>(p, p_val, q_val, void_ratio, s_psim, d1, d2, k3_v, Th_sig_v);
   }
 
-  double k_cap = q_val / (alpha2 * p_hat);
+  T k_cap = q_val / (alpha2 * p_hat);
   // d(eps_q^p) = dgam / c_gam + k_cap d(eps_v^pc), d(eps_v^p) = -s_psim dgam + d(eps_v^pc)
   // (PLAXIS gamma^p, see gamma_factor). s_psim >= 0 and k_cap >= 0, so the shear and cap
   // flow directions are never parallel and denom >= 1 / c_gam > 0.
-  double c_gam = 0.0, dc_dx_u = 0.0, dc_ds_u = 0.0;
-  gamma_factor(k1_v, 0.0, s_psim, c_gam, dc_dx_u, dc_ds_u);
-  double denom = 1.0 / c_gam + k_cap * s_psim;
-  dgam_p       = (deps_q_p - k_cap * deps_v_p) / denom;
-  deps_v_pc    = deps_v_p + s_psim * dgam_p;
+  T c_gam = T(0.0), dc_dx_u = T(0.0), dc_ds_u = T(0.0);
+  gamma_factor<T>(k1_v, T(0.0), s_psim, c_gam, dc_dx_u, dc_ds_u);
+  T denom   = 1.0 / c_gam + k_cap * s_psim;
+  dgam_p    = (deps_q_p - k_cap * deps_v_p) / denom;
+  deps_v_pc = deps_v_p + s_psim * dgam_p;
 
-  double dpp_ddeps = 0.0;
-  cap_pp_and_deriv(p, p_p_n, std::max(0.0, deps_v_pc), pp_new, dpp_ddeps);
-  double pp_hat = pp_new + p.a_apex;
+  T dpp_ddeps = T(0.0);
+  // cap_active (the dual sens pass only): the corner regimes ARE the cap-active branch;
+  // finalize_r4_sens accepts a converged deps_v^pc >= -1e-10, and at a round-off negative
+  // value max(0, .) would otherwise differentiate the inactive branch (WP-268 review m1)
+  if (cap_active) cap_pp_and_deriv<T>(p, p_p_n, deps_v_pc, pp_new, dpp_ddeps, true);
+  else            cap_pp_and_deriv<T>(p, p_p_n, hs_max(0.0, deps_v_pc), pp_new, dpp_ddeps);
+  T pp_hat = pp_new + p.a_apex;
 
   if (failure_mode) {
     R0 = q_tilde - p.M_c * p_hat;
   } else {
-    double Phi_s = 0.0;
-    phi_shear(p, p_val, q_val, Phi_s, d1, d2, k3_v, Th_sig_v);
+    T Phi_s = T(0.0);
+    phi_shear<T>(p, p_val, q_val, Phi_s, d1, d2, k3_v, Th_sig_v);
     R0 = Phi_s - gamma_p_n - dgam_p;
   }
   R1 = (q_val * q_val) / alpha2 + p_hat * p_hat - pp_hat * pp_hat;
+}
+
+// Corner-regime sens (2x4) by one Dual<6> pass on eval_regime4_residuals at the
+// converged (p, q): directions 0,1 = (p, q), 2..5 = (p_tr, q_tr, x, Ge). Exact up to
+// round-off; replaces the central difference of finalize_r4_sens when
+// p.corner_sens == CORNER_SENS_DUAL. Touches the tangent only, never the stress.
+inline bool regime4_sens_dual(
+    const HSParams& p, double p_sol, double q_sol, double p_tr, double q_tr,
+    double Theta, double dTheta_dx, double k3, double dk3_dx, double Theta_sig, double dTheta_sig_dx,
+    double k1, double dk1_dx, double Ke, double Ge,
+    double gamma_p_n, double p_p_n, double void_ratio, bool failure_mode, double sens[2][4]) {
+  typedef ladruno_dual::Dual<6> D6;
+  D6 pv  = D6::variable(p_sol, 0), qv = D6::variable(q_sol, 1);
+  D6 ptr = D6::variable(p_tr, 2), qtr = D6::variable(q_tr, 3);
+  D6 Th(Theta), k3d(k3), Thsd(Theta_sig), k1d(k1);
+  Th.d[4] = dTheta_dx; k3d.d[4] = dk3_dx; Thsd.d[4] = dTheta_sig_dx; k1d.d[4] = dk1_dx;
+  D6 Ged = D6::variable(Ge, 5);
+  D6 Ked(Ke);
+  Ked.d[5] = p.Kur_ref / p.Gur_ref;
+  D6 R0, R1, dg, dv, pp;
+  eval_regime4_residuals<D6>(p, pv, qv, ptr, qtr, Th, k3d, Thsd, k1d, Ked, Ged,
+                             gamma_p_n, p_p_n, void_ratio, failure_mode, R0, R1, dg, dv, pp, true);
+  double J_y[2][2]  = {{R0.d[0], R0.d[1]}, {R1.d[0], R1.d[1]}};
+  double J_tr[2][4] = {{R0.d[2], R0.d[3], R0.d[4], R0.d[5]}, {R1.d[2], R1.d[3], R1.d[4], R1.d[5]}};
+  for (int r = 0; r < 2; ++r) {
+    if (!std::isfinite(J_y[r][0]) || !std::isfinite(J_y[r][1])) return false;
+    for (int c = 0; c < 4; ++c)
+      if (!std::isfinite(J_tr[r][c])) return false;
+  }
+  return solve_2x4_neg(J_y, J_tr, sens);
 }
 
 inline bool solve_regime4_corner(
@@ -1383,6 +1862,17 @@ inline bool solve_regime4_corner(
   auto finalize_r4_sens = [&](double p_sol, double q_sol, double dgam_p, double deps_v_pc, double pp_new) -> bool {
     if (dgam_p < -1.0e-10 || deps_v_pc < -1.0e-10) return false;
     if (!failure_mode && (Theta * q_sol) > p.M_c * (p_sol + p.a_apex) + 1.0e-10) return false;
+    if (p.corner_sens == CORNER_SENS_DUAL) {
+      // WP-268: exact IFT sens by one Dual<6> pass (tangent only; the stress is unchanged).
+      if (!regime4_sens_dual(p, p_sol, q_sol, p_tr, q_tr, Theta, dTheta_dx, k3, dk3_dx,
+                             Theta_sig, dTheta_sig_dx, k1, dk1_dx, Ke, Ge,
+                             gamma_p_n, p_p_n, void_ratio, failure_mode, sens)) return false;
+      p_out      = p_sol;
+      q_out      = q_sol;
+      dgam_s_out = std::max(0.0, dgam_p);
+      pp_out     = pp_new;
+      return true;
+    }
     double J_y[2][2]  = {{0.0, 0.0}, {0.0, 0.0}};
     double J_tr[2][4] = {{0.0, 0.0, 0.0, 0.0}, {0.0, 0.0, 0.0, 0.0}};
     double hp  = std::max(1.0e-8, 1.0e-8 * std::abs(p_sol));
@@ -1601,17 +2091,27 @@ inline bool solve_regime4_corner(
 //  regimes: q = q_tr when (p_cut, q_tr) is inside the shear cone, the failure line
 //  and the (non-hardening) cap; otherwise q solves the shear residual at p = p_cut,
 //  R(q) = Phi_s(p_cut, q) - gamma_p_n - c_gam (q_tr - q) / (3 Ge) = 0, or sits on the
-//  failure line / cap if those bind first. Collapsing to the hydrostatic point
-//  (q = 0) is only correct when p_cut IS the cone apex (sigma_t = c cot phi); for the
-//  default sigma_t = 0 it is a stress jump of ~M_c a_apex at p_tr = p_cut (WP-210 r4).
+//  failure line / cap if those bind first. This is the single tension return, used above the
+//  apex and at the floored apex p_cut = p_min - a alike (Ladruno WP-285 G07), where p_hat =
+//  max(p_min, p_cut + a) = p_min keeps the disc q <= M_c p_min / Theta that the failure cone
+//  admits there. Collapsing to the hydrostatic point (q = 0) instead was a stress jump of
+//  ~M_c a_apex at p_tr = p_cut above the apex (WP-210 r4) and of O(q_tr) at the floored apex.
 //  Returns false when the shear dilatancy alone lifts p back above p_cut
 //  (lambda_t = (p_cut - p_tr)/Ke - sin(psi_m) dgamma < 0): the tension surface is then
 //  not active and the ordinary regimes apply. sens rows: (p, q) wrt (p_tr, q_tr, x, Ge).
+//  mode_out (Ladruno WP-285, G07 floor), written only on a true return: 0 q = q_tr, 1 shear root,
+//  2 failure line, 3 cap. Modes 2 and 3 pin q as well as p (both independent of the trial), the
+//  "fully detached" returns that get the tangent floor in return_map_3d_comp. q_lim_out (Ladruno
+//  WP-285 part 3), written only on a true return: the q_lim = min(q_fail, q_cap) the mode test
+//  compared q_tr with. It is exactly 0.0 when the cap has collapsed to the apex at p_cut (c' = 0
+//  and p_p = p_min: the stress-free cohesionless point); mode 0 there means q_tr == 0 and every
+//  q_tr > 0 is mode 3, so return_map_3d_comp floors that mode 0 too.
 inline bool solve_tension_corner(
     const HSParams& p, double p_cut, double p_tr, double q_tr,
     double Theta, double dTheta_dx, double k3, double dk3_dx, double Theta_sig, double dTheta_sig_dx,
     double k1, double dk1_dx, double Ke, double Ge, double gamma_p_n, double p_p_n, double void_ratio,
-    double& q_out, double& dgam_out, double sens[2][4]) {
+    double& q_out, double& dgam_out, double sens[2][4], int* mode_out = nullptr,
+    double* q_lim_out = nullptr) {
   for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens[r][c] = 0.0;
   const double alpha2 = p.alpha_cap * p.alpha_cap;
   const double p_hat  = std::max(p.p_min, p_cut + p.a_apex);
@@ -1677,6 +2177,8 @@ inline bool solve_tension_corner(
 
   q_out    = q;
   dgam_out = dgam;
+  if (mode_out) *mode_out = mode;
+  if (q_lim_out) *q_lim_out = q_lim;
   if (mode == 0) {
     sens[1][1] = 1.0;
   } else if (mode == 1) {
@@ -1696,14 +2198,47 @@ inline bool solve_tension_corner(
 }
 
 // ---------------------------------------------------------------------------
+//  Ladruno WP-285 (G14): optional hooks of return_map_3d_comp, used only by the -substep driver
+//  (return_map_3d_comp_substep below).
+//    s_override   replaces the stiffness scale s_n of the committed stress;
+//    ds_deps_ext  d(s)/d(eps_new) of that scale (6, Voigt, engineering shear). Ge (HS: Gur_ref s;
+//                 HSsmall: G_sec, with G0 and Gur both proportional to s) is homogeneous of degree 1
+//                 in s and Ke is proportional to Ge, so dGe/ds = Ge / s: dGe_deps gains
+//                 (Ge / s) ds/deps and C_e the trial-stress term (kappa deps_v m + 2 deps_dev) (x)
+//                 that, and the existing composition then returns the exact derivative of the map
+//                 with s = s(eps_new), with -cornerSens fd or dual alike.
+//  Default-constructed (both null) it is the default map, bit for bit: two null tests, no other
+//  arithmetic. Taken by const REFERENCE, never as trailing pointers: WP-260c2 (PR #1233) adds
+//  `bool doTangent = true` to this signature, and a pointer argument converts to bool silently, so
+//  a call passing a pointer would bind it to doTangent and drop the override. A struct reference
+//  does not convert to bool (nor a bool to it): a misbound call fails to compile. Merged order
+//  (the merge of origin/ladruno 644e10fcb into wp/285-hs-numerics): (..., C_alg, doTangent,
+//  hooks), so a hooks call names doTangent first (the -substep driver passes true).
+//    tension_floor  Ladruno WP-285 (G07 floor): true (the default, and the only value the material
+//                 and the -substep driver use) adds the 1e-3 C_e tangent floor at a fully detached
+//                 tension return; false omits it, the no-floor reference of
+//                 tests/ladruno_hs_kernel_check.cpp checks 33 (iv) and 34. Tangent only either way.
+// ---------------------------------------------------------------------------
+struct HSReturnHooks {
+  const double* s_override  = nullptr;
+  const double* ds_deps_ext = nullptr;
+  bool tension_floor        = true;
+};
+
+// ---------------------------------------------------------------------------
 //  Master 3D Constitutive Return Map (Compression-Positive Mechanics Sign)
 // ---------------------------------------------------------------------------
+// Ladruno WP-260c2: doTangent = false skips C_alg (left untouched) and nothing else -- the stress, the state and the
+// regime are the same bits (the tangent is formed after them and feeds none of them). LadrunoHS -implex reports the
+// IMPL-EX tangent, never this one, so its trial passes false.
 inline ActiveRegime return_map_3d_comp(
     const HSParams& p,
     const HSState& st_n,
     const double eps_new[6],
     HSState& st_new,
-    double C_alg[6][6]) {
+    double C_alg[6][6],
+    bool doTangent = true,
+    const HSReturnHooks& hooks = HSReturnHooks()) {
   static constexpr double I6_M[6] = {1.0, 1.0, 1.0, 0.0, 0.0, 0.0};
 
   st_new = st_n;
@@ -1744,6 +2279,7 @@ inline ActiveRegime return_map_3d_comp(
     double ds_dp = 0.0, ds_dq = 0.0;
     stiffness_scale_and_derivs(p, 0.0, 0.0, s_n, ds_dp, ds_dq);
   }
+  if (hooks.s_override) s_n = *hooks.s_override;   // Ladruno WP-285 (G14): -substep only
 
   double Ge = p.Gur_ref * s_n;
   double C_e_alg[6][6];
@@ -1753,6 +2289,18 @@ inline ActiveRegime return_map_3d_comp(
       st_new.e_dev, st_new.H_hist, st_new.is_virgin,
       C_e_alg, dGe_deps, &st_new.gamma_hist_max);
   double Ke = (p.Kur_ref / p.Gur_ref) * Ge;
+  if (hooks.ds_deps_ext) {
+    // Ladruno WP-285 (G14): -substep only. s = s(eps_new) (the modified-Euler mean scale of pass 2):
+    // dGe/deps += (Ge / s) ds/deps, d(sig_tr)/deps += (kappa deps_v m + 2 deps_dev) (x) that.
+    const double kap = p.Kur_ref / p.Gur_ref;
+    const double dd[6] = {deps[0] - deps_v / 3.0, deps[1] - deps_v / 3.0, deps[2] - deps_v / 3.0,
+                          0.5 * deps[3], 0.5 * deps[4], 0.5 * deps[5]};
+    for (int j = 0; j < 6; ++j) {
+      const double g = (Ge / s_n) * hooks.ds_deps_ext[j];
+      dGe_deps[j] += g;
+      for (int i = 0; i < 6; ++i) C_e_alg[i][j] += (kap * deps_v * I6_M[i] + 2.0 * dd[i]) * g;
+    }
+  }
 
   double deps_dev_sig[6] = {
       deps[0] - deps_v / 3.0,
@@ -1775,41 +2323,53 @@ inline ActiveRegime return_map_3d_comp(
   double k1 = 2.0 / 3.0, dk1_dx = 0.0;
   k1_and_deriv(p, x_tr, k1, dk1_dx);
 
-  // 1. Tension cutoff on the MEAN stress (Surface 4, p >= p_cut). This is NOT a
-  //    principal-stress Rankine cutoff. Two cases:
-  //    (a) p_cut is the cone apex (sigma_t >= c cot phi): every admissible stress there is
-  //        the apex point, so sigma = p_cut * I exactly, the whole trial deviator is plastic
-  //        (PLAXIS gamma^p: 3 k1 q_tr/(3 Ge) - d(eps_v^p)/3, d(eps_v^p) = (p_tr - p_cut)/Ke)
-  //        and the cap does not harden. The exact tangent is
-  //        zero; a residual 1e-3 * C_e goes in the TANGENT ONLY (Newton rate, never stress).
-  //    (b) p_cut is above the apex (the default sigma_t = 0 with c > 0): p = p_cut and q
-  //        stays continuous with the cone regimes (solve_tension_corner). Collapsing to
-  //        q = 0 here was a stress jump of ~M_c a_apex at p_tr = p_cut that stalled Newton
-  //        in footing BVPs (WP-210 round 4).
+  // 1. Tension cutoff on the MEAN stress (Surface 4, p >= p_cut = max(p_min - a, -sigma_t)).
+  //    This is NOT a principal-stress Rankine cutoff. One case: every trial with p_tr <= p_cut
+  //    goes through solve_tension_corner, p = p_cut with q continuous with the cone regimes at
+  //    p_hat = max(p_min, p_cut + a), and only while the tension multiplier lambda_t >= 0;
+  //    otherwise the cone regimes below return it. Collapsing to q = 0 above the apex was a
+  //    stress jump of ~M_c a_apex at p_tr = p_cut that stalled Newton in footing BVPs (WP-210
+  //    round 4).
+  //    Ladruno WP-285 (G07): this includes the FLOORED apex p_cut = p_min - a (sigma_t >= a - p_min,
+  //    and the default whenever c cot phi <= p_min = pMinRatio p_ref, so every c = 0 deck). The
+  //    admissible set there is the disc q <= M_c p_min / Theta, not a point. The old case (a)
+  //    returned sigma = p_cut I for every such trial with a 1e-3 C_e tangent, booked the tension
+  //    strain into gamma_p and never tested lambda_t: the update jumped by O(q_tr) at p_tr = p_cut
+  //    for psi > 0 and Newton cycled (the T5 associated Prandtl-strip wall, quirk
+  //    WP-285-hs-floored-apex-tension-skips-lambda-t). The tangent is now the consistent one of
+  //    solve_tension_corner, floored as below.
+  //    Ladruno WP-285 (G07 floor, owner decision 2026-12-10): in the corner's modes 2 (failure
+  //    line at p_cut) and 3 (cap at p_cut) q is pinned as well as p, so the consistent tangent
+  //    annihilates the meridional plane (along an axisymmetric deviator, e.g. an oedometer, every
+  //    strain). At such a FULLY DETACHED point, at the floored apex and above it alike, the tangent
+  //    gets 1e-3 * C_e (the old case-(a) floor) added to the consistent one at the end (TANGENT
+  //    ONLY: stress, history and regime keep their bits; nothing when !doTangent).
+  //    Ladruno WP-285 part 3 (owner decision 2026-12-10: "Floor it: floor mode 0 only where
+  //    q_lim = 0, the stress-free c' = 0 point. That keeps the old apex floor as 'keep' said."):
+  //    a mode-0 return whose q_lim (solve_tension_corner's own min(q_fail, q_cap)) is exactly 0.0
+  //    -- the cap collapsed to the apex at p_cut, c' = 0 and p_p = p_min, q_tr == 0 -- is detached
+  //    too. Its consistent tangent 2G I_dev has no bulk stiffness; the floor restores the bulk
+  //    part 1e-3 K_e of the pre-G07 apex tangent (the first tangent of a stress-free cohesionless
+  //    point). Mode 0 with q_lim > 0 (c' > 0, or a hardened cap) keeps its tangent bit for bit.
   const double p_apex = p.p_min - p.a_apex;
   double p_cut = std::max(p_apex, -p.sigma_t);
   ActiveRegime regime = REGIME_ELASTIC;
   double p_new = p_tr, q_new = q_tr;
   double sens[2][4] = {{1.0, 0.0, 0.0, 0.0}, {0.0, 1.0, 0.0, 0.0}};
   bool solved = false;
+  bool detached = false;   // WP-285 G07 floor: tension corner mode 2 or 3, or 0 at q_lim == 0
   if (p_tr <= p_cut) {
     double q_t = 0.0, dgam_t = 0.0, sens_t[2][4];
-    if (p_cut <= p_apex + 1.0e-12 * std::max(1.0, std::abs(p_apex))) {
-      for (int i = 0; i < 6; ++i) {
-        st_new.sig[i] = p_cut * I6_M[i];
-        for (int j = 0; j < 6; ++j) {
-          C_alg[i][j] = 1.0e-3 * C_e_alg[i][j];
-        }
-      }
-      if (Ge > 0.0) st_new.gamma_p = st_n.gamma_p + k1 * q_tr / Ge + (p_cut - p_tr) / (3.0 * Ke);
-      return REGIME_TENSION;
-    }
+    int mode_t = -1;
+    double q_lim_t = -1.0;
     if (solve_tension_corner(p, p_cut, p_tr, q_tr, Theta, dTheta_dx, k3, dk3_dx, Theta_sig, dTheta_sig_dx,
-                             k1, dk1_dx, Ke, Ge, st_n.gamma_p, st_n.p_p, st_n.void_ratio, q_t, dgam_t, sens_t)) {
+                             k1, dk1_dx, Ke, Ge, st_n.gamma_p, st_n.p_p, st_n.void_ratio, q_t, dgam_t, sens_t,
+                             &mode_t, &q_lim_t)) {
       p_new = p_cut; q_new = q_t; st_new.gamma_p = st_n.gamma_p + dgam_t;
       for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens[r][c] = sens_t[r][c];
       regime = REGIME_TENSION;
       solved = true;
+      detached = (mode_t == 2 || mode_t == 3) || (mode_t == 0 && q_lim_t == 0.0);
     }
   }
 
@@ -1828,13 +2388,18 @@ inline ActiveRegime return_map_3d_comp(
   double f_cap_tr = (q_tr * q_tr) / (p.alpha_cap * p.alpha_cap)
                   + p_hat_tr * p_hat_tr - pp_hat_n * pp_hat_n;
 
-  if (!solved && (norm_deps_sq <= 1.0e-30 ||
+  // Nil-step shortcut: a zero strain increment returns the committed stress as elastic, whatever
+  // the trial yield functions say (the tension cutoff above runs first). WP-282 G06: off in the
+  // strength-reduction mode (p.zero_step_return), where a committed stress that the reduced
+  // strength made inadmissible must be returned at the next step, also at deps = 0.
+  if (!solved && ((norm_deps_sq <= 1.0e-30 && !p.zero_step_return) ||
       (f_shear_tr <= 1.0e-12 && f_fail_tr <= 1.0e-12 && f_cap_tr <= 1.0e-10))) {
     for (int i = 0; i < 6; ++i) {
       st_new.sig[i] = sig_tr[i];
-      for (int j = 0; j < 6; ++j) {
-        C_alg[i][j] = C_e_alg[i][j];
-      }
+      if (doTangent)
+        for (int j = 0; j < 6; ++j) {
+          C_alg[i][j] = C_e_alg[i][j];
+        }
     }
     return REGIME_ELASTIC;
   }
@@ -1928,6 +2493,7 @@ inline ActiveRegime return_map_3d_comp(
       st_new.sig[i] = p_new * I6_M[i] + scale_q * s_tr[i];
       n_s[i]        = s_tr[i] / q_tr;
     }
+    if (!doTangent) return regime;                 // WP-260c2
 
     double grad_p[6], grad_q[6];
     for (int j = 0; j < 6; ++j) {
@@ -1964,13 +2530,42 @@ inline ActiveRegime return_map_3d_comp(
     // singular element matrix at the start of every isotropic (CIU/CID) consolidation.
     double scale_q = std::max(0.0, std::min(1.0, sens[1][1]));
     for (int i = 0; i < 6; ++i) st_new.sig[i] = p_new * I6_M[i] + scale_q * s_tr[i];
+    if (!doTangent) return regime;                 // WP-260c2
+    // Ladruno WP-285 (G15, issue 1201): TANGENT-ONLY scale; the stress above keeps scale_q, so
+    // stress, history and regime are the same bits. sens[1][1] is the cap-only limit, right
+    // while the shear surface stays inactive for small q > 0 (committed gamma_p > 0). At a
+    // gamma_p-virgin state (committed gamma_p <= 1e-12, the q_tr guard's threshold; NOT
+    // HSState::is_virgin, the HSsmall flag) Phi_s(p, q) - gamma_p_n = Phi_s > 0 for every q > 0,
+    // so any deviatoric perturbation activates shear and the one-sided limit q_tr -> 0+ is the
+    // shear+cap (regime 4) return at s_psim = 0, k_cap -> 0, dp/dq_tr -> 0. Its shear compliance
+    // adds in series with the cap one:
+    //   1/r_sc = 1/r_cap + A,  A = 3 Ge c_hyp0 Theta_sig / (s c_gam),
+    //   c_hyp0 = max(0, 2/Ei - 2/Eur) (phi_shear's hyperbola slope at r = 0), c_gam = 3 k1
+    //   (gamma_factor at s_psim = 0), s = the stiffness scale at (p_new, q = 0).
+    // Theta_sig / (3 k1) depends on the Lode angle of the perturbation (1/2 TXC, 2/3 pure shear
+    // MC, 1 TXE): the point is NOT differentiable, and off x = +-1 the one-sided limit is not even
+    // linear (an O(1) shear-normal Lode coupling no isotropic tangent can carry). Theta_sig and
+    // k1 here are at the trial Lode angle, which invariants_and_lode_grad resolves at q < 1e-12
+    // to x = +1 (TXC): the limit along TXC is exact, every other direction is closer than the
+    // cap-only scale (quirk WP-285-hs-isotropic-tangent-is-a-directional-limit). Computed after
+    // the stress write and below WP-260c2's tangent-off return, which skips it.
+    double scale_t = scale_q;
+    if (regime == REGIME_CAP && st_n.gamma_p <= 1.0e-12) {
+      double s_v = 1.0, ds_dp_v = 0.0, ds_dq_v = 0.0;
+      stiffness_scale_and_derivs(p, p_new, 0.0, s_v, ds_dp_v, ds_dq_v);
+      double c_gam = 0.0, dc_dx_v = 0.0, dc_ds_v = 0.0;
+      gamma_factor<double>(k1, dk1_dx, 0.0, c_gam, dc_dx_v, dc_ds_v);
+      double c_hyp0 = std::max(0.0, 2.0 / p.Ei_ref - 2.0 / p.Eur_ref);
+      double a_sh = 3.0 * Ge * c_hyp0 * Theta_sig / (s_v * c_gam);
+      scale_t = std::max(0.0, std::min(1.0, sens[1][1] / (1.0 + a_sh * sens[1][1])));
+    }
     double grad_p[6];
     for (int j = 0; j < 6; ++j) grad_p[j] = sens[0][0] * (I6_M[j] / 3.0);
     double dsig_dsig_tr[6][6];
     for (int i = 0; i < 6; ++i) {
       for (int j = 0; j < 6; ++j) {
         double i_dev_ij = ((i == j) ? 1.0 : 0.0) - (I6_M[i] * I6_M[j]) / 3.0;
-        dsig_dsig_tr[i][j] = I6_M[i] * grad_p[j] + scale_q * i_dev_ij;
+        dsig_dsig_tr[i][j] = I6_M[i] * grad_p[j] + scale_t * i_dev_ij;
       }
     }
     for (int i = 0; i < 6; ++i) {
@@ -1982,7 +2577,340 @@ inline ActiveRegime return_map_3d_comp(
     }
   }
 
+  // Ladruno WP-285 (G07 floor, owner decision 2026-12-10: "keep a 1e-3*C_e tangent floor at a
+  // fully detached tension point ... Only the tangent changes"): C_alg = C_consistent + 1e-3 C_e at
+  // a tension-corner return in mode 2 or 3, and (WP-285 part 3, owner decision 2026-12-10) in mode 0
+  // at q_lim == 0, the stress-free c' = 0 point (see 1.); where the consistent tangent vanishes this
+  // is the pre-G07 case-(a) apex tangent bit for bit, and at the mode-0 point its bulk part
+  // 1e-3 K_e is restored. Both branches above returned already when !doTangent.
+  // HSReturnHooks::tension_floor = false is the no-floor reference of kernel_check checks 33 and 34 only.
+  if (detached && hooks.tension_floor) {
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) C_alg[i][j] += 1.0e-3 * C_e_alg[i][j];
+  }
+
   return regime;
+}
+
+// ---------------------------------------------------------------------------
+//  Ladruno WP-285 (G14): the stiffness scale s(sigma) and its gradient ds/dsigma
+// ---------------------------------------------------------------------------
+//  The same calls, in the same order, as return_map_3d_comp's committed-stress block, so s is
+//  bitwise the kernel's s_n for the same stress (kernel_check's zero-increment and first-pass
+//  identity gates assert it). grad (6, Voigt) has invariants_and_lode_grad's convention, the
+//  derivative by the Voigt stress entry (dq[3] = 3 s3 / q):
+//    grad = ds/dp m / 3 + ds/dq dq/dsig + ds/dk3 dk3/dx dx/dsig,
+//  and 0 at the exactly stress-free state (the p_min floor, flat there).
+inline double stiffness_scale_at(const HSParams& p, const double sig[6], double grad[6]) {
+  static constexpr double I6_M[6] = {1.0, 1.0, 1.0, 0.0, 0.0, 0.0};
+  double norm_sig = 0.0;
+  for (int i = 0; i < 6; ++i) norm_sig += sig[i] * sig[i];
+  double s = 1.0;
+  for (int i = 0; i < 6; ++i) grad[i] = 0.0;
+  if (norm_sig > 1.0e-24) {
+    double p_m = 0.0, q = 0.0, x = 1.0, Th = 1.0, dTh_dx = 0.0;
+    double k3 = 1.0 / 3.0, dk3_dx = 0.0, Th_sig = 1.0, dTh_sig_dx = 0.0;
+    double dq[6], dTh[6], dx[6];
+    invariants_and_lode_grad(p, sig, p_m, q, x, Th, dq, dTh, dx);
+    lode_factors_and_derivs(p, x, Th, dTh_dx, k3, dk3_dx, Th_sig, dTh_sig_dx);
+    double ds_dp = 0.0, ds_dq = 0.0, ds_dk3 = 0.0;
+    stiffness_scale_and_derivs(p, p_m, q, s, ds_dp, ds_dq, k3, &ds_dk3);
+    for (int i = 0; i < 6; ++i)
+      grad[i] = ds_dp * I6_M[i] / 3.0 + ds_dq * dq[i] + ds_dk3 * dk3_dx * dx[i];
+  } else {
+    double ds_dp = 0.0, ds_dq = 0.0;
+    stiffness_scale_and_derivs(p, 0.0, 0.0, s, ds_dp, ds_dq);
+  }
+  return s;
+}
+
+// ---------------------------------------------------------------------------
+//  IMPL-EX elastic predictor (Oliver et al. 2008) of LadrunoHS::integrate3D
+// ---------------------------------------------------------------------------
+//  Moved here verbatim from LadrunoHS.cpp (WP-268) so the IMPL-EX identity gate
+//  (tests/ladruno_hs_dual_check.cpp) differentiates the code the material runs.
+//  The extrapolated stress the material exposes is sig_tr - dsig_p_n, with
+//      sig_tr = sig_n + C_e(Ge) : (eps_new - eps_n),   Ke = (Kur_ref / Gur_ref) Ge,
+//  and dsig_p_n the committed plastic correction (no time-step ratio: the
+//  extrapolation is latched at the commit, so it is a constant here).
+//    * C_iso   : C_e(Ge), the matrix the stress is computed with (unchanged);
+//    * C_exact : d(sig_tr)/d(eps_new). For HS it equals C_iso (Ge = Gur_ref s_n
+//      depends on the committed stress only). For HSsmall Ge = G_sec(eps_new), so
+//      C_exact = C_iso + (kappa deps_v m + 2 deps_dev) (x) dG_sec/deps, which is the
+//      predictor's own C_e. Before WP-268 the material shipped C_iso there and
+//      dropped that term.
+//  Ladruno WP-260c2: freezeGe (LadrunoHS -implexGe frozen, HSsmall only; G-OPT) evaluates Ge at the COMMITTED
+//  strain (hssmall_predictor at a zero increment: the small-strain tangent modulus of the committed history, clamped to
+//  [Gur, G0]) instead of G_sec(eps_new), so the predictor is linear in eps_new within the step and C_exact = C_iso.
+inline void implex_predictor_3d_comp(
+    const HSParams& p, const HSState& st_n, const double eps_new[6],
+    double sig_tr[6], double C_iso[6][6], double C_exact[6][6], bool freezeGe = false) {
+  double norm_sig_n = 0.0;
+  for (int i = 0; i < 6; ++i) norm_sig_n += st_n.sig[i] * st_n.sig[i];
+  double s_n = 1.0;
+  if (norm_sig_n > 1.0e-24) {
+    double p_n = 0.0, q_n = 0.0, x_n = 1.0, Th_n = 1.0, dTh_dx_n = 0.0;
+    double k3_n = 1.0 / 3.0, dk3_dx_n = 0.0, Th_sig_n = 1.0, dTh_sig_dx_n = 0.0;
+    double dq[6], dTh[6];
+    invariants_and_lode_grad(p, st_n.sig, p_n, q_n, x_n, Th_n, dq, dTh);
+    lode_factors_and_derivs(p, x_n, Th_n, dTh_dx_n, k3_n, dk3_dx_n, Th_sig_n, dTh_sig_dx_n);
+    double ds1 = 0.0, ds2 = 0.0;
+    stiffness_scale_and_derivs(p, p_n, q_n, s_n, ds1, ds2, k3_n);
+  } else {
+    double ds1 = 0.0, ds2 = 0.0;  // same zero-stress law as return_map_3d_comp
+    stiffness_scale_and_derivs(p, 0.0, 0.0, s_n, ds1, ds2);
+  }
+  double Ge_implex = p.Gur_ref * s_n;
+  bool small = false;
+  if (p.use_small_strain && p.G0_ref > p.Gur_ref) {
+    double e_dev_tmp[3][3], H_tmp[3][3], dGe_tmp[6];
+    bool virgin_tmp = st_n.is_virgin;
+    hssmall_predictor(
+        p, st_n, freezeGe ? st_n.eps : eps_new, s_n, Ge_implex,
+        e_dev_tmp, H_tmp, virgin_tmp, C_exact, dGe_tmp);
+    small = !freezeGe;                               // WP-260c2: frozen Ge -> C_exact = C_iso below
+  }
+  double Ke_implex = (p.Gur_ref > 0.0)
+                         ? ((p.Kur_ref / p.Gur_ref) * Ge_implex)
+                         : (p.Kur_ref * s_n);
+  build_isotropic_elastic_tangent(Ke_implex, Ge_implex, C_iso);
+  double deps[6];
+  for (int i = 0; i < 6; ++i) deps[i] = eps_new[i] - st_n.eps[i];
+  for (int i = 0; i < 6; ++i) {
+    double dsig_e = 0.0;
+    for (int j = 0; j < 6; ++j) dsig_e += C_iso[i][j] * deps[j];
+    sig_tr[i] = st_n.sig[i] + dsig_e;
+  }
+  if (!small) {
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) C_exact[i][j] = C_iso[i][j];
+  }
+}
+
+// ---------------------------------------------------------------------------
+//  Ladruno WP-285 (G14): -substep, modified-Euler substepping of the stiffness scale s
+// ---------------------------------------------------------------------------
+//  return_map_3d_comp freezes the elastic moduli at the committed stress (Ge = Gur_ref s_n): a
+//  forward-Euler predictor on s, first order in the step size (soft-clay oedometer: 4-9 % at 16
+//  steps, 0.25-0.63 % at 256). This driver splits the increment into substeps [T, Tb] of the
+//  linear strain path and runs the unchanged return map twice per substep, from the substep's
+//  start state S:
+//    pass 1  s_a = s(sig_S)                         (forward Euler: the default map from S);
+//    pass 2  s_m = (s_a + s(sig_1)) / 2             (modified Euler), with ds_m/deps;
+//  err = max(|sig_2 - sig_1|, |p_p2 - p_p1|, 3 Gur_ref s_m |gamma_p2 - gamma_p1|) / max(|sig_2|, p_min),
+//  accepted when err <= tol = 10^-substep_exp (Sloan et al. 2001, relative error with a stress
+//  floor). Every evolved variable is in the error or cannot differ between the passes: p_p (a
+//  stress) enters as is, gamma_p as the q error 3 G dgamma_p of the same size (its stress-free
+//  regimes, failure and failure+cap, are where a stress-only test would miss it, WP-128); the void
+//  ratio, e_dev, H, is_virgin and gamma_hist_max are functions of the strain path alone
+//  (hssmall_predictor reads no s), identical in both passes. Step control: q = 0.9 sqrt(tol / err)
+//  clamped to [0.1, 2], dT_min = 1/4096 of the increment, no step size remembered between calls
+//  (the result depends on (st_n, eps_new) only: threads, restarts and call history cannot move it).
+//  Traps designed out (quirks WP-285-hs-substep-dtmin-float-compare, -apex-absorption):
+//    * a substep that still fails its error test at dT_min REFUSES the call (REGIME_REFUSED, the
+//      global step is cut; HSSubstepInfo::min_refused = 1); it is never force-accepted (the
+//      bounded-work rule: SANISAND ModifiedEuler force-accepted there, WP-127 finding C / WP-129;
+//      WP-285 review round 1, the first G14 commit did force-accept and counted it);
+//    * the realized h = (T + dT_min) - T can round to just above dT_min: the minimum is compared
+//      with a 1e-9 relative slack, and more than 16384 attempts refuse;
+//    * a committed stress outside the tension cutoff (p < p_cut: a stress-free cohesionless start),
+//      and any committed stress in the strength-reduction mode (p.zero_step_return: the reduced
+//      surfaces may exclude it), is first returned with a ZERO strain increment of the default map
+//      (the nil step when it is admissible), else the first small substep lands at the apex and
+//      absorbs a schedule-dependent part of the strain, or fails the error test at dT_min; a
+//      projection that does not reach p >= p_cut refuses. A zero increment in the
+//      strength-reduction mode is that projection alone: one default call, bit for bit.
+//  Returned tangent: K = 1 substep, the exact derivative of pass 2 (ds_m/deps included, the hooks
+//  of return_map_3d_comp); K > 1, the forward difference (h = 1e-7 max(|deps|, 1e-4)) of the whole
+//  substepped map with the accepted schedule frozen, the numerical consistent tangent of
+//  Perez-Foguet, Rodriguez-Ferran & Huerta (2000); if a perturbed run is refused, the last substep's
+//  tangent is kept and counted (tangent_fallback). Cost: 2K return maps, plus 12K for the tangent
+//  when K > 1. Everything is local (the schedule vector is allocated only when K > 1); nothing is
+//  static, so the driver is re-entrant on different instances (WP-258).
+//  doTangent (WP-260c2): true in every return map the driver calls. Pass 1's C1 gives ds_m/deps and
+//  pass 2's C2 is the returned tangent, and the one caller that turns the tangent off, LadrunoHS
+//  -implex, never reaches the driver (-substep and -implex refuse each other at parse time and in
+//  recvSelf). The calls with hooks name it explicitly, the others take the default.
+struct HSSubstepInfo {
+  int accepted         = 0;  // substeps accepted, K
+  int rejected         = 0;  // substeps rejected (err > tol, or a pass refused)
+  int min_refused      = 0;  // 1: the call refused because a substep failed its error test at dT_min
+  int projected        = 0;  // 1: the committed state was returned with a zero increment first
+  int tangent_fallback = 0;  // 1: a frozen-schedule re-run was refused, last-substep tangent kept
+};
+
+// One substepped integration. fixed_T (the end points Tb of an accepted schedule, last = 1) replays
+// that schedule with no error control (the frozen-schedule map of the tangent); used_T receives the
+// accepted end points when K > 1 (left empty when the first substep is the whole increment).
+inline ActiveRegime return_map_3d_comp_substep_run(
+    const HSParams& p, const HSState& st_n, const double eps_new[6],
+    HSState& st_new, double C_alg[6][6], HSSubstepInfo& info,
+    const std::vector<double>* fixed_T, std::vector<double>* used_T) {
+  const double tol    = std::pow(10.0, -static_cast<double>(p.substep_exp));
+  const double dTmin  = 1.0 / 4096.0;
+  const double at_min = dTmin * (1.0 + 1.0e-9);
+  const int max_attempts = 16384;
+
+  // (a) the default map's refusal of a wild increment (|deps| > 5, or NaN), here too: the
+  //     substeps of such an increment would each pass the per-call guard.
+  double deps[6];
+  double norm_sq = 0.0;
+  for (int i = 0; i < 6; ++i) {
+    deps[i] = eps_new[i] - st_n.eps[i];
+    norm_sq += deps[i] * deps[i];
+  }
+  if (!(norm_sq <= 25.0)) return REGIME_REFUSED;
+
+  // Strength-reduction mode (p.zero_step_return, WP-282 G06), zero increment: the return of the
+  // committed stress onto the reduced surfaces is not a strain path. Substepping it repeats the
+  // same zero step at every Tb (the error cannot shrink with the substep) and ends on a nil
+  // substep reported ELASTIC; one default call is the answer, bit for bit.
+  if (p.zero_step_return && norm_sq <= 1.0e-30) {
+    info.accepted = 1;
+    return return_map_3d_comp(p, st_n, eps_new, st_new, C_alg);
+  }
+
+  // (b) admissibility projection at T = 0: a zero strain increment of the default map (its tension
+  //     branch runs first; in the strength-reduction mode it also returns a stress the reduced
+  //     surfaces exclude, and is the nil step when the stress is admissible). Without it the
+  //     first substeps absorb a schedule-dependent part of the strain at the apex (quirk
+  //     WP-285-hs-substep-apex-absorption).
+  HSState S = st_n;
+  const double p_n   = (st_n.sig[0] + st_n.sig[1] + st_n.sig[2]) / 3.0;
+  const double p_cut = std::max(p.p_min - p.a_apex, -p.sigma_t);
+  if (p_n < p_cut || p.zero_step_return) {
+    double Cz[6][6];
+    if (return_map_3d_comp(p, st_n, st_n.eps, S, Cz) == REGIME_REFUSED) return REGIME_REFUSED;
+    const double p_s = (S.sig[0] + S.sig[1] + S.sig[2]) / 3.0;
+    // the zero step can come back unprojected (no regime solves and the nil-step shortcut keeps
+    // the committed stress): refuse rather than substep from an inadmissible stress
+    if (!(p_s >= p_cut - 1.0e-12 * std::max(1.0, std::abs(p_cut)))) return REGIME_REFUSED;
+    for (int i = 0; i < 6; ++i)
+      if (S.sig[i] != st_n.sig[i]) info.projected = 1;
+  }
+
+  // (c) substeps
+  double T = 0.0, dT = 1.0;
+  ActiveRegime reg = REGIME_ELASTIC;
+  std::size_t k = 0;
+  int attempts = 0;
+  while (T < 1.0) {
+    if (++attempts > max_attempts) return REGIME_REFUSED;
+    if (fixed_T && k >= fixed_T->size()) return REGIME_REFUSED;
+    const double Tb = fixed_T ? (*fixed_T)[k] : std::min(1.0, T + dT);
+    const double h  = Tb - T;
+    double eb[6];
+    for (int i = 0; i < 6; ++i) eb[i] = (Tb >= 1.0) ? eps_new[i] : st_n.eps[i] + Tb * deps[i];
+
+    double g_a[6], g_1[6];
+    const double s_a = stiffness_scale_at(p, S.sig, g_a);
+    HSReturnHooks h1;
+    h1.s_override = &s_a;
+    HSState S1, S2;
+    double C1[6][6], C2[6][6];
+    ActiveRegime r1 = return_map_3d_comp(p, S, eb, S1, C1, true, h1);
+    ActiveRegime r2 = REGIME_REFUSED;
+    double s_m = s_a;
+    if (r1 != REGIME_REFUSED) {
+      const double s_1 = stiffness_scale_at(p, S1.sig, g_1);
+      s_m = 0.5 * (s_a + s_1);
+      double dsm[6];
+      for (int j = 0; j < 6; ++j) {
+        double acc = 0.0;
+        for (int i = 0; i < 6; ++i) acc += g_1[i] * C1[i][j];
+        dsm[j] = 0.5 * acc;
+      }
+      HSReturnHooks h2;
+      h2.s_override  = &s_m;
+      h2.ds_deps_ext = dsm;
+      r2 = return_map_3d_comp(p, S, eb, S2, C2, true, h2);
+    }
+    if (r1 == REGIME_REFUSED || r2 == REGIME_REFUSED) {
+      if (fixed_T || h <= at_min) return REGIME_REFUSED;
+      ++info.rejected;
+      dT = std::max(0.25 * h, dTmin);
+      continue;
+    }
+
+    double d2 = 0.0, n2 = 0.0;
+    for (int i = 0; i < 6; ++i) {
+      const double d = S2.sig[i] - S1.sig[i];
+      d2 += d * d;
+      n2 += S2.sig[i] * S2.sig[i];
+    }
+    double e_abs = std::sqrt(d2);
+    e_abs = std::max(e_abs, std::abs(S2.p_p - S1.p_p));
+    e_abs = std::max(e_abs, 3.0 * p.Gur_ref * s_m * std::abs(S2.gamma_p - S1.gamma_p));
+    const double err = e_abs / std::max(std::sqrt(n2), p.p_min);
+    if (!std::isfinite(err)) return REGIME_REFUSED;
+
+    if (!fixed_T && err > tol && h <= at_min) {
+      // Ladruno WP-285 review round 1: the error test failed at the minimum substep. Refuse, so the
+      // global step is cut; never force-accept (the result would silently miss tol).
+      info.min_refused = 1;
+      return REGIME_REFUSED;
+    }
+    if (fixed_T || err <= tol) {
+      ++info.accepted;
+      S   = S2;
+      T   = Tb;
+      reg = r2;
+      for (int i = 0; i < 6; ++i)
+        for (int j = 0; j < 6; ++j) C_alg[i][j] = C2[i][j];
+      if (used_T && !(k == 0 && Tb >= 1.0)) used_T->push_back(Tb);
+      ++k;
+      const double q = (err > 0.0) ? 0.9 * std::sqrt(tol / err) : 2.0;
+      dT = std::max(dTmin, h * std::min(2.0, std::max(0.1, q)));
+      if (T < 1.0) dT = std::min(dT, 1.0 - T);
+    } else {
+      ++info.rejected;
+      dT = std::max(dTmin, h * std::max(0.1, 0.9 * std::sqrt(tol / err)));
+    }
+  }
+  st_new = S;
+  return reg;
+}
+
+// The material's entry point under -substep (LadrunoHS::integrate3D): one substepped
+// integration, then the tangent (see the block comment above). used_T, if given, receives the
+// accepted schedule when K > 1 (the kernel_check FD gates replay it).
+inline ActiveRegime return_map_3d_comp_substep(
+    const HSParams& p, const HSState& st_n, const double eps_new[6],
+    HSState& st_new, double C_alg[6][6], HSSubstepInfo* info = nullptr,
+    std::vector<double>* used_T = nullptr) {
+  HSSubstepInfo loc;
+  std::vector<double> sched_local;
+  std::vector<double>& sched = used_T ? *used_T : sched_local;
+  sched.clear();
+  const ActiveRegime reg = return_map_3d_comp_substep_run(p, st_n, eps_new, st_new, C_alg, loc, nullptr, &sched);
+  if (reg != REGIME_REFUSED && sched.size() > 1) {
+    double n2 = 0.0;
+    for (int i = 0; i < 6; ++i) n2 += (eps_new[i] - st_n.eps[i]) * (eps_new[i] - st_n.eps[i]);
+    const double hfd = 1.0e-7 * std::max(std::sqrt(n2), 1.0e-4);
+    double Cfd[6][6];
+    bool ok = true;
+    for (int j = 0; j < 6 && ok; ++j) {
+      double ep[6];
+      for (int i = 0; i < 6; ++i) ep[i] = eps_new[i];
+      ep[j] += hfd;
+      HSState sp;
+      double Cp[6][6];
+      HSSubstepInfo dummy;
+      if (return_map_3d_comp_substep_run(p, st_n, ep, sp, Cp, dummy, &sched, nullptr) == REGIME_REFUSED) {
+        ok = false;
+        break;
+      }
+      for (int i = 0; i < 6; ++i) Cfd[i][j] = (sp.sig[i] - st_new.sig[i]) / hfd;
+    }
+    if (ok) {
+      for (int i = 0; i < 6; ++i)
+        for (int j = 0; j < 6; ++j) C_alg[i][j] = Cfd[i][j];
+    } else {
+      loc.tangent_fallback = 1;
+    }
+  }
+  if (info) *info = loc;
+  return reg;
 }
 
 }  // namespace LadrunoHSKernel

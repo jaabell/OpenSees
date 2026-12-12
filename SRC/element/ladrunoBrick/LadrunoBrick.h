@@ -101,7 +101,7 @@ class LadrunoBrick : public Element {
                Hourglass hgType = Hourglass::PHYSICAL,
                double hgCoeff = 0.0,
                Damping *theDamping = 0,
-               int geomMethodID = 0,    // 0=linear, 2=finite (SolidTransformation method id)
+               int geomMethodID = 0,    // SolidTransformation::METHOD_*: 0 linear, 1 corot (v2), 2 finite, 3 hypo, 4 corot-consistent, 5 corot-lever
                double b1bv = 0.0, double b2bv = 0.0);   // Ladruno (W2-E1): bulk-viscosity coeffs
 
   virtual ~LadrunoBrick();
@@ -155,6 +155,15 @@ class LadrunoBrick : public Element {
   int revertToStart(void);
   int update(void);
 
+  // Ladruno WP-260f: the WP-107 / WP-192 threaded element loops (update; tangent,
+  // residual and commit). True only where the audit of
+  // Ladruno_implementation/260f_ladruno_element_threading.md holds: -geom linear,
+  // no Damping, no Tier-A damage probe (damageResponse / shadow Gauss points),
+  // and every material answering the same question true. Commit defaults to the
+  // form answer (nothing in commitState feeds a process-wide accumulator).
+  bool ladrunoThreadSafeUpdate(void) const;
+  bool ladrunoThreadSafeForm(void) const;
+
   void Print(OPS_Stream &s, int flag);
 
   // matrices / vectors
@@ -194,6 +203,14 @@ class LadrunoBrick : public Element {
   double hourglassCoeff;              // uri only
   double bulkVisc_b1;                 // Ladruno (W2-E1): explicit bulk-viscosity coeffs (linear b1, quadratic b2; 0 = off)
   double bulkVisc_b2;
+  // Ladruno (WP-260b): per-GP cached elastic dilatational wave speed c_d for bulk
+  // viscosity (skips getInitialTangent() + sqrt() every GP/step). Invalidated in
+  // setDomain/recvSelf/revertToStart; disabled if setParameter() attaches a material
+  // parameter, and guarded by rho per GP (G-BYTE bit-identical).
+  double bvCdCache[8];
+  double bvRhoCache[8];
+  bool   bvCdValid[8];
+  bool   bvCdCacheDisabled;
 
   // Cumulative viscous-hourglass dissipation (uri + Hourglass::VISCOUS only).
   // The FB viscous hourglass force damps the spurious modes and stores NO energy,
@@ -266,9 +283,16 @@ class LadrunoBrick : public Element {
   SolidTransformation *theGeom;
 
   // -------- static workspace --------
-  static Matrix stiff;
-  static Vector resid;
-  static Matrix mass;
+  // Ladruno WP-260f: per THREAD (ADR-192 section 4's method). The threaded
+  // tangent / residual / update / commit loops run several bricks at once, and
+  // these are the buffers getTangentStiff / getResistingForce return by
+  // reference; one class-wide copy would hand one element's matrix to another.
+  // thread_local keeps every serial path bit-identical (the main thread owns one
+  // copy, exactly as before) at zero bytes per element (a member would cost
+  // 9.4 KB per element for stiff + mass).
+  static thread_local Matrix stiff;
+  static thread_local Vector resid;
+  static thread_local Matrix mass;
 
   // quadrature data (full 2x2x2)
   static const double root3;
@@ -276,8 +300,9 @@ class LadrunoBrick : public Element {
   static const double sg[2];
   static const double wg[8];
 
-  // local nodal coordinates
-  static double xl[3][8];
+  // local nodal coordinates (per thread, WP-260f: computeBasis writes it and
+  // the same element call reads it back)
+  static thread_local double xl[3][8];
 
   // -------- private methods --------
   void formInertiaTerms(int tangFlag);

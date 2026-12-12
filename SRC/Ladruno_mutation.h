@@ -66,11 +66,32 @@
 //          it separates suites that check values from suites that only check
 //          "it ran without throwing" — precisely the failure mode ADR-87 was
 //          written about. A suite green under SCALE is a smoke test.
-//   IDENT  tangent -> identity, residual untouched. Newton usually still
-//          converges to the RIGHT answer (slowly), so most tests correctly
-//          stay green; this mode exists to ask whether anything at all pins
-//          the tangent (iteration counts, eigenvalues, convergence rate).
-//          Read a low IDENT score as "no tangent coverage", not as a bug.
+//   IDENT  tangent -> identity, residual untouched. It asks whether anything
+//          pins the tangent. WP-265 corrected the old reading here ("Newton
+//          usually still converges, so most tests stay green"): with K = I a
+//          static Newton step is dU = R, which DIVERGES on any model whose
+//          stiffness eigenvalues leave (0, 2) -- every structural model -- and
+//          a `Linear` step lands at u = F. Implicit dynamics survives only where
+//          a0*M dominates the effective tangent; explicit integrators never
+//          read K. Measured (WP-265 review, 2026-11-29), the IDENT kills are
+//          mostly the wrong response of a K = I solve (CONTINUUM 36 %, CPML
+//          79 %, SHELLMOD 43 %, mostly `Linear`), K read at an ELASTIC state
+//          (25 / 19 / 50 %) and non-convergence (35 / 2 / 0 %). All of that is
+//          coverage of "a tangent exists", not of "the tangent is right": a
+//          subtly wrong tangent at a nonlinear state (symmetrized, a dropped
+//          history or damage term) is caught only by the K-vs-FD gates at a
+//          nonlinear state (tests/test_*tangent_gate*.py, 5 / 0 / 7 % of the
+//          kills), which mutation_gate.py adds to each IDENT suite and
+//          requires to die (must_kill).
+//          IDENT is NOT a pure tangent mutation wherever something else is
+//          built from a tangent: Rayleigh damping (betaK, betaK0 and betaKc
+//          terms of the damping matrix and forces), CPML's damping matrix Cmat_
+//          (replaced too), shell drilling stiffness taken from the section's
+//          initial tangent (ShellMITC4, ASDShellQ4) and ASDShellQ4's EAS
+//          residual. CriticalTimeStep reads getTangentStiff or getInitialStiff
+//          (by useTangent) and so changes the TIME STEP, not a residual. Read a
+//          kill on such a path as a residual or step change, not as tangent
+//          coverage.
 //
 // USAGE (one line per accessor; FAMILY is a bare token, e.g. CONTINUUM)
 //   const Vector &Foo::getResistingForce(void) {
@@ -183,9 +204,9 @@ inline void force(int mode, Vector &v)
 }
 
 // Sabotage a stiffness matrix. IDENT replaces K with the identity, which keeps
-// the matrix non-singular (the analysis proceeds and Newton can still find the
-// right root) so the gate measures whether anything CHECKS the tangent rather
-// than merely whether the solve survives.
+// the matrix non-singular (the solve proceeds; whether Newton then reaches the
+// root depends on the model -- see IDENT above) so the gate measures whether
+// anything CHECKS the tangent rather than merely whether the solve survives.
 inline void tangent(int mode, Matrix &m)
 {
   if (mode == LADRUNO_MUT_ZERO)

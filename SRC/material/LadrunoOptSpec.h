@@ -190,6 +190,8 @@ static const OptSpec kLadrunoRCOptions[] = {
   {"-ties", 4, "WP-243"}, {"-tieHardening", 1, "WP-243"}, {"-crackCheck", 3, "WP-243"},
   // Ladruno WP-247: what the BeamFiber view does when the lateral balance has no root
   {"-lateralNoRoot", 1, "WP-247"},
+  // Ladruno WP-263: the dual-number tangent (tangentMode 3, opt-in; default stays mode 0)
+  {"-dualTangent", 0, "WP-263"},
 };
 
 // ---------------------------------------------------------------------------
@@ -209,9 +211,14 @@ static const OptSpec kLadrunoNDFiberOptions[] = {
 };
 
 // LadrunoUniaxialFiber (WP-245, nD 33030): a uniaxial material as a beam fibre.
-// `nDMaterial LadrunoUniaxialFiber $tag $uniTag`; no options yet.
+// `nDMaterial LadrunoUniaxialFiber $tag $uniTag [-rho $rho] [-dowel $fc $fy $db $ls [-dowelK $kd] [-dowelSlip $su]]`.
 static const OptSpec kLadrunoUniaxialFiberOptions[] = {
   {"-rho",            1, "WP-245"},
+  // Ladruno WP-257: dowel action of the bar (opt-in; off = no shear, as Model C)
+  {"-dowel",          4, "WP-257"},
+  {"-dowelK",         1, "WP-257"},
+  {"-dowelSlip",      1, "WP-257"},
+  {"-dowelDecay",     1, "WP-257"},
 };
 
 // LadrunoMCFTStrip (WP-254, nD 33031): the Model C MCFT strip as a beam fibre.
@@ -225,6 +232,8 @@ static const OptSpec kLadrunoMCFTStripOptions[] = {
   {"-cvci",           1, "WP-254"},
   {"-Gxz",            1, "WP-254"},
   {"-tangentStep",    1, "WP-254"},
+  {"-cyclicDegradation", 1, "WP-256"},
+  {"-cyclicDriver",   1, "WP-256"},
 };
 
 // LadrunoMCFTSteel (WP-254, uniaxial 33004): Model C's bar law.

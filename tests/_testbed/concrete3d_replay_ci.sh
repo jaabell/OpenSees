@@ -6,7 +6,8 @@
 #
 # The committed libmmt records (concrete3d_replay_records.txt) were written by the Windows pyd and replay bit-exactly
 # only under Intel's libmmt (concrete3d_replay_libmmt.bat). The glibc fixture is concrete3d_replay_records.linux-glibc.txt,
-# and the job runs on a pinned image (ubuntu-24.04 in ladruno.yml). The libm tag is linux-glibc-<version from
+# and the job runs in a container pinned by digest (ladruno.yml, #1135: the ubuntu-24.04 runner label alone floats
+# its glibc; the digest bump + re-record procedure is in the job's comment). The libm tag is linux-glibc-<version from
 # `ldd --version`>: it is compiled in, stamped into every recording's #@ line, and compared by the libm guard, so a
 # glibc update on the image reads as a LIBM MISMATCH (exit 2), never as a kernel change. `check` also compares the
 # fixture's #@ kernel-blob with this tree's kernel header blob, so any kernel edit needs a re-record.
@@ -37,6 +38,9 @@ fix="$here/concrete3d_replay_records.txt"
 glibc_fix="$here/concrete3d_replay_records.linux-glibc.txt"
 kernel="SRC/material/nD/LadrunoConcrete3DKernel.h"
 blob="$(git -C "$repo" hash-object "$repo/$kernel")"
+# The blob is the kernel header ALONE. Since WP-264 the kernel also includes SRC/material/nD/LadrunoDual.h, which is
+# on the byte-exact surface too, but is not in the blob (hashing both would change the recorded value): a LadrunoDual.h
+# change is caught only if it moves a compared value. Quirk WP-264-replay-r-records-move-with-tangent.
 
 # e.g. "ldd (Ubuntu GLIBC 2.39-0ubuntu8.4) 2.39" -> 2.39-0ubuntu8.4 (the distro build, not just the upstream version)
 ldd1="$(ldd --version | sed -n 1p)"
@@ -48,7 +52,8 @@ echo "libm tag $tag (from: $ldd1)"
 
 # build <exe> <include root>: the testbed against <root>/SRC/material/nD/LadrunoConcrete3DKernel.h
 # (-pthread: `contract` runs its rows on worker threads)
-build() { g++ -std=c++17 -O2 -pthread -DC3D_REPLAY_LIBM="\"$tag\"" -I "$2" "$here/concrete3d_replay.cpp" -o "$1"; }
+# The second -I: the kernel header includes "LadrunoDual.h" (WP-264), which a mutant root (one header copied) lacks.
+build() { g++ -std=c++17 -O2 -pthread -DC3D_REPLAY_LIBM="\"$tag\"" -I "$2" -I "$repo/SRC/material/nD" "$here/concrete3d_replay.cpp" -o "$1"; }
 exe="$out/concrete3d_replay"
 
 if [ "$contract" = 1 ]; then

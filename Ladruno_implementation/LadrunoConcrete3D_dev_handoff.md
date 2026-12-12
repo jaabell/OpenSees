@@ -145,7 +145,7 @@ under BOTH fork steppers. Gates: (1) `test_explicit_tension_softening_runs_throu
 each integrator marches THROUGH softening, finite, peaks at ~`f_t`, `ω_t→~1` (NO unsymmetric solver / NO
 step-cutting); (2) `test_explicit_backbone_matches_oracle` — the explicit nominal-stress backbone tracks
 the numpy oracle `drive_uniaxial_tension_damaged` (lch=1.0) at the peak + softened plateau (windowed mean
-absorbs the dynamic ripple); (3) `test_explicit_completes_where_fixedstep_implicit_stalls` — the payoff:
+absorbs the dynamic ripple); (3) `test_explicit_completes_where_fixedstep_implicit_stalls` (renamed `test_explicit_completes_and_fixedstep_implicit_tracks_steep_softening` by WP-264: the stall below was a fully-cracked-tail Newton lottery, not a limit point; see its docstring) — the payoff:
 the SAME cube under fixed-step implicit Newton + DisplacementControl STALLS at the limit point while the
 explicit run completes. Validated on a fresh worktree `OpenSeesPy` build: full file 30/30 green (25 base + #328's `test_tier3_explicit_path_runs` + the 4 new explicit tests).
 **CORRECTS the #328 gotcha** ("a ramped prescribed-SP is an implicit/static construct that fails under

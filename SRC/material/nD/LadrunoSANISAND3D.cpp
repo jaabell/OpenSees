@@ -47,8 +47,9 @@
 
 #include "LadrunoSANISAND3D.h"
 
-Vector LadrunoSANISAND3D::mEpsilon_M(6);
-Vector LadrunoSANISAND3D::mSigma_M(6);
+// Ladruno WP-258: thread_local (one buffer per thread; the serial path is unchanged)
+thread_local Vector LadrunoSANISAND3D::mEpsilon_M(6);
+thread_local Vector LadrunoSANISAND3D::mSigma_M(6);
 
 // full constructor
 LadrunoSANISAND3D::LadrunoSANISAND3D(int tag, double G0, double nu, double e_init, double Mc, double c, double lambda_c, double e0, double ksi,
@@ -172,6 +173,12 @@ LadrunoSANISAND3D::getTangent()
     if (mTangType == 0)
 		return mCe;
 	else if (mTangType == 1)
+		return mCep;
+	if (mLadrunoDualTangent != 0)                             // Ladruno WP-279: compute an owed dual tangent
+		this->ladrunoDualEnsure();
+	if (mLadrunoDualTangent != 0 && mLadrunoDualValid)        // Ladruno WP-272: -dualTangent on
+		return mCepDual;
+	else if (mLadrunoDualTangent != 0 && mLadrunoDualCapped)  // Ladruno WP-272: above the cap
 		return mCep;
 	else
 		return mCep_Consistent;

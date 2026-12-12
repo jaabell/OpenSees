@@ -303,6 +303,48 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     return -1;
   }
 
+  // ---- 0. Threading contract (R2-8 / WP-253): bit-identical across thread counts ----
+  // Inside OpenSees, threads come from the host's `ladrunoThreads` (`parFor` + `nThreads` +
+  // `matThreaded`). Standalone C++ tests without a host `parFor` can still set `cfg.useOpenMP`.
+  const bool hostPar = (nThreads > 1 && parFor != nullptr);
+  int effThreads = 1;
+  if (hostPar) {
+    effThreads = nThreads;
+  }
+#ifdef _OPENMP
+  else if (cfg.useOpenMP) {
+    effThreads = std::max(1, omp_get_max_threads());
+  }
+#endif
+  const bool useXferPar = (effThreads > 1);
+  const bool useMatPar  = useXferPar && (hostPar ? matThreaded : mats.threadSafe());
+  lastXferThreads = effThreads;
+  lastMatThreads  = useMatPar ? effThreads : 1;
+  lastMatFail     = -1;
+
+  auto mfBlocksFor = [&](long n) -> int {
+    return useXferPar ? (int)std::min<long>(n, 8L * (long)effThreads) : 1;
+  };
+  auto mfForBlocks = [&](long n, int nb, auto &&fn) {
+    if (n <= 0 || nb <= 0) return;
+    if (hostPar) {
+      this->forBlocks(n, nb, fn);
+      return;
+    }
+#ifdef _OPENMP
+    if (effThreads > 1 && nb > 1) {
+      #pragma omp parallel for schedule(static)
+      for (int b = 0; b < nb; b++) {
+        const long lo = (long)((long long)n * b / nb);
+        const long hi = (long)((long long)n * (b + 1) / nb);
+        fn(lo, hi, b);
+      }
+      return;
+    }
+#endif
+    fn(0, n, 0);
+  };
+
   // ---- 1. Frozen step-start supports, active nodes, P2G & O(P) diagonal D_a ---
   const bool bspl = isBSpline(par.basis);
   const bool ghostOn = cfg.ghostGamma >= 0.0;
@@ -329,26 +371,29 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     supStart.push_back((long)rawNode.size());
   }
 
-  // Nodal mass & active-node filter (matches Mode A prepareStep bit for bit)
-  std::map<long, double> massMap;
+  // O(1) flat-grid nodal mass & active-node filter (matches Mode A prepareStep bit for bit)
+  const long nGrid = grid.numNodes();
+  std::vector<double> gridMass((size_t)nGrid, 0.0);
   double mmax = 0.0;
   for (int p = 0; p < N; p++) {
     if (P.m[p] > mmax) mmax = P.m[p];
+    const double mp = P.m[p];
     for (long k = supStart[p]; k < supStart[p + 1]; k++)
-      massMap[rawNode[k]] += rawW[k] * P.m[p];
+      gridMass[(size_t)rawNode[k]] += rawW[k] * mp;
   }
   const double mcut = cfg.massCutoff * mmax;
 
   std::vector<char> keep(rawNode.size(), 0), inact(rawNode.size(), 0);
-  std::set<long> activeSet;
+  std::vector<char> gridAct((size_t)nGrid, 0);
   for (int p = 0; p < N; p++) {
     int nk = 0;
     for (long k = supStart[p]; k < supStart[p + 1]; k++) {
-      const bool act = imageCutoffMass(grid, par.basis, fc, rawNode[k], massMap[rawNode[k]]) > mcut;
+      const long ext = rawNode[k];
+      const bool act = imageCutoffMass(grid, par.basis, fc, ext, gridMass[(size_t)ext]) > mcut;
       if (act || ghostOn) {
         keep[k] = 1;
         inact[k] = act ? 0 : 1;
-        activeSet.insert(rawNode[k]);
+        gridAct[(size_t)ext] = 1;
         nk++;
       }
     }
@@ -384,21 +429,19 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     }
   }
 
-  // Compact active-node indexing 0..nAct-1
-  const int nAct = (int)activeSet.size();
-  const int nDof = nAct * nd;
-  stats.nActiveNodes = nAct;
-  std::vector<long> actExt(nAct);
-  std::unordered_map<long, int> extToLoc;
-  extToLoc.reserve((size_t)nAct * 2);
-  {
-    int idx = 0;
-    for (long ext : activeSet) {
-      actExt[idx] = ext;
-      extToLoc[ext] = idx;
-      idx++;
+  // Compact active-node indexing 0..nAct-1 in strictly ascending extId order
+  std::vector<int> gridToLoc((size_t)nGrid, -1);
+  std::vector<long> actExt;
+  actExt.reserve((size_t)std::min<long>(nGrid, std::max<long>(64, (long)N * 2)));
+  for (long ext = 0; ext < nGrid; ext++) {
+    if (gridAct[(size_t)ext]) {
+      gridToLoc[(size_t)ext] = (int)actExt.size();
+      actExt.push_back(ext);
     }
   }
+  const int nAct = (int)actExt.size();
+  const int nDof = nAct * nd;
+  stats.nActiveNodes = nAct;
 
   // Build compact CSR particle support table + optional F-bar corner slots
   std::vector<int> pOff(N + 1, 0);
@@ -414,24 +457,37 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   pW.reserve(rawNode.size());
   pdW.reserve(rawNode.size() * nd);
   pGhostK.reserve(rawNode.size());
+  if (bspl) {
+    pSc.reserve(rawNode.size() * nd);
+    pdSc.reserve(rawNode.size() * nd * nd);
+  }
 
   // Per-particle ghost spring = ghostGamma * M_p * V / h^2 (matches LadrunoMPMPattern::mpmGhostSpring)
   std::vector<double> pGhostVal(N, 0.0);
   if (ghostOn) {
     const double invH2 = 1.0 / (grid.h * grid.h);
-    for (int p = 0; p < N; p++) {
-      const double Mp = mats.normalModulus(p);
-      pGhostVal[p] = cfg.ghostGamma * Mp * P.V[p] * invH2;
+    if (useMatPar && N >= 2) {
+      mfForBlocks(N, mfBlocksFor(N), [&](long lo, long hi, int) {
+        for (int p = (int)lo; p < (int)hi; p++) {
+          const double Mp = mats.normalModulus(p);
+          pGhostVal[p] = cfg.ghostGamma * Mp * P.V[p] * invH2;
+        }
+      });
+      mats.afterParallel();
+    } else {
+      for (int p = 0; p < N; p++) {
+        const double Mp = mats.normalModulus(p);
+        pGhostVal[p] = cfg.ghostGamma * Mp * P.V[p] * invH2;
+      }
     }
   }
 
   for (int p = 0; p < N; p++) {
     const bool useOdd = bspl && oddP[p];
     pOdd[p] = useOdd ? 1 : 0;
-    const int k0 = (int)pLoc.size();
     for (long k = supStart[p]; k < supStart[p + 1]; k++) {
       if (!keep[k]) continue;
-      pLoc.push_back(extToLoc[rawNode[k]]);
+      pLoc.push_back(gridToLoc[(size_t)rawNode[k]]);
       pW.push_back(rawW[k]);
       for (int a = 0; a < nd; a++) pdW.push_back(rawdW[nd * k + a]);
       pGhostK.push_back(inact[k] ? pGhostVal[p] : 0.0);
@@ -449,13 +505,14 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       bool allOk = true;
       int locC[8];
       for (int c = 0; c < nc; c++) {
-        auto it = extToLoc.find(ce[c]);
-        if (it == extToLoc.end()) { allOk = false; break; }
+        const long ext = ce[c];
+        const int loc = (ext >= 0 && ext < nGrid) ? gridToLoc[(size_t)ext] : -1;
+        if (loc < 0) { allOk = false; break; }
         // Verify corner is active (matches Mode A J5)
-        if (!(imageCutoffMass(grid, par.basis, fc, ce[c], massMap[ce[c]]) > mcut)) {
+        if (!(imageCutoffMass(grid, par.basis, fc, ext, gridMass[(size_t)ext]) > mcut)) {
           allOk = false; break;
         }
-        locC[c] = it->second;
+        locC[c] = loc;
       }
       if (allOk) {
         alPend[p] = 1;
@@ -468,7 +525,32 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       }
       pCornerOff[p + 1] = (int)pCorners.size();
     }
-    (void)k0;
+  }
+
+  // Deterministic node -> entry transpose in strictly ascending particle/entry order (built once
+  // per step, reused across P2G, every evalResidual, and every tangentMatVec -> bit-identical at
+  // every thread count, zero thread-local nDof buffers).
+  const int totalSup = pOff[N];
+  std::vector<int> supNodePtr(nAct + 1, 0);
+  for (int k = 0; k < totalSup; k++) supNodePtr[pLoc[k] + 1]++;
+  for (int i = 0; i < nAct; i++) supNodePtr[i + 1] += supNodePtr[i];
+  std::vector<int> supNodeEnt(totalSup), supNodeP(totalSup);
+  {
+    std::vector<int> cur = supNodePtr;
+    for (int p = 0; p < N; p++) {
+      for (int k = pOff[p]; k < pOff[p + 1]; k++) {
+        const int pos = cur[pLoc[k]]++;
+        supNodeEnt[pos] = k;
+        supNodeP[pos] = p;
+      }
+    }
+  }
+  std::vector<int> corNodePtr(nAct + 1, 0), corNodeIdx(pCorners.size());
+  if (par.antiLocking && !pCorners.empty()) {
+    for (size_t c = 0; c < pCorners.size(); c++) corNodePtr[pCorners[c] + 1]++;
+    for (int i = 0; i < nAct; i++) corNodePtr[i + 1] += corNodePtr[i];
+    std::vector<int> cur = corNodePtr;
+    for (size_t c = 0; c < pCorners.size(); c++) corNodeIdx[cur[pCorners[c]]++] = (int)c;
   }
 
   // Prescribed / fixed DOF mask & values
@@ -494,9 +576,10 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   }
   // Host-supplied prescribed DOFs (e.g. gridvel), with Mode-A fix/gridvel conflict check
   for (const MFPrescribedDOF &pd : in.prescribed) {
-    auto it = extToLoc.find(pd.extNode);
-    if (it == extToLoc.end() || pd.comp < 0 || pd.comp >= nd) continue;
-    const int dof = nd * it->second + pd.comp;
+    if (pd.extNode < 0 || pd.extNode >= nGrid || pd.comp < 0 || pd.comp >= nd) continue;
+    const int loc = gridToLoc[(size_t)pd.extNode];
+    if (loc < 0) continue;
+    const int dof = nd * loc + pd.comp;
     const double vWant = cfg.quasiStatic ? 0.0 : pd.velVal;
     if (isFixed[dof]) {
       if (std::fabs(uPresc[dof] - pd.dispVal) > 1e-12 ||
@@ -526,67 +609,109 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     if (haveInitTan) blockK0.assign((size_t)nAct * nn, 0.0);
   }
 
+  const int nvv2 = nvv * nvv;
+  std::vector<double> pCdiag((size_t)N * 6, 0.0);
+  std::vector<double> pD0c(haveInitTan ? (size_t)N * nvv2 : 0, 0.0);
+  std::vector<char>   pOkD0(N, 0);
+  std::vector<double> pBf((size_t)N * nd, 0.0);
   double gravL[3] = {lambda * par.gravity[0], lambda * par.gravity[1], lambda * par.gravity[2]};
-  for (int p = 0; p < N; p++) {
-    const double mp = P.m[p], Vp = P.V[p];
-    double Cdiag[6] = {0, 0, 0, 0, 0, 0};
-    double D0c[36] = {0};
+
+  auto prepP2GParticle = [&](int p) {
+    const double mp = P.m[p];
+    double *cd = &pCdiag[(size_t)6 * p];
     bool okD0 = false;
     if (haveInitTan) {
       double D0m[36] = {0};
       okD0 = mats.getInitialTangent(p, D0m);
       if (okD0) {
+        double *D0c = &pD0c[(size_t)nvv2 * p];
         if (par.smallKin) {
-          for (int q = 0; q < nvv * nvv; q++) D0c[q] = D0m[q];
+          for (int q = 0; q < nvv2; q++) D0c[q] = D0m[q];
         } else if (nd == 3) {
           ladruno_hypo::pushTangent6(&P.R[nn * p], D0m, D0c);
         } else {
           ladruno_hypo::pushTangentPlaneStrain(&P.R[nn * p], D0m, D0c);
         }
-        for (int i = 0; i < nvv; i++) Cdiag[i] = std::max(0.0, D0c[nvv * i + i]);
+        for (int i = 0; i < nvv; i++) cd[i] = std::max(0.0, D0c[nvv * i + i]);
       }
     }
-    if (!okD0) mats.elasticDiagonalModuli(p, Cdiag);
-    double bf[3] = {0.0, 0.0, 0.0};
+    pOkD0[p] = okD0 ? 1 : 0;
+    if (!okD0) mats.elasticDiagonalModuli(p, cd);
     for (int a = 0; a < nd; a++) {
-      bf[a] = mp * (bodyForce.empty() ? gravL[a] : gravL[a] + bodyForce[nd * p + a]);
-      if (!in.pforce.empty()) bf[a] += lambda * in.pforce[nd * p + a];
+      double bf = mp * (bodyForce.empty() ? gravL[a] : gravL[a] + bodyForce[nd * p + a]);
+      if (!in.pforce.empty()) bf += lambda * in.pforce[nd * p + a];
+      pBf[(size_t)nd * p + a] = bf;
     }
-    const bool useOdd = (pOdd[p] != 0);
-    for (int k = pOff[p]; k < pOff[p + 1]; k++) {
-      const int loc = pLoc[k];
-      const double W = pW[k];
-      mNode[loc] += W * mp;
-      ghostNode[loc] += pGhostK[k];
-      for (int a = 0; a < nd; a++) {
-        const double Wa = useOdd ? pSc[nd * k + a] : W;
-        if (!cfg.quasiStatic) {
-          vHat[nd * loc + a] += Wa * mp * P.v[nd * p + a];
-          aHat[nd * loc + a] += Wa * mp * P.a[nd * p + a];
-        }
-        fExt[nd * loc + a] += Wa * bf[a];
-
-        // Exact O(P) elastic nodal diagonal contribution for component a
-        const double *g = useOdd ? &pdSc[(nd * k + a) * nd] : &pdW[nd * k];
-        double dElem = 0.0;
-        if (nd == 2) {
-          if (a == 0) dElem = Cdiag[0] * g[0] * g[0] + Cdiag[2] * g[1] * g[1];
-          else        dElem = Cdiag[2] * g[0] * g[0] + Cdiag[1] * g[1] * g[1];
-        } else {
-          if (a == 0)      dElem = Cdiag[0] * g[0] * g[0] + Cdiag[3] * g[1] * g[1] + Cdiag[5] * g[2] * g[2];
-          else if (a == 1) dElem = Cdiag[3] * g[0] * g[0] + Cdiag[1] * g[1] * g[1] + Cdiag[4] * g[2] * g[2];
-          else             dElem = Cdiag[5] * g[0] * g[0] + Cdiag[4] * g[1] * g[1] + Cdiag[2] * g[2] * g[2];
-        }
-        diagK[nd * loc + a] += Vp * dElem + pGhostK[k];
-      }
-      if (okD0) {
-        const double *g0 = useOdd ? &pdSc[(nd * k + 0) * nd] : &pdW[nd * k];
-        const double *g1 = useOdd ? &pdSc[(nd * k + 1) * nd] : &pdW[nd * k];
-        const double *g2 = (nd == 3) ? (useOdd ? &pdSc[(nd * k + 2) * nd] : &pdW[nd * k]) : nullptr;
-        mf_detail::addNodeBlock(nd, nvv, D0c, g0, g1, g2, Vp, nullptr, false, &blockK0[(size_t)nn * loc]);
-      }
-    }
+  };
+  if (useMatPar && N >= 2) {
+    mfForBlocks(N, mfBlocksFor(N), [&](long lo, long hi, int) {
+      for (int p = (int)lo; p < (int)hi; p++) prepP2GParticle(p);
+    });
+    mats.afterParallel();
+  } else {
+    QuietSpan quiet(*this);
+    if (hostPar && !useMatPar) quiet.begin();
+    for (int p = 0; p < N; p++) prepP2GParticle(p);
   }
+
+  // Node-centric P2G gather in ascending particle order (bit-identical across thread counts)
+  auto gatherP2G = [&](long lo, long hi, int) {
+    for (int loc = (int)lo; loc < (int)hi; loc++) {
+      double mSum = 0.0, gSum = 0.0;
+      double vh[3] = {0.0, 0.0, 0.0}, ah[3] = {0.0, 0.0, 0.0};
+      double fe[3] = {0.0, 0.0, 0.0}, dk[3] = {0.0, 0.0, 0.0};
+      double blk[9] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+      for (int e = supNodePtr[loc]; e < supNodePtr[loc + 1]; e++) {
+        const int k = supNodeEnt[e];
+        const int p = supNodeP[e];
+        const double mp = P.m[p], Vp = P.V[p];
+        const double W = pW[k];
+        const double gk = pGhostK[k];
+        const bool useOdd = (pOdd[p] != 0);
+        const double *Cdiag = &pCdiag[(size_t)6 * p];
+        mSum += W * mp;
+        gSum += gk;
+        for (int a = 0; a < nd; a++) {
+          const double Wa = useOdd ? pSc[nd * k + a] : W;
+          if (!cfg.quasiStatic) {
+            vh[a] += Wa * mp * P.v[nd * p + a];
+            ah[a] += Wa * mp * P.a[nd * p + a];
+          }
+          fe[a] += Wa * pBf[(size_t)nd * p + a];
+          const double *g = useOdd ? &pdSc[(nd * k + a) * nd] : &pdW[nd * k];
+          double dElem = 0.0;
+          if (nd == 2) {
+            if (a == 0) dElem = Cdiag[0] * g[0] * g[0] + Cdiag[2] * g[1] * g[1];
+            else        dElem = Cdiag[2] * g[0] * g[0] + Cdiag[1] * g[1] * g[1];
+          } else {
+            if (a == 0)      dElem = Cdiag[0] * g[0] * g[0] + Cdiag[3] * g[1] * g[1] + Cdiag[5] * g[2] * g[2];
+            else if (a == 1) dElem = Cdiag[3] * g[0] * g[0] + Cdiag[1] * g[1] * g[1] + Cdiag[4] * g[2] * g[2];
+            else             dElem = Cdiag[5] * g[0] * g[0] + Cdiag[4] * g[1] * g[1] + Cdiag[2] * g[2] * g[2];
+          }
+          dk[a] += Vp * dElem + gk;
+        }
+        if (haveInitTan && pOkD0[p]) {
+          const double *g0 = useOdd ? &pdSc[(nd * k + 0) * nd] : &pdW[nd * k];
+          const double *g1 = useOdd ? &pdSc[(nd * k + 1) * nd] : &pdW[nd * k];
+          const double *g2 = (nd == 3) ? (useOdd ? &pdSc[(nd * k + 2) * nd] : &pdW[nd * k]) : nullptr;
+          mf_detail::addNodeBlock(nd, nvv, &pD0c[(size_t)nvv2 * p], g0, g1, g2, Vp, nullptr, false, blk);
+        }
+      }
+      mNode[loc] = mSum;
+      ghostNode[loc] = gSum;
+      for (int a = 0; a < nd; a++) {
+        vHat[nd * loc + a] = vh[a];
+        aHat[nd * loc + a] = ah[a];
+        fExt[nd * loc + a] = fe[a];
+        diagK[nd * loc + a] = dk[a];
+      }
+      if (haveInitTan) {
+        for (int q = 0; q < nn; q++) blockK0[(size_t)nn * loc + q] = blk[q];
+      }
+    }
+  };
+  if (useXferPar && nAct >= 16) mfForBlocks(nAct, mfBlocksFor(nAct), gatherP2G);
+  else gatherP2G(0, nAct, 0);
 
   for (int i = 0; i < nAct; i++) {
     const double mi = mNode[i];
@@ -658,24 +783,69 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   const auto tP2G = Clock::now();
   stats.wallP2GS = std::chrono::duration<double>(tP2G - tStart).count();
 
-  // Committed-trial & Phase 1.5 linearization scratch
+  // Committed-trial, Phase 1.5 linearization, and deterministic gather scratch
   std::vector<double> trF, trR, trV, trEps, trSigHat, trSig;
   std::vector<double> linFi, linSg, linDc, linCornerGHat;
   std::vector<double> fStaticLast(nDof, 0.0);
+  std::vector<double> resPflux((size_t)9 * N, 0.0), tanPflux((size_t)9 * N, 0.0);
+  std::vector<double> resCornerF(pCorners.size() * nd, 0.0), tanCornerF(pCorners.size() * nd, 0.0);
+  std::vector<double> fIntBuf(nDof, 0.0), fLinBuf(nDof, 0.0);
 
-  const bool doOMP = cfg.useOpenMP && mats.threadSafe();
   bool hasExactTan = false;
   if (cfg.useExactTangent) {
     double Dprobe[36];
     hasExactTan = mats.getTangent(0, Dprobe);
   }
 
+  // Shared deterministic node-centric force gather (ascending particle/entry order -> bit-identical
+  // across 1, 2, 4, 8, 24 threads; zero thread-local nDof buffers).
+  auto gatherNodalForce = [&](const std::vector<double> &pFlux,
+                              const std::vector<double> &pCornerF,
+                              std::vector<double> &fOut) {
+    auto body = [&](long lo, long hi, int) {
+      for (int loc = (int)lo; loc < (int)hi; loc++) {
+        double sNode[3] = {0.0, 0.0, 0.0};
+        for (int e = supNodePtr[loc]; e < supNodePtr[loc + 1]; e++) {
+          const int k = supNodeEnt[e];
+          const int p = supNodeP[e];
+          const double *Pf = &pFlux[(size_t)9 * p];
+          if (!pOdd[p]) {
+            const double *dw = &pdW[nd * k];
+            for (int i = 0; i < nd; i++) {
+              double s = 0.0;
+              for (int K = 0; K < nd; K++) s += Pf[3 * i + K] * dw[K];
+              sNode[i] += s;
+            }
+          } else {
+            for (int i = 0; i < nd; i++) {
+              const double *dsi = &pdSc[(nd * k + i) * nd];
+              double s = 0.0;
+              for (int K = 0; K < nd; K++) s += Pf[3 * i + K] * dsi[K];
+              sNode[i] += s;
+            }
+          }
+        }
+        if (par.antiLocking && !pCorners.empty()) {
+          for (int e = corNodePtr[loc]; e < corNodePtr[loc + 1]; e++) {
+            const int cIdx = corNodeIdx[e];
+            for (int i = 0; i < nd; i++) sNode[i] += pCornerF[(size_t)nd * cIdx + i];
+          }
+        }
+        for (int i = 0; i < nd; i++) fOut[nd * loc + i] = sNode[i];
+      }
+    };
+    if (useXferPar && nAct >= 16) mfForBlocks(nAct, mfBlocksFor(nAct), body);
+    else body(0, nAct, 0);
+  };
+
   // ---- 2. Stateless residual evaluator g(u) (exact Mode-A physics) -----------
   // Returns 0 on success, < 0 on trial refusal (det <= 0, grid exit, material refusal).
+  // Under threads (R2-8(e)), reports the exact lowest failing particle index via lastMatFail.
   auto evalResidual = [&](const std::vector<double> &uIn, std::vector<double> &gOut,
                           bool saveTrial) -> int {
     const auto tR0 = Clock::now();
     stats.resEvals++;
+    lastMatFail = -1;
     std::vector<double> u(nDof);
     for (int dof = 0; dof < nDof; dof++) u[dof] = isFixed[dof] ? uPresc[dof] : uIn[dof];
 
@@ -693,10 +863,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       }
     }
 
-    std::vector<double> fInt(nDof, 0.0);
-    std::atomic<int> failCode{0};
-
-    auto evalOneParticle = [&](int p, std::vector<double> &fLocal) -> int {
+    auto evalOneParticle = [&](int p) -> int {
       const int k0 = pOff[p], k1 = pOff[p + 1];
       const bool useOdd = (pOdd[p] != 0);
 
@@ -834,82 +1001,79 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
         pbar /= nd;
       }
 
-      for (int k = k0; k < k1; k++) {
-        const int loc = pLoc[k];
-        if (!useOdd) {
-          double ga[3];
-          for (int j = 0; j < nd; j++) {
+      // Pull back P_flux = vol * (sg - pbar*I) * Fi^T once per particle for node-centric gather
+      double *Pf = &resPflux[(size_t)9 * p];
+      if (LADRUNO_MUTATE_MPM == MUT_ZERO) {
+        for (int q = 0; q < 9; q++) Pf[q] = 0.0;
+        if (avg) {
+          for (int q = 0; q < nc; q++)
+            for (int i = 0; i < nd; i++) resCornerF[(size_t)(c0 + q) * nd + i] = 0.0;
+        }
+      } else {
+        for (int i = 0; i < nd; i++) {
+          for (int K = 0; K < nd; K++) {
             double s = 0.0;
-            for (int K = 0; K < nd; K++) s += pdW[nd * k + K] * Fi[nd * K + j];
-            ga[j] = s;
-          }
-          for (int i = 0; i < nd; i++) {
-            double s = 0.0;
-            for (int j = 0; j < nd; j++) s += sg[3 * i + j] * ga[j];
-            if (avg) s -= pbar * ga[i];
-            const double fi = (LADRUNO_MUTATE_MPM == MUT_ZERO) ? 0.0 : vol * s;
-            fLocal[nd * loc + i] += fi;
-          }
-        } else {
-          for (int i = 0; i < nd; i++) {
-            const double *dsi = &pdSc[(nd * k + i) * nd];
-            double gi[3];
-            for (int j = 0; j < nd; j++) {
-              double s = 0.0;
-              for (int K = 0; K < nd; K++) s += dsi[K] * Fi[nd * K + j];
-              gi[j] = s;
+            if (par.smallKin) {
+              s = sg[3 * i + K] - ((avg && i == K) ? pbar : 0.0);
+            } else {
+              for (int j = 0; j < nd; j++) {
+                const double sij = sg[3 * i + j] - ((avg && i == j) ? pbar : 0.0);
+                s += sij * Fi[nd * K + j];
+              }
             }
-            double s = 0.0;
-            for (int j = 0; j < nd; j++) s += sg[3 * i + j] * gi[j];
-            if (avg) s -= pbar * gi[i];
-            const double fi = (LADRUNO_MUTATE_MPM == MUT_ZERO) ? 0.0 : vol * s;
-            fLocal[nd * loc + i] += fi;
+            Pf[3 * i + K] = vol * s;
           }
         }
-      }
-      if (avg && LADRUNO_MUTATE_MPM != MUT_ZERO) {
-        for (int q = 0; q < nc; q++) {
-          const int loc = pCorners[c0 + q];
-          for (int i = 0; i < nd; i++)
-            fLocal[nd * loc + i] += vol * pbar * gHat[nd * q + i];
+        if (avg) {
+          for (int q = 0; q < nc; q++)
+            for (int i = 0; i < nd; i++)
+              resCornerF[(size_t)(c0 + q) * nd + i] = vol * pbar * gHat[nd * q + i];
         }
       }
       return 0;
     };
 
-#ifdef _OPENMP
-    if (doOMP && N >= 64) {
-      int nThreads = omp_get_max_threads();
-      std::vector<std::vector<double>> fTls(nThreads, std::vector<double>(nDof, 0.0));
-      #pragma omp parallel
-      {
-        const int tid = omp_get_thread_num();
-        auto &fl = fTls[tid];
-        #pragma omp for schedule(static)
-        for (int p = 0; p < N; p++) {
-          if (failCode.load(std::memory_order_relaxed) != 0) continue;
-          const int rc = evalOneParticle(p, fl);
+    if (useMatPar && N >= 2) {
+      const int nbP = mfBlocksFor(N);
+      std::vector<int> blkFailP(nbP, -1), blkFailCode(nbP, 0);
+      std::atomic<int> minFailP{N};
+      mfForBlocks(N, nbP, [&](long lo, long hi, int b) {
+        for (int p = (int)lo; p < (int)hi; p++) {
+          if (p >= minFailP.load(std::memory_order_relaxed)) break;
+          const int rc = evalOneParticle(p);
           if (rc != 0) {
-            int expected = 0;
-            failCode.compare_exchange_strong(expected, rc, std::memory_order_relaxed);
+            blkFailP[b] = p;
+            blkFailCode[b] = rc;
+            int cur = minFailP.load(std::memory_order_relaxed);
+            while (p < cur && !minFailP.compare_exchange_weak(cur, p, std::memory_order_relaxed)) {}
+            break;
           }
         }
+      });
+      mats.afterParallel();
+      int pf = -1, pCode = 0;
+      for (int b = 0; b < nbP; b++) {
+        if (blkFailP[b] >= 0) { pf = blkFailP[b]; pCode = blkFailCode[b]; break; }
       }
-      if (failCode.load(std::memory_order_relaxed) == 0) {
-        for (int t = 0; t < nThreads; t++)
-          for (int dof = 0; dof < nDof; dof++) fInt[dof] += fTls[t][dof];
+      if (pf >= 0) {
+        if (pCode == -4) lastMatFail = pf;
+        stats.wallResS += std::chrono::duration<double>(Clock::now() - tR0).count();
+        return pCode;
       }
-    } else
-#endif
-    {
+    } else {
+      QuietSpan quiet(*this);
+      if (hostPar && !useMatPar) quiet.begin();
       for (int p = 0; p < N; p++) {
-        const int rc = evalOneParticle(p, fInt);
-        if (rc != 0) { failCode.store(rc, std::memory_order_relaxed); break; }
+        const int rc = evalOneParticle(p);
+        if (rc != 0) {
+          if (rc == -4) lastMatFail = p;
+          stats.wallResS += std::chrono::duration<double>(Clock::now() - tR0).count();
+          return rc;
+        }
       }
     }
 
-    const int failVal = failCode.load(std::memory_order_relaxed);
-    if (failVal != 0) return failVal;
+    gatherNodalForce(resPflux, resCornerF, fIntBuf);
 
     // Combine fInt + ghost - fExt + inertia + Rayleigh alphaM; save pure internal stress force (for condForce)
     gOut.resize(nDof);
@@ -918,8 +1082,8 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       const double gi = ghostNode[i];
       for (int a = 0; a < nd; a++) {
         const int dof = nd * i + a;
-        const double fStat = fInt[dof] + gi * u[dof] - fExt[dof];
-        if (saveTrial) fStaticLast[dof] = fInt[dof];
+        const double fStat = fIntBuf[dof] + gi * u[dof] - fExt[dof];
+        if (saveTrial) fStaticLast[dof] = fIntBuf[dof];
         double fInert = 0.0;
         if (!cfg.quasiStatic) {
           const double acc = c1 * u[dof] - c2 * v0[dof] - c3 * a0[dof];
@@ -933,14 +1097,13 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     return 0;
   };
 
-  // ---- 2b. Phase 1.5: Linearization cache + O(P*n_s) exact tangent J*v -------
+  // ---- 2b. Phase 1.5: Linearization cache + O(P*n_s) consistent tangent J*v ---
   // Reads mats.getTangent(p) from the ALREADY-evaluated trial state at u (zero extra
   // setTrialStrain calls!) and pushes forward to spatial Dc.
   auto buildLinearization = [&]() -> bool {
     if (!hasExactTan) return false;
-    const int nvv2 = nvv * nvv;
     linDc.resize((size_t)N * nvv2);
-    for (int p = 0; p < N; p++) {
+    auto oneTan = [&](int p) -> bool {
       double Dmat[36] = {0};
       if (!mats.getTangent(p, Dmat)) return false;
       double *Dc = &linDc[(size_t)nvv2 * p];
@@ -951,26 +1114,48 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       } else {
         ladruno_hypo::pushTangentPlaneStrain(&trR[(size_t)nn * p], Dmat, Dc);
       }
+      return true;
+    };
+    if (useMatPar && N >= 2) {
+      const int nbP = mfBlocksFor(N);
+      std::vector<char> blkOk(nbP, 1);
+      mfForBlocks(N, nbP, [&](long lo, long hi, int b) {
+        for (int p = (int)lo; p < (int)hi; p++)
+          if (!oneTan(p)) { blkOk[b] = 0; break; }
+      });
+      mats.afterParallel();
+      for (int b = 0; b < nbP; b++) if (!blkOk[b]) return false;
+      return true;
     }
+    QuietSpan quiet(*this);
+    if (hostPar && !useMatPar) quiet.begin();
+    for (int p = 0; p < N; p++) if (!oneTan(p)) return false;
     return true;
   };
 
   // Consistent-to-first-order O(P * n_s) matrix-free tangent matvec (exact for smallKin,
   // O(||F_rel - I||)-consistent for finite-step hypo per R2-5 Taylor test):
   // material B^T D_c B + spatial hypo geometric stress + F-bar tangent + ghost + inertia.
-  // Reads ONLY flat arrays (zero NDMaterial calls!), so OpenMP is always safe when requested.
+  // Reads ONLY flat arrays (zero NDMaterial calls!), so threading is always safe and bit-identical.
   auto tangentMatVec = [&](const std::vector<double> &vIn, std::vector<double> &Jv) -> bool {
     const auto tM0 = Clock::now();
     stats.matVecs++;
-    const int nvv2 = nvv * nvv;
     const int nc = 1 << nd;
-    std::vector<double> fLin(nDof, 0.0);
 
-    auto matVecOneParticle = [&](int p, std::vector<double> &fLocal) {
-      if (LADRUNO_MUTATE_MPM == MUT_ZERO) return;
+    auto matVecOneParticle = [&](int p) {
+      double *Pf = &tanPflux[(size_t)9 * p];
+      const bool avg = par.antiLocking && alPend[p] == 1;
+      if (LADRUNO_MUTATE_MPM == MUT_ZERO) {
+        for (int q = 0; q < 9; q++) Pf[q] = 0.0;
+        if (avg) {
+          const int c0 = pCornerOff[p];
+          for (int q = 0; q < nc; q++)
+            for (int i = 0; i < nd; i++) tanCornerF[(size_t)(c0 + q) * nd + i] = 0.0;
+        }
+        return;
+      }
       const int k0 = pOff[p], k1 = pOff[p + 1];
       const bool useOdd = (pOdd[p] != 0);
-      const bool avg = par.antiLocking && alPend[p] == 1;
       const double vol = trV[p];
       const double *Dc = &linDc[(size_t)nvv2 * p];
       const double *sg = &linSg[(size_t)9 * p];
@@ -1044,9 +1229,8 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       double Stilde[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
       mf_detail::voigtToTensor3x3(nd, sv, Stilde);
 
-      // 3. Exact spatial hypo-kernel geometric stress derivative of vol * (R1 * sigHat * R1^T) * g_a:
+      // 3. Consistent-to-first-order spatial hypo-kernel geometric stress derivative:
       //    d(J*sigma*g_a) = J * [ D_c:sym(L) + tr(L)*sigma - sigma*L^T + Omega*sigma - sigma*Omega ] * g_a
-      //    where Omega = 0.5*(L - L^T). In 1D uniaxial compression tr(L)*sigma - sigma*L^T = 0 exactly!
       if (!par.smallKin) {
         double trLGeo = 0.0;
         for (int i = 0; i < nd; i++) trLGeo += L[3 * i + i];
@@ -1065,7 +1249,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
           }
       }
 
-      // 4. Exact F-bar anti-locking tangent (matches LadrunoMPMPoint::addFbarTangent in O(n_s))
+      // 4. F-bar anti-locking tangent (matches LadrunoMPMPoint::addFbarTangent in O(n_s))
       if (avg) {
         const int c0 = pCornerOff[p];
         double Lhat[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
@@ -1115,7 +1299,6 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
           Stilde[3 * i + i] -= betaOverV;
         }
         for (int q = 0; q < nc; q++) {
-          const int base = nd * pCorners[c0 + q];
           const double *gh = &linCornerGHat[(size_t)(c0 + q) * nd];
           for (int i = 0; i < nd; i++) {
             double fc = betaRow * gh[i];
@@ -1124,88 +1307,41 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
               for (int k = 0; k < nd; k++) t += Lhat[3 * k + i] * gh[k];
               fc -= vol * pbar * t;
             }
-            fLocal[base + i] += fc;
+            tanCornerF[(size_t)(c0 + q) * nd + i] = fc;
           }
         }
       }
 
-      // 5. Scatter vol * Stilde to support nodes
-      if (!useOdd) {
-        if (par.smallKin) {
-          for (int k = k0; k < k1; k++) {
-            const int base = nd * pLoc[k];
-            const double *dw = &pdW[nd * k];
-            for (int i = 0; i < nd; i++) {
-              double s = 0.0;
-              for (int j = 0; j < nd; j++) s += Stilde[3 * i + j] * dw[j];
-              fLocal[base + i] += vol * s;
-            }
-          }
-        } else {
-          // Pull back P_tilde = vol * Stilde * Fi^T once per particle!
-          double Ptilde[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
-          for (int i = 0; i < nd; i++)
-            for (int K = 0; K < nd; K++) {
-              double s = 0.0;
-              for (int j = 0; j < nd; j++) s += Stilde[3 * i + j] * Fi[nd * K + j];
-              Ptilde[3 * i + K] = vol * s;
-            }
-          for (int k = k0; k < k1; k++) {
-            const int base = nd * pLoc[k];
-            const double *dw = &pdW[nd * k];
-            for (int i = 0; i < nd; i++) {
-              double s = 0.0;
-              for (int K = 0; K < nd; K++) s += Ptilde[3 * i + K] * dw[K];
-              fLocal[base + i] += s;
-            }
-          }
-        }
+      // 5. Pull back P_tilde = vol * Stilde * Fi^T once per particle for deterministic gather
+      if (par.smallKin) {
+        for (int i = 0; i < nd; i++)
+          for (int K = 0; K < nd; K++) Pf[3 * i + K] = vol * Stilde[3 * i + K];
       } else {
-        for (int k = k0; k < k1; k++) {
-          const int base = nd * pLoc[k];
-          for (int i = 0; i < nd; i++) {
-            const double *dsi = &pdSc[(nd * k + i) * nd];
+        for (int i = 0; i < nd; i++)
+          for (int K = 0; K < nd; K++) {
             double s = 0.0;
-            if (par.smallKin) {
-              for (int j = 0; j < nd; j++) s += Stilde[3 * i + j] * dsi[j];
-            } else {
-              for (int j = 0; j < nd; j++) {
-                double gij = 0.0;
-                for (int K = 0; K < nd; K++) gij += dsi[K] * Fi[nd * K + j];
-                s += Stilde[3 * i + j] * gij;
-              }
-            }
-            fLocal[base + i] += vol * s;
+            for (int j = 0; j < nd; j++) s += Stilde[3 * i + j] * Fi[nd * K + j];
+            Pf[3 * i + K] = vol * s;
           }
-        }
       }
     };
 
-#ifdef _OPENMP
-    if (cfg.useOpenMP && N >= 64) {
-      int nThreads = omp_get_max_threads();
-      std::vector<std::vector<double>> fTls(nThreads, std::vector<double>(nDof, 0.0));
-      #pragma omp parallel
-      {
-        const int tid = omp_get_thread_num();
-        auto &fl = fTls[tid];
-        #pragma omp for schedule(static)
-        for (int p = 0; p < N; p++) matVecOneParticle(p, fl);
-      }
-      for (int t = 0; t < nThreads; t++)
-        for (int dof = 0; dof < nDof; dof++) fLin[dof] += fTls[t][dof];
-    } else
-#endif
-    {
-      for (int p = 0; p < N; p++) matVecOneParticle(p, fLin);
+    if (useXferPar && N >= 2) {
+      mfForBlocks(N, mfBlocksFor(N), [&](long lo, long hi, int) {
+        for (int p = (int)lo; p < (int)hi; p++) matVecOneParticle(p);
+      });
+    } else {
+      for (int p = 0; p < N; p++) matVecOneParticle(p);
     }
+
+    gatherNodalForce(tanPflux, tanCornerF, fLinBuf);
 
     Jv.resize(nDof);
     for (int i = 0; i < nAct; i++) {
       const double diagNodal = ghostNode[i] + mNode[i] * inertDiagFac;
       for (int a = 0; a < nd; a++) {
         const int dof = nd * i + a;
-        Jv[dof] = isFixed[dof] ? 0.0 : (fLin[dof] + diagNodal * vIn[dof]);
+        Jv[dof] = isFixed[dof] ? 0.0 : (fLinBuf[dof] + diagNodal * vIn[dof]);
       }
     }
     stats.wallMatVecS += std::chrono::duration<double>(Clock::now() - tM0).count();

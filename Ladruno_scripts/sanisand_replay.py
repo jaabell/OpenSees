@@ -172,9 +172,15 @@ def replay(ops, tag, sigma, alpha, alpha_in, z, e, dstrain, convention,
         ratio_before, ratio_after = out[i], out[i + 1]
         i += 2
         tangent_ep = [out[i + 6 * r:i + 6 * r + 6] for r in range(6)]
+        i += 36
+    # WP-279 tail (absent before WP-279): the private copy's dual census for the update
+    dual = None
+    if len(out) > i + 1 and int(out[i]) == 279:
+        n_dual = int(out[i + 1])
+        dual = dict(zip(("eager", "replays", "owed"), out[i + 2:i + 2 + n_dual]))
     return dict(rc=int(rc), stats=stats, trace=recs, sas=sas,
                 alpha_ratio_before=ratio_before, alpha_ratio_after=ratio_after,
-                tangent_ep=tangent_ep,
+                tangent_ep=tangent_ep, dual=dual,
                 trace_dropped=int(dropped),
                 sigma=st[0:6], alpha=st[6:12], alpha_in=st[12:18], z=st[18:24],
                 e=st[24], p=st[25], q=st[26], f_before=st[27], f_after=st[28],

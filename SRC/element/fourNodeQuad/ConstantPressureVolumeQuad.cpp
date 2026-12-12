@@ -46,6 +46,7 @@
 #include <Channel.h>
 #include <FEM_ObjectBroker.h>
 #include <elementAPI.h>
+#include <LadrunoElementShell.h>   // Ladruno (WP-281): parameter forwarding helpers
 
 void* OPS_ConstantPressureVolumeQuad()
 {
@@ -1572,6 +1573,24 @@ ConstantPressureVolumeQuad::getResponse(int responseID, Information &eleInfo)
   } else
 
     return -1;
+}
+
+// Ladruno (WP-281, gap G01): forward setParameter to the Gauss-point materials.
+// Without it the MovableObject default (-1) answered, so updateMaterialStage,
+// `parameter ... element` and setParameter never reached the materials: on a
+// mesh made only of this element a staged material (LadrunoHS, PDMY, ...) never
+// left stage 0, with one console warning. 'material k <args>' addresses GP k
+// (1-based); every other name, materialState included, is a broadcast
+// (LadrunoElementShell.h). No element updateParameter: Parameter::update calls
+// the materials that registered themselves. No Ki cache (getInitialStiff recomputes).
+int
+ConstantPressureVolumeQuad::setParameter(const char **argv, int argc, Parameter &param)
+{
+  if (argc < 1)
+    return -1;
+  if (LadrunoShell::isMaterialPointToken(argv[0]))
+    return LadrunoShell::forwardToMaterialPoint(materialPointers, 4, false, argv, argc, param);
+  return LadrunoShell::forwardToMaterials(materialPointers, 4, argv, argc, param);
 }
 
 int

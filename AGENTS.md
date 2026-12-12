@@ -15,6 +15,8 @@ that explains it; the guides point into the ledgers, they do not replace them.
 | Adding or changing a material (`SRC/material/`) | [`.claude/skills/ladruno-new-material/SKILL.md`](.claude/skills/ladruno-new-material/SKILL.md) |
 | Changing the profiler or monitor viewers (`Ladruno_tools/`) | [`.claude/skills/ladruno-viewer-tools/SKILL.md`](.claude/skills/ladruno-viewer-tools/SKILL.md) |
 | Running or implementing the MPM program (WP-232, `/ladruno-mpm <wp>`) | [`.claude/skills/ladruno-mpm/SKILL.md`](.claude/skills/ladruno-mpm/SKILL.md) |
+| Running or implementing Solver & Wave Acceleration (WP-260, `/ladruno-solver-accel <wp>`) | [`.claude/skills/ladruno-solver-accel/SKILL.md`](.claude/skills/ladruno-solver-accel/SKILL.md) |
+| Dual numbers: templating a kernel, a dual tangent oracle, DDM by duals (WP-262…, `/ladruno-dual <wp>`) | [`.claude/skills/ladruno-dual/SKILL.md`](.claude/skills/ladruno-dual/SKILL.md) |
 
 The mechanical items are enforced by `python ci/check_quirk_patterns.py` (a
 static gate in `ladruno.yml`). When a quirk names a greppable pattern, add it
@@ -113,7 +115,9 @@ The splash banner prints an active-feature list under the LADRUNO ASCII art.
 1. Add/edit a line in `Ladruno_scripts/banner_features.txt`.
 2. `python Ladruno_scripts/patch_banner.py` — regenerates the `FEATURES-START/END`
    blocks in `SRC/tcl/tclMain.cpp` and `SRC/interpreter/PythonModule.cpp`.
-3. Rebuild: `Ladruno_scripts\build.bat OpenSees OpenSeesSP OpenSeesMP`.
+3. Rebuild everything: `Ladruno_scripts\build.bat`. The feature list also lives in
+   `PythonModule.cpp`, so naming only the Tcl targets leaves `opensees.pyd` and
+   `openseesmp.pyd` printing the old list (rule 2 under Building).
 
 Every `shipped` implementations fragment should have a matching banner line
 (name it in the fragment's `banner:` and the gate checks it exists). (Banner art itself comes from `banner_ASCII.txt` → `BANNER-START/END`.)
@@ -124,12 +128,16 @@ Every `shipped` implementations fragment should have a matching banner line
 - `Ladruno_internal/` — build history / compilation journal; deep build and
   toolchain detail. See `BUILD_GOTCHAS.md` (env/runtime workarounds: Python 3.12
   ABI, batch traps, CMake-4.3 shadow, MUMPS, test bootstrap, installer DLL-lock)
-  and `WORKFLOW_GOTCHAS.md` (PR/CI/git traps on this fast-auto-merging fork:
+  and `WORKFLOW_GOTCHAS.md` (PR/CI/git traps on this fork:
   stranded commits, stale-PR "no checks", header stamp, vanilla footprint)
   and `ISSUES.md` (issues as shared memory: board, handoffs, labels).
 - `Ladruno_scripts/` — build, installer, banner, and test tooling.
 - `.claude/skills/` — the task guides above (tracked; the rest of `.claude/` is
   session scratch and stays ignored).
+- `.agents/skills/` — task guides for Gemini/Antigravity (the WP-260 critic,
+  `ladruno-solver-accel-critic`; tracked; the rest of `.agents/`, incl.
+  `.agents/worktrees/`, is ignored). The quirk lint's
+  `pointers` rule checks them like `.claude/skills/`.
 
 ## PRs and branches (ADR-87 D9/D10 — in force)
 

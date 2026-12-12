@@ -766,7 +766,7 @@ nDMaterial LadrunoRCConcrete $tag $E $nu \
     -Te <e…> -Ts <s…> [-Td <d…>] \
     [-Kc $Kc] [-betaFloor $f] [-rho $rho] \
     [-beta] [-lublinerReduced] \
-    [-secant | -numericalTangent] \
+    [-secant | -numericalTangent | -dualTangent] \
     [-interlock [-agg $ag] [-crackStrain $ec] [-crackSpacing $sθ] [-lch $l] [-betaSrMin $m]] \
     [-cyclic] \
     [-xcrack [-degKappa $k] [-degSlipRef $sr] [-degMin $dm]] \
@@ -792,6 +792,7 @@ nDMaterial LadrunoRCFiniteStrain $tag $E $nu  <same backbones + flags as above>
 | `-rho` | mass density (also the element mass for explicit, §19) | 0.0 |
 | `-beta` / `-lublinerReduced` | enable MCFT compression softening (§3) / reduce the Lubliner t–c interaction | OFF / OFF |
 | `-secant` / `-numericalTangent` | secant / forward-difference tangent | algorithmic |
+| `-dualTangent` | exact algorithmic tangent: d(sigma)/d(eps) of the executed return map by one `Dual<6>` pass (WP-263). **Recommended (decision D2, 2026-11-29), not the default, in implicit and IMPL-EX analyses.** Like-for-like (2x2 RC panel, 60 steps, `-noeas`, same curves), total Newton iterations dual vs default: implicit 144 vs 1166; `-implex -implexAlpha 0` 166 vs 586; `-implex` with sp + LoadControl 174 vs 655 (3.5-8x fewer). For IMPL-EX runs prefer LoadControl (sp) or `-implexAlpha 0`: under DisplacementControl the pseudo-time clock (`ops_Dt` = the iterate's dlambda) moves the extrapolation with every Newton iterate, which confounds any tangent. Valid under `-implex`: it differentiates the extrapolated map, and after the commit the material keeps that explicit-pass tangent. With the default tangent the commit leaves the IMPLICIT tangent (indefinite on softening, and not condensed in PlaneStress/PlateFiber), which DisplacementControl's predictor then reads; that is pre-WP behaviour, kept for bit-identity. The sigma_33 condensation iterates on the secant slope and takes the dual at the root, so the stress path is the default's. On a capped interlock crack it keeps the default's `-betaSrMin` shear floor (the exact capped tangent is singular and breaks ASDShellQ4's EAS update); `-betaSrMin 0` gives the exact map. Not exact at an equal tensile principal pair (a kink) or in the BeamFiber `-crackCheck sum` cap (its own FD term, n1 rotation omitted). Cost about 3.7x per call, about 5.8x per trial in the condensed views | algorithmic (secant W_B C0 + cross-terms) |
 | `-interlock` | enable aggregate-interlock shear bound (§4.1) | OFF |
 | `-agg` / `-crackStrain` / `-crackSpacing` / `-lch` / `-betaSrMin` | `a_g` / crack-freeze strain / spacing `s_θ` / explicit `lch` / residual shear floor | 16 / 0 / 0 / auto / 0.01 |
 | `-cyclic` | enable cyclic friction-slip (⇒ `-interlock`, §4.2) | OFF |
@@ -1043,6 +1044,7 @@ tonne/mm³, N (the apeGmsh/STKO convention).
 | **3a** | `-tensStiff` | post-crack `σ_xx==σ_ts(ε1)`; equibiaxial both normals; PlateFiber `Nxx==σ_ts·h`; FD (g++) | numpy T1 + g++ + `…_tensstiff.py` | #273 |
 | **3b** | `-autoRegularization` | `g_reg·lch` mesh-objective; no-op at `lch=lch_ref`; steep-damage monotone (g++) | numpy R1 + g++ + `…_reg.py` | #277 |
 | **3b-struct** | structural objectivity | Bažant `ASDShellQ4` bar: energy mesh-objective with reg, halves without (negative control) | `…_meshobj.py` | #281 |
+| **WP-263** | `-dualTangent` (recommended by D2, not the default) | dual = FD of the exact map at <= 2.8e-10 over 11 state classes; on an equal tensile principal pair (a kink) the FD converges to it at first order (3.35e-7 at h = 1e-10); stress and history bit-identical to the default, the sigma_33 condensation included (64000 random plane-stress trials); element `K` = FD with it, not without; IMPL-EX explicit-pass tangent = FD (ndTest); like-for-like Newton totals 144/1166, 166/586, 174/655 | `…_dual_cpp.py` (g++) + `…_dual.py` + `tests/_testbed/rc_newton_count.py` | #1181 |
 | **4b** | finite-strain view | `σ==(small-strain RC at ½lnB)/J`; elastic `K==FD`; isotropic objectivity ×2; det F guard | `test_ladrunoRCFiniteStrain.py` | #282 |
 
 > [!note] The load-bearing gate is β-on-the-strength-axis

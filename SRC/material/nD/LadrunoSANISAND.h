@@ -110,6 +110,7 @@
 // does not; the include resolved correctly anyway, so nothing depended on the
 // error, but on this class the comments have been wrong more often than the code.)
 #include "UWmaterials/ManzariDafalias.h"
+#include "LadrunoSANISANDKernelTypes.h"   // Ladruno WP-279: DualRecord (plain data, no templates)
 
 // ===========================================================================
 //  Ladruno (ADR-92 P1): the IMPL-EX option block.
@@ -255,9 +256,16 @@ struct LadrunoReplayRequest            // Ladruno WP-127
     }
 };
 
+// Ladruno WP-272: the IntScheme-1 kernel's host adapter
+// (LadrunoSANISANDKernelGlue.h, included by LadrunoSANISAND.cpp only).
+namespace ladruno_sanisand_kernel { template <class H> struct Glue; }
+
 class LadrunoSANISAND : public ManzariDafalias
 {
   public:
+    // Ladruno WP-272: the kernel glue reads and writes the integrator members
+    // (the vanilla names), exactly as ManzariDafalias::integrate() did.
+    template <class H> friend struct ladruno_sanisand_kernel::Glue;
 
     // full constructor, explicit classTag -- used by the parser and by the
     // LadrunoSANISAND3D / LadrunoSANISANDPlaneStrain wrappers.
@@ -374,6 +382,21 @@ class LadrunoSANISAND : public ManzariDafalias
                                int meFallback, int start, int tangentFix,
                                bool verbose);                          // Ladruno WP-130
 
+    // Ladruno WP-272: `-dualTangent on`. The parser validates it (IntScheme 1 or
+    // 2, TanType 2, no -implex); this setter stores it. `verbose` echoes one line.
+    // Ladruno WP-278: THREE modes. 0 off; 1 an explicit `-dualTangent on`, exactly
+    // WP-272's; 2 the parser DEFAULT: the dual with a safe first step (see
+    // mLadrunoDualArmed). `byDefault` says the deck gave no -dualTangent (the line
+    // then names the default and, when off, why); it changes nothing stored.
+    void setLadrunoDualTangent(int mode, bool verbose, bool byDefault = false);   // Ladruno WP-272, WP-278
+    static const char *ladrunoDualModeWords(int mode);                // Ladruno WP-278
+    const char *ladrunoDualUnqualified(void) const;                   // Ladruno WP-274: 0 = -dualTangent can act
+    // Ladruno WP-278: the PARSER's default for a deck without -dualTangent: mode 2
+    // (returns 0) wherever it can act, else the reason it is quietly off (the
+    // three WP-274 refusals, plus IntScheme 2 under -cppmTangent vanilla, whose
+    // reproduction the dual would replace). Called on the constructed material.
+    const char *ladrunoDualDefaultOff(void) const;                    // Ladruno WP-278
+
     // `implexError` / `avgImplexError`, on the ASDConcrete3DMaterial.cpp
     // :2073-2077 template, plus this material's own per-point detail response.
     int setParameter(const char **argv, int argc, Parameter &param);  // Ladruno (ADR-92 P1)
@@ -398,20 +421,25 @@ class LadrunoSANISAND : public ManzariDafalias
     // setTrialStrain, which is public, and because a test may want to drive it.
     int ladrunoTrialUpdate(void);   // Ladruno (ADR-92 P1)
 
-    // Ladruno WP-107 (ADR-75b stage L3-1). Narrower than the base's answer:
-    // re-entrant only when the base scheme is re-entrant (IntScheme 1) AND
-    // -implex is OFF.
-    //
-    // -implex is excluded because its diagnostics are a PROCESS-WIDE ledger
-    // (LadrunoImplexGlobals in LadrunoSANISAND.cpp: maxError, sumError, count
-    // and the four refusal buckets, all plain non-atomic members reached from
-    // every integration point). Two of those accumulators are FLOATING-POINT
-    // (sumError, and maxError's compare-and-store), so making them thread-safe
-    // is not a matter of adding an atomic -- a threaded sum changes the
-    // reported average's last bits with the thread count, which is exactly the
-    // determinism the WP exists to preserve. The honest answer for now is to
-    // refuse, loudly, and keep the ledger exact.
+    // Ladruno WP-107, revised by WP-258: IntScheme 1, 2 and 129, with or
+    // without -implex (the definition says why). The -implex ledger
+    // (LadrunoImplexGlobals) is thread-safe since WP-258: atomic counters, and
+    // per-thread error partials folded before any read. Its maxError and every
+    // counter are exact under threads; avgImplexError's FP sum is folded per
+    // thread, so under threads it may differ from one thread in its last bits
+    // (a diagnostic; the ASDConcrete WP-192 precedent). Nothing that feeds the
+    // answer reads the ledger. 258_thread_safe_soil_materials.md section 2.2.
     virtual bool ladrunoThreadSafeUpdate(void) const;   // Ladruno WP-107
+    // Ladruno WP-260f: the form answer (getStress / getTangent /
+    // getInitialTangent / commitState / revertToLastCommit), spelled here rather
+    // than inherited from ManzariDafalias::ladrunoThreadSafeForm() so that a
+    // change to the vanilla base's answer cannot widen or narrow this class's
+    // silently. Same schemes as the update answer: the getters return
+    // per-instance state (mCep, mCep_Consistent, the wrappers' thread_local
+    // buffers), and commitState's ledger is per-thread since WP-258. The SAS-ME
+    // path (129) was re-audited for WP-260f: no mutable static, every print under
+    // LadrunoOutputGuard (260f_ladruno_element_threading.md section 3).
+    virtual bool ladrunoThreadSafeForm(void) const;     // Ladruno WP-260f
 
     // Ladruno WP-127 (TIMs F21): load a state into THIS instance and apply one
     // strain increment through the ordinary setTrialStrain path (so the
@@ -439,6 +467,121 @@ class LadrunoSANISAND : public ManzariDafalias
     }
 
   protected:
+
+    // Ladruno WP-272: HIDES ManzariDafalias::integrate() (non-virtual; every
+    // caller is a LadrunoSANISAND member, so all of them now reach this one).
+    // On the IntScheme-1 plastic stage it runs the extracted kernel
+    // (LadrunoSANISANDKernel.h) through LadrunoSANISANDKernelGlue.h -- in
+    // double, bit-identical to the vanilla code (tests/
+    // test_ladruno_sanisand_kernel_cpp.py), or, under -dualTangent on, in
+    // Dual<6>, whose value path is the same bits and whose derivative is the
+    // algorithmic tangent of the executed substep chain. Every other stage and
+    // scheme calls ManzariDafalias::integrate() unchanged.
+    // Ladruno WP-279: and, when nobody read the previous update's tangent, it runs
+    // the update in double and only RECORDS what the dual needs (the lazy dual):
+    // ladrunoDualEnsure(), called by every reader, then computes it once.
+    void integrate();                                                  // Ladruno WP-272
+    void ladrunoDualInit(void);                                        // Ladruno WP-272
+    void ladrunoCPPMDualTangent(const double *censusBefore, bool eager);   // Ladruno WP-272 (IntScheme 2); WP-279: eager
+    // Ladruno WP-272: finite + norm cap. WP-279: Ce (row-major) is the operator the
+    // update left in mCe, from the replay; 0 = read mCe (the eager passes).
+    void ladrunoDualAccept(const double *D, const double *Ce = 0);
+    // Ladruno WP-279: the lazy dual. ladrunoDualEnsure() is the ONE gate in front of
+    // every reader of mLadrunoDualValid / mLadrunoDualCapped / mCepDual (the wrappers'
+    // getTangent under TanType 2 with the dual on, the `dualTangent` response): if the
+    // current update's dual tangent is still pending it computes it, once, from
+    // mLadrunoDualRec (into scratch: the material's state is never touched) and
+    // accepts it exactly as the eager pass would have (same D, same cap, same stats).
+    // It also marks the tangent READ, which is what the adaptive strategy keys on.
+    // ladrunoDualBeginUpdate() opens every integrate(): it retires the previous
+    // update's pending record (counted as never read) and says whether THIS update
+    // runs the dual eagerly.
+    void ladrunoDualEnsure(void);                                      // Ladruno WP-279
+    bool ladrunoDualBeginUpdate(void);                                // Ladruno WP-279
+    void ladrunoDualDrop(void);                                        // Ladruno WP-279: forget a pending record
+    void ladrunoCPPMDualCompute(void);                                 // Ladruno WP-279: IntScheme 2 from the record
+    static int ladrunoDualStrategyFromEnv(void);                       // Ladruno WP-279: diagnostic
+    // Ladruno WP-278: the PARSER defaults it to 2 where it can act
+    // (ladrunoDualDefaultOff); the MEMBER's construction value stays 0, so every
+    // non-parser path (getCopy, recvSelf, the wire) carries the value it is handed
+    // and an older database, which carries 0 or 1, restores 0 or 1.
+    int    mLadrunoDualTangent;   // Ladruno WP-272: -dualTangent; 0 off, 1 on, 2 the default (WP-278)
+    // Ladruno WP-278: the safe first step of mode 2 (owner, 2026-12-03). While
+    // armed, a plastic-stage update hands out what `off` hands out and runs no dual
+    // pass. ARMED by an accepted commit on the elastic stage (never by a trial);
+    // CLOSED by the first accepted commit on the plastic stage whose strain
+    // increment norm exceeds 1e-10: a hold's is ~1e-19 (measured), a real step's
+    // > 1e-7. In mode 2 a FAILED step re-arms it (revertToLastCommit, when the
+    // reverted trial was real), so the retry runs on off's tangent too; going back
+    // to stage 0 and committing re-arms. Arming and closing are bookkeeping in every
+    // mode (they act in mode 2 only), so a runtime 2 -> 0 -> 2 keeps its place; the
+    // re-arm on a revert is mode 2's only. A point with no stage-0 commit never arms.
+    bool   mLadrunoDualArmed;     // Ladruno WP-278
+    void   ladrunoDualWindowCommit(void);                              // Ladruno WP-278: call BEFORE the base commit
+    bool   mLadrunoDualValid;     // Ladruno WP-272: the LAST update left a usable dual tangent
+    bool   mLadrunoDualCapped;    // Ladruno WP-272: ... a finite one above the cap: TanType 2 hands out mCep
+    Matrix mCepDual;              // Ladruno WP-272: d sigma/d eps of the last finite dual pass (internal Voigt)
+    // Ladruno WP-279: the lazy dual's state. ALL of it is transient (never on the
+    // wire; revertToStart, setLadrunoDualTangent and so recvSelf / getCopy(type)
+    // clear the record; getCopy() copies it memberwise, as it copies mCepDual).
+    //   mLadrunoDualPending   0 none; 1 the current update's IntScheme-1 dual is owed
+    //                         (a Dual<6> replay of mLadrunoDualRec); 2 its IntScheme-2
+    //                         IFT is owed. Valid/Capped are false while it is owed.
+    //                         It SURVIVES commitState and revertToLastCommit, exactly
+    //                         as mLadrunoDualValid does: the first tangent of a
+    //                         LoadControl step is read after the commit and before
+    //                         any update, and the retry after a failed step reads the
+    //                         failed trial's tangent before its first update.
+    //   mLadrunoDualStrategy  0 adaptive, 1 eager (the WP-272 pass inside every
+    //                         integrate), 2 lazy (always record, compute on read;
+    //                         the DEFAULT since WP-280, was adaptive). A DIAGNOSTIC (setParameter `dualTangentStrategy`,
+    //                         or LADRUNO_SANISAND_DUAL_STRATEGY=adaptive|eager|lazy at
+    //                         construction): the tangent handed out is the same bits
+    //                         under all three; only the cost moves.
+    //   mLadrunoDualReadSinceUpdate  a reader came through ladrunoDualEnsure() since
+    //                         the last integrate(): the adaptive strategy runs the next
+    //                         update eagerly (full Newton keeps WP-272's one pass per
+    //                         update, no double pass);
+    //   mLadrunoDualReadThisStep     ... since the last commit; carried into the flag
+    //                         above AT the commit, so the update a Newmark/Displacement-
+    //                         Control newStep makes before its first tangent read is
+    //                         eager too;
+    //   mLadrunoDualEagerUnread      the current update ran an eager pass nobody has
+    //                         read yet (census slot 11 counts the ones never read).
+    int    mLadrunoDualPending;           // Ladruno WP-279
+    int    mLadrunoDualStrategy;          // Ladruno WP-279
+    bool   mLadrunoDualReadSinceUpdate;   // Ladruno WP-279
+    bool   mLadrunoDualReadThisStep;      // Ladruno WP-279
+    bool   mLadrunoDualEagerUnread;       // Ladruno WP-279
+    ladruno_sanisand_kernel::DualRecord mLadrunoDualRec;   // Ladruno WP-279 (~1.1 kB per point)
+    // Ladruno WP-272 census (per instance, since revertToStart; NOT on the wire).
+    // The `dualTangentStats` response's slots are given at its definition
+    // (LadrunoSANISAND::getResponse); the internal indices:
+    //   [0] plastic-stage updates for which the dual tangent was WANTED (the dual is
+    //       on, the safe step is closed, the update is on a dual path; IntScheme 1:
+    //       the ModifiedEuler kernel, IntScheme 2: the CPPM). WP-279: counted at the
+    //       update under every strategy, so it is the merged engine's `attempts`
+    //       whether or not the dual was then computed (slots 7 and 8 say that), of which
+    //   [1] non-finite or singular -> mCep_Consistent (WP-279: known only once computed),
+    //   [2] above the conditioning cap (kLadrunoDualNormCap = 3 ||Ce||) -> mCep (TanType 1)
+    //       (WP-279: known only once computed),
+    //   [3] produced by another path (IntScheme 1: the ME -> CPPM rescue, the
+    //       -maxSubsteps cap, a low-p abandon at T < 1; IntScheme 2: a halved,
+    //       explicit or refused CPPM return) -> mCep_Consistent;
+    //   [4] updates off both paths (the elastic stage) -> mCep_Consistent (= Ce)
+    //   [5] WP-278: plastic-stage updates of mode 2 inside its safe first step
+    //       (no dual pass; mCep_Consistent handed out, as `off`)
+    //   [6] WP-278: re-arms after a failed analysis step (mode 2; see ladrunoFailedStepRevert)
+    //   [7] WP-279: dual passes run EAGERLY inside integrate() (IntScheme 1: the
+    //       Dual<6> update; IntScheme 2: the IFT right after the return)
+    //   [8] WP-279: dual tangents computed LAZILY, at a read (replays)
+    //   [9] WP-279: wanted updates whose dual tangent was never read, so never
+    //       computed (the record retired by the next update or a reset)
+    //   [10] WP-279: replays whose value lanes did NOT reproduce the double pass bit for
+    //       bit (must be 0; the D is accepted anyway, counted so a gate sees it)
+    //   [11] WP-279: eager passes whose tangent nobody read (the adaptive guess wasted)
+    enum { LDUAL_STATS_N = 12 };
+    double mLadrunoDualStats[LDUAL_STATS_N];
 
     // Ladruno (ADR-86b): the status the wrappers' setTrialStrain returns.
     // 0 = the update integrated; -1 = the substep cap fired, the strain
@@ -537,7 +680,8 @@ class LadrunoSANISAND : public ManzariDafalias
         LWIRE_SAS_OPT_N = 12,  // WP-129's six + WP-151's hFloor, reseatHyst, softCap (b+6..b+8)
                                // + WP-152's tcPsep, tcPcontact, tcP0Max (b+9..b+11)
         LWIRE_SEP       = LWIRE_SAS + LWIRE_SAS_OPT_N + LSAS_COUNT,   // Ladruno WP-152: sep_n, sepTr_n
-        LWIRE_TAG       = LWIRE_SEP + 2,                              // Ladruno WP-151: layout tag
+        LWIRE_DUAL      = LWIRE_SEP + 2,                              // Ladruno WP-272: -dualTangent (WP-278: 3 = mode 2, armed)
+        LWIRE_TAG       = LWIRE_DUAL + 1,                             // Ladruno WP-151: layout tag
         LWIRE_SIZE      = LWIRE_TAG + 1
     };
     // Ladruno WP-151: FE_Datastore keys a sent Vector by its SIZE, so a block of the

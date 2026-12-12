@@ -2339,6 +2339,7 @@ features:
       - tests/test_ladruno_mpm_soil_refusal.py         # WP-232k: W17 refusal abort (classic Tcl deck)
       - tests/test_ladruno_mpm_soil_restart.py         # WP-232k: restart pack 4, stage flag re-asserted
       - tests/test_mpm_soil_reference.py               # WP-232k: the FE reference records' own checks
+      - tests/test_ladruno_mpm_wp253_threads.py        # WP-253: mode F at 2/4 threads == 1 thread bit for bit; loop guard; failures; classic Tcl
     tcl: WAIVED(classic-Tcl runs through OpenSees.exe inside the pytest files -- tests/ladruno_mpm_harness.py writes one deck per case, and test_ladruno_mpm_lifecycle.py carries the refusal / loadPattern-stage deck)
     zone_b: []
     core_files:
@@ -2436,6 +2437,10 @@ features:
     feature_class: material
     required_tiers: [T0, T1]
     pytest: tests/test_ladrunoNDFiberSection3d.py
+    tests:
+      - tests/test_ladrunoNDFiberSection3d.py
+      - tests/test_ladrunoUniaxialFiber_dowel.py   # WP-257
+      - tests/test_ladrunoDowel_cpp.py             # WP-257
     tcl: WAIVED(classic-Tcl runs through OpenSees.exe inside tests/test_ladrunoNDFiberSection3d.py::test_classic_tcl_engine_gives_the_same_section)
     zone_b: []
     core_files:
@@ -2452,6 +2457,10 @@ features:
       drives the uniaxial law, zero shear stress and stiffness (no dowel, as Model
       C), so reinforcing bars sit in the same NDFiber / LadrunoNDFiber section as
       the concrete. `nDMaterial LadrunoUniaxialFiber $tag $uniTag [-rho rho]`.
+      WP-257: opt-in `-dowel $fc $fy $db $ls [-dowelK kd] [-dowelSlip su] [-dowelDecay Cd]`, dowel
+      shear of the bar (Dulacska / Vintzeleou-Tassios capacity cut by the axial
+      stress, origin-oriented secant, optional cyclic decay on the re-slip), law in LadrunoDowelKernel.h (g++ gate
+      tests/_testbed/dowel_gpp.cpp).
 
   - feature: LadrunoMCFTStrip
     classtag: 33031          # ND_TAG family
@@ -2463,6 +2472,8 @@ features:
     tests:
       - tests/test_ladrunoMCFTStrip.py
       - tests/test_ladrunoMCFTStrip_cpp.py
+      - tests/test_ladrunoMCFTStrip_cyclic.py
+      - tests/test_ladrunoMCFTStrip_cyclic_cpp.py
     tcl: WAIVED(classic-Tcl runs through OpenSees.exe inside tests/test_ladrunoMCFTStrip.py::test_classic_tcl_engine_gives_the_same_section)
     zone_b: []
     core_files:

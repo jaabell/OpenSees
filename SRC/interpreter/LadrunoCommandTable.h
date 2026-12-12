@@ -68,6 +68,8 @@ LADRUNO_COMMAND("contact",                   OPS_LadrunoContact,               l
 LADRUNO_COMMAND("contactPlane",              OPS_LadrunoContactPlane,          ladrunoContactPlane)
 LADRUNO_COMMAND("ladrunoContactInfo",        OPS_LadrunoContactInfo,           ladrunoContactInfo)
 LADRUNO_COMMAND("ladrunoContactForce",       OPS_LadrunoContactForce,          ladrunoContactForce)
+LADRUNO_COMMAND("ladrunoNtsOwner",           OPS_LadrunoNtsOwner,              ladrunoNtsOwner)              // #1227
+LADRUNO_COMMAND("contactTangent",            OPS_LadrunoContactTangent,        ladrunoContactTangent)        // WP-274
 LADRUNO_COMMAND("ladrunoMortarPenetration",  OPS_LadrunoMortarPenetration,     ladrunoMortarPenetration)
 LADRUNO_COMMAND("ladrunoMortarTieResidual",  OPS_LadrunoMortarTieResidual,     ladrunoMortarTieResidual)
 LADRUNO_COMMAND("ladrunoEdgePenetration",    OPS_LadrunoEdgePenetration,       ladrunoEdgePenetration)

@@ -35,9 +35,12 @@
 #include <OPS_Globals.h>   // ops_TheActiveElement (Phase 3b lch latch)
 #include <LadrunoMaterialStatus.h>   // Ladruno (ADR-86b/94) - LADRUNO_MATERIAL_REFUSED
 #include <Element.h>       // Element::getCharacteristicLength()
+#include <Parameter.h>     // Ladruno WP-274: the runtime tangent switch
 #include <string.h>
 #include <math.h>
 #include <vector>
+#include <atomic>             // Ladruno WP-259: the BeamFiber interlock warn-once
+#include <LadrunoThreads.h>   // Ladruno WP-259: LadrunoOutputGuard (opserr from a threaded loop)
 
 using namespace ladruno_rc_kernel;
 
@@ -52,14 +55,14 @@ using namespace ladruno_rc_kernel;
 //             <-ties $rhoY $rhoZ $fyt $Es> <-tieHardening $b>  (BeamFiber view, Ladruno WP-243)
 //             <-crackCheck sum $smx $smt>                          (BeamFiber view, Ladruno WP-243)
 //             <-lateralNoRoot {refuse|modelC}>                     (BeamFiber view, Ladruno WP-247)
-//             <-rho $rho> <-secant | -numericalTangent>
+//             <-rho $rho> <-secant | -numericalTangent | -dualTangent>   (-dualTangent: Ladruno WP-263)
 // ===========================================================================
 void* OPS_LadrunoRCConcrete(void)
 {
   if (OPS_GetNumRemainingInputArgs() < 3) {
     opserr << "nDMaterial LadrunoRCConcrete error: too few args.\n"
            << "  want: tag E nu -Ce {..} -Cs {..} <-Cd {..}> -Te {..} -Ts {..} <-Td {..}>"
-           << " <-Kc Kc> <-beta> <-betaFloor f> <-lublinerReduced> <-rho rho> <-secant|-numericalTangent>\n";
+           << " <-Kc Kc> <-beta> <-betaFloor f> <-lublinerReduced> <-rho rho> <-secant|-numericalTangent|-dualTangent>\n";
     return 0;
   }
 
@@ -143,6 +146,8 @@ void* OPS_LadrunoRCConcrete(void)
     else if (strcmp(opt, "-lublinerReduced") == 0)   lubRed = true;
     else if (strcmp(opt, "-secant") == 0)            tanMode = 1;
     else if (strcmp(opt, "-numericalTangent") == 0)  tanMode = 2;
+    // Ladruno WP-263: d(sigma)/d(eps) by one Dual<6> pass of the return map (exact, valid under -implex)
+    else if (strcmp(opt, "-dualTangent") == 0)       tanMode = 3;
     else if (strcmp(opt, "-interlock") == 0)         interlockOn = true;
     else if (strcmp(opt, "-cyclic") == 0)            interlockCyclic = true;
     else if (strcmp(opt, "-agg") == 0)          { int nd = 1; if (OPS_GetDoubleInput(&nd, &aggSize) < 0)      { opserr << "LadrunoRCConcrete: -agg needs a value.\n";          return 0; } }
@@ -357,6 +362,7 @@ LadrunoRCConcrete::LadrunoRCConcrete()
   P.tensStiffMode = 0; P.tensStiffC = 500.0; P.tensStiffAlpha = 1.0; P.ftPeak = 0.0;
   P.autoReg = false; P.lchRef = 1.0;
   P.ht.n = 0; P.hc.n = 0;
+  tanModeRobust = 0;   // Ladruno WP-274 (recvSelf overwrites it)
   this->setupDim();
   this->revertToStart();
 }
@@ -368,6 +374,7 @@ LadrunoRCConcrete::LadrunoRCConcrete(int tag, const Params& P_, double rho_, int
     regularizationDone(false), regLch(0.0), regWarned(false),
     stressOut(6), strainOut(6), tangentOut(6, 6)
 {
+  tanModeRobust = (P.tangentMode == 3) ? 0 : P.tangentMode;   // Ladruno WP-274
   this->setupDim();
   this->revertToStart();
 }
@@ -410,9 +417,9 @@ void LadrunoRCConcrete::condenseTangent(void)
 // ===========================================================================
 extern double ops_Dt;   // current (pseudo-)time increment, from OPS_Globals
 
-void LadrunoRCConcrete::integrate(bool do_implex, double tfac)
+void LadrunoRCConcrete::integrate(bool do_implex, double tfac, bool do_tangent)
 {
-  status = returnMap3D(P, strain6, histN, stress6, Dtan, histTr, true, 0, do_implex, tfac);
+  status = returnMap3D(P, strain6, histN, stress6, Dtan, histTr, do_tangent, 0, do_implex, tfac);
 }
 
 double LadrunoRCConcrete::implexTimeFactor(void) const
@@ -448,6 +455,7 @@ int LadrunoRCConcrete::regularizeIfNeeded(void)
     // step-retry would find it "done" and silently proceed on the un-regularized backbone. We
     // re-fail every step; the message is gated to once (regWarned) to avoid spam.
     if (!regWarned) {
+      LadrunoOutputGuard ladrunoOut;   // WP-259: reached from setTrialStrain on a worker
       opserr << "FATAL LadrunoRCConcrete (tag " << this->getTag()
              << "): -autoRegularization requested but no characteristic length is available "
                 "(no active element and no -lch). Refusing to run with a non-objective softening "
@@ -487,6 +495,7 @@ int LadrunoRCConcrete::setTrialStrain(const Vector& e)
     lateralRoot = nra ? 2 : (rsc ? 1 : 0);   // WP-247
     if (status == STATUS_NO_CONVERGE) {
       if (bfWarned < 5) {
+        LadrunoOutputGuard ladrunoOut;   // WP-259 (bfWarned is per instance)
         opserr << "WARNING LadrunoRCConcrete (tag " << this->getTag() << "): BeamFiber lateral balance "
                   "against the ties did not converge; the trial is refused (eps_xx=" << e(0)
                << ", gamma_xy=" << e(1) << ", gamma_xz=" << e(2) << ")\n";
@@ -504,27 +513,15 @@ int LadrunoRCConcrete::setTrialStrain(const Vector& e)
 
   if (!condense) { this->integrate(dox, tf); return (status == STATUS_NO_CONVERGE) ? LADRUNO_MATERIAL_REFUSED : 0; }
 
-  // enforce sigma_33 = 0: guarded Newton on eps_33 (= strain6[2]); dSNPO sec 9.4
-  const int maxIt = 25;
-  double prevAbs = 1.0e300;
-  bool converged = false;
-  for (int it = 0; it < maxIt; it++) {
-    this->integrate(dox, tf);
-    double smag = 0.0; for (int i = 0; i < 6; i++) smag += stress6[i]*stress6[i];
-    smag = sqrt(smag);
-    double tol22 = 1.0e-10 * (smag > 1.0 ? smag : 1.0);
-    double abs33 = fabs(stress6[2]);
-    if (abs33 <= tol22) { converged = true; break; }
-    double d22 = Dtan[2][2];
-    double step;
-    if (fabs(d22) < 1.0e-14 * P.E) step = (stress6[2] > 0.0 ? 1.0 : -1.0) * 1.0e-6;  // bisection nudge
-    else                          step = stress6[2] / d22;
-    double lambda = (abs33 > prevAbs) ? 0.5 : 1.0;   // damp if residual grew
-    strain6[2] -= lambda * step;
-    prevAbs = abs33;
-  }
+  // enforce sigma_33 = 0: guarded Newton on eps_33 (= strain6[2]); dSNPO sec 9.4. Ladruno WP-263:
+  // the loop lives in the kernel (condenseSigma33, arithmetic unchanged) so the g++ oracle runs the
+  // production algorithm; under -dualTangent it steps on the secant d22 and takes the dual tangent
+  // at the converged eps_33 (stress path = mode 0's bit for bit).
+  status = STATUS_OK;
+  const bool converged = condenseSigma33(P, strain6, histN, stress6, Dtan, histTr, dox, tf);
   if (!converged) {
     status = STATUS_NO_CONVERGE;
+    LadrunoOutputGuard ladrunoOut;   // WP-259: opserr is shared under threads
     opserr << "WARNING LadrunoRCConcrete: sigma_33 condensation did not converge (tag "
            << this->getTag() << ", |s33|=" << fabs(stress6[2]) << ")\n";
   }
@@ -601,16 +598,22 @@ int LadrunoRCConcrete::commitState(void)
     // frozen damage). Re-integrate IMPLICITLY at the converged strain to advance the
     // TRUE thresholds for next step's extrapolation and measure the implex error.
     double dt_ex = histTr.dt_bar, dc_ex = histTr.dc_bar;
-    this->integrate(false, 1.0);                       // implicit pass -> histTr = true state
+    // Ladruno WP-263 (m1): under -dualTangent the implicit commit pass builds no tangent, so Dtan stays
+    // the explicit pass's (condensed on PlaneStress/PlateFiber): the derivative of the map the step
+    // executed, which DisplacementControl::newStep reads for its predictor. Modes 0/1/2 keep the
+    // pre-WP behaviour (the implicit tangent is left here), bit-identical.
+    this->integrate(false, 1.0, P.tangentMode != 3);   // implicit pass -> histTr = true state
     implexError = fmax(fabs(dt_ex - histTr.dt_bar), fabs(dc_ex - histTr.dc_bar));
     // roll n -> n-1: the previously committed thresholds become the 'old' generation
     histTr.xt_old = histN.xt; histTr.xc_old = histN.xc; histTr.eps1_old = histN.eps1;
     dtime_n_commit = dtime_n;
     // advisory error control: warn if the implex extrapolation error is large (the user
     // should reduce the time/step size). Automatic dt-reduction is deferred.
-    if (P.implexControl && implexError > P.implexErrTol)
+    if (P.implexControl && implexError > P.implexErrTol) {
+      LadrunoOutputGuard ladrunoOut;   // WP-259: the commit loop threads (stdBrick, ASDShellQ4)
       opserr << "WARNING LadrunoRCConcrete (tag " << this->getTag() << "): IMPL-EX error "
              << implexError << " > tol " << P.implexErrTol << " — reduce the step size.\n";
+    }
   }
   histN = histTr;
   cEps33 = strain6[2];
@@ -661,6 +664,7 @@ NDMaterial* LadrunoRCConcrete::getCopy(void)
 {
   LadrunoRCConcrete* c = new LadrunoRCConcrete(this->getTag(), P, rho, dim);
   c->regularizationDone = regularizationDone; c->regLch = regLch;
+  c->tanModeRobust = tanModeRobust;   // Ladruno WP-274: a switched copy keeps its robust mode
   return c;
 }
 NDMaterial* LadrunoRCConcrete::getCopy(const char* type)
@@ -681,24 +685,27 @@ NDMaterial* LadrunoRCConcrete::getCopy(const char* type)
     Pv.addonPlane = 1;
     if (Pv.crackGate < 0) Pv.crackGate = 1;
     if (Pv.interlockOn) {
-      static bool warned = false;
-      if (!warned) {
+      // WP-259: atomic warn-once (getCopy runs on the main thread today; exchange keeps it race-free
+      // without that argument). Serially: prints on the first call only, as before.
+      static std::atomic<bool> warned(false);
+      if (!warned.exchange(true)) {
+        LadrunoOutputGuard ladrunoOut;
         opserr << "WARNING LadrunoRCConcrete (tag " << this->getTag() << "): -interlock/-cyclic/-xcrack/"
                   "-shearRetention are x-y only and are switched off in the BeamFiber view.\n";
-        warned = true;
       }
       Pv.interlockOn = false; Pv.interlockCyclic = false; Pv.xcrackOn = false;
     }
   }
   LadrunoRCConcrete* c = new LadrunoRCConcrete(this->getTag(), Pv, rho, d);
   c->regularizationDone = regularizationDone; c->regLch = regLch;
+  c->tanModeRobust = tanModeRobust;   // Ladruno WP-274
   return c;
 }
 
 // ===========================================================================
 //  parallel  (serialize params + backbones + committed history)
 // ===========================================================================
-static const int RC_SCHEMA_VERSION = 9;    // bump when the wire layout changes (hard-checked in recvSelf); v2 = +IMPL-EX; v3 = +shearRetFactor; v4 = +tension stiffening; v5 = +crack-band regularization; v6 = +betaC,crackedNu,nuCracked (C2); v7 = +addonPlane,crackGate,tsScale (WP-241); v8 = +ties, tie plastic strains, crackCheck (WP-243); v9 = +lateralNoRoot (WP-247)
+static const int RC_SCHEMA_VERSION = 10;   // bump when the wire layout changes (hard-checked in recvSelf); v2 = +IMPL-EX; v3 = +shearRetFactor; v4 = +tension stiffening; v5 = +crack-band regularization; v6 = +betaC,crackedNu,nuCracked (C2); v7 = +addonPlane,crackGate,tsScale (WP-241); v8 = +ties, tie plastic strains, crackCheck (WP-243); v9 = +lateralNoRoot (WP-247); v10 = +tanModeRobust (WP-274)
 static const int RC_NSCALAR = 1 /*schemaVersion*/ + 3 /*tag,dim,rho*/
                             + 10 /*E,nu,Kc,fcft,betaFloor,cdf,eta,betaOn,lubRed,tanMode*/
                             + 9 /*interlockOn,shearRetMode,shearRetFactor,aggSize,crackStrain,crackSpacing,lch,betaSrMin,sqrtFc*/
@@ -712,7 +719,8 @@ static const int RC_NSCALAR = 1 /*schemaVersion*/ + 3 /*tag,dim,rho*/
                             + 2 /*addonPlane,crackGate (WP-241)*/
                             + 5 /*tieRhoY,tieRhoZ,tieFy,tieEs,tieB (WP-243)*/
                             + 3 /*crackCheck,ccSmx,ccSmt (WP-243)*/
-                            + 1 /*lateralNoRoot (WP-247)*/;
+                            + 1 /*lateralNoRoot (WP-247)*/
+                            + 1 /*tanModeRobust (WP-274)*/;
 static const int RC_BACK = 1 + 3*MAXPTS;   // n + x[]+y[]+q[]
 static const int RC_HIST = 6 + 6 + 6        // stress_eff, strain, (xt,xc,dt_bar,dc_bar,beta,eps1)
                          + 5                // + (cracked,crackC,crackS,wmax,betaSr)
@@ -758,6 +766,7 @@ int LadrunoRCConcrete::sendSelf(int commitTag, Channel& theChannel)
   data(c++) = P.tieRhoY; data(c++) = P.tieRhoZ; data(c++) = P.tieFy; data(c++) = P.tieEs; data(c++) = P.tieB;   // v8 (WP-243)
   data(c++) = P.crackCheck; data(c++) = P.ccSmx; data(c++) = P.ccSmt;   // v8 (WP-243)
   data(c++) = P.lateralNoRoot;                                          // v9 (WP-247)
+  data(c++) = tanModeRobust;                                            // v10 (WP-274)
   data(c++) = P.ht.n;
   for (int i = 0; i < MAXPTS; i++) data(c++) = P.ht.x[i];
   for (int i = 0; i < MAXPTS; i++) data(c++) = P.ht.y[i];
@@ -832,6 +841,12 @@ int LadrunoRCConcrete::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBr
   P.tieRhoY = data(c++); P.tieRhoZ = data(c++); P.tieFy = data(c++); P.tieEs = data(c++); P.tieB = data(c++);   // v8 (WP-243)
   P.crackCheck = (int)data(c++); P.ccSmx = data(c++); P.ccSmt = data(c++);   // v8 (WP-243)
   P.lateralNoRoot = (int)data(c++);                                          // v9 (WP-247)
+  tanModeRobust = (int)data(c++);                                            // v10 (WP-274)
+  if (tanModeRobust < 0 || tanModeRobust > 2 || P.tangentMode < 0 || P.tangentMode > 3) {
+    opserr << "LadrunoRCConcrete::recvSelf - corrupt wire: tangentMode " << P.tangentMode
+           << ", robust mode " << tanModeRobust << "\n";
+    return -1;
+  }
   P.ht.n = (int)data(c++);
   for (int i = 0; i < MAXPTS; i++) P.ht.x[i] = data(c++);
   for (int i = 0; i < MAXPTS; i++) P.ht.y[i] = data(c++);
@@ -954,7 +969,51 @@ Response* LadrunoRCConcrete::setResponse(const char** argv, int argc, OPS_Stream
     return new MaterialResponse(this, 16, Vector(1));  // 1 = the Model C cap binds
   if (strcmp(a, "lateralRoot") == 0)                 // WP-247
     return new MaterialResponse(this, 17, Vector(1));  // 0 Newton | 1 root scan | 2 -lateralNoRoot modelC
+  if (strcmp(a, "tangentMode") == 0)                 // Ladruno WP-274
+    return new MaterialResponse(this, 18, Vector(2));  // (1 dual / 0 robust, tangentMode 0..3)
   return NDMaterial::setResponse(argv, argc, s);
+}
+
+// ===========================================================================
+//  Ladruno WP-274: the runtime tangent switch
+// ===========================================================================
+// `setParameter -val 1|0 -ele ... dualTangent` (or the umbrella `exactTangent`):
+// 1 = tangentMode 3 (the dual return-map tangent), 0 = tanModeRobust, the mode the
+// material was built with. The parser accepts -dualTangent on every view and with
+// -implex, so the only refusal is a value that is not exactly 0 or 1.
+// Takes effect at the next material update: getTangent hands out Dtan, the tangent
+// the LAST update formed (the previous mode's, at the CURRENT state -- consistent
+// with it, not stale; it matters only to a tangent formed before any update, e.g.
+// DisplacementControl's predictor). Nothing else is mode-dependent STATE. The
+// sigma_33 condensation (PlaneStress / PlateFiber views) iterates on the d22 of
+// `itMode = (tangentMode == 3) ? 0 : tangentMode` (LadrunoRCKernel.h, WP-263 M1):
+// for a material built in mode 0 the switch leaves the stress path bit-identical,
+// but for one built -secant / -numericalTangent, mode 3 iterates on mode 0's d22,
+// not on its own, so in a condensed view the switch moves the stress path at the
+// condensation tolerance (review of #1207, m4; the 3D and BeamFiber views do not
+// condense on d22 and are unaffected).
+int LadrunoRCConcrete::setParameter(const char** argv, int argc, Parameter& param)
+{
+  if (argc < 1) return -1;
+  if (strcmp(argv[0], "dualTangent") == 0 || strcmp(argv[0], "exactTangent") == 0) {
+    param.setValue(P.tangentMode == 3 ? 1.0 : 0.0);
+    return param.addObject(1, this);
+  }
+  return NDMaterial::setParameter(argv, argc, param);
+}
+
+int LadrunoRCConcrete::updateParameter(int parameterID, Information& info)
+{
+  if (parameterID != 1) return NDMaterial::updateParameter(parameterID, info);
+  const double v = info.theDouble;
+  if (v != 0.0 && v != 1.0) {
+    opserr << "WARNING LadrunoRCConcrete (tag " << this->getTag()
+           << "): dualTangent / exactTangent wants 1 (dual) or 0 (robust), got " << v
+           << "; refused, tangentMode stays " << P.tangentMode << " (WP-274)\n";
+    return -1;
+  }
+  P.tangentMode = (v == 1.0) ? 3 : tanModeRobust;
+  return 0;
 }
 
 int LadrunoRCConcrete::getResponse(int responseID, Information& matInfo)
@@ -982,6 +1041,8 @@ int LadrunoRCConcrete::getResponse(int responseID, Information& matInfo)
     case 15: if (matInfo.theVector) (*(matInfo.theVector))(0) = bfIters; return 0;
     case 16: if (matInfo.theVector) (*(matInfo.theVector))(0) = ccBinds; return 0;
     case 17: if (matInfo.theVector) (*(matInfo.theVector))(0) = lateralRoot; return 0;
+    case 18: if (matInfo.theVector) { Vector& v = *(matInfo.theVector);   // Ladruno WP-274
+              v(0) = (P.tangentMode == 3) ? 1.0 : 0.0; v(1) = P.tangentMode; } return 0;
     default: return -1;
   }
 }

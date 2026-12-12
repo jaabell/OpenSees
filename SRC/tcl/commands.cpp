@@ -313,6 +313,8 @@ extern int OPS_LadrunoContact(void);                // ADR-39:     contact
 extern int OPS_LadrunoContactPlane(void);           // ADR-39 P2a: contactPlane
 extern int OPS_LadrunoContactInfo(void);            // ADR-39:     ladrunoContactInfo
 extern int OPS_LadrunoContactForce(void);           // ADR-39 B3:  ladrunoContactForce
+extern int OPS_LadrunoNtsOwner(void);               // Ladruno #1227: ladrunoNtsOwner
+extern int OPS_LadrunoContactTangent(void);         // Ladruno WP-274: contactTangent
 extern int OPS_LadrunoMortarPenetration(void);      // ADR-41 C2.2
 extern int OPS_LadrunoMortarTieResidual(void);      // ADR-41 C4
 extern int OPS_LadrunoEdgePenetration(void);        // ADR-57 E6
@@ -696,6 +698,7 @@ static Timer *theTimer = 0;
 #include <FileStream.h>
 #include <SimulationInformation.h>
 #include "../interpreter/LadrunoSchema.h"   // Ladruno WP-185 ladrunoSchema
+#include "../interpreter/LadrunoTangentSwitch.h"   // Ladruno WP-274: setParameter surfaces refusals
 SimulationInformation simulationInfo;
 SimulationInformation *theSimulationInfoPtr = 0;
 
@@ -7444,6 +7447,33 @@ ladrunoContactForce(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Cha
     return TCL_OK;
 }
 
+// Ladruno #1227: ladrunoNtsOwner contactTag slaveTag -> {committedSeg trialSeg}
+int
+ladrunoNtsOwner(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv)
+{
+    OPS_ResetInputNoBuilder(clientData, interp, 1, argc, argv, &theDomain);
+    if (OPS_LadrunoNtsOwner() < 0)
+	    return TCL_ERROR;
+    return TCL_OK;
+}
+
+// Ladruno WP-274: contactTangent. OPS_GetAnalysisModel / OPS_GetStaticIntegrator resolve to
+// this engine's own state through elementAPI_TCL.cpp, so the shared OPS_ form serves here.
+int
+ladrunoContactTangent(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv)
+{
+#ifdef _PARALLEL_PROCESSING
+    // Ladruno WP-274 (owner, 2026-11-30): OpenSeesSP is not a supported build. Refused.
+    opserr << "WARNING contactTangent: the WP-274 tangent switch is not supported under "
+              "OpenSeesSP; use OpenSees or OpenSeesMP\n";
+    return TCL_ERROR;
+#endif
+    OPS_ResetInputNoBuilder(clientData, interp, 1, argc, argv, &theDomain);
+    if (OPS_LadrunoContactTangent() < 0)
+	    return TCL_ERROR;
+    return TCL_OK;
+}
+
 int
 ladrunoMortarPenetration(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv)
 {
@@ -12141,11 +12171,15 @@ setParameter(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **arg
 
   argLoc += 2;
 
-  if (strstr(argv[argLoc],"-ele") != 0) {    
+  bool eleSelector = false;   // Ladruno WP-274
+  bool eleListGiven = false;  // Ladruno WP-274
+  if (argLoc < argc && strstr(argv[argLoc],"-ele") != 0) {    // Ladruno WP-274: argc guard
+    eleSelector = true;       // Ladruno WP-274
 
     if ((strcmp(argv[argLoc],"-ele") == 0) ||
 	(strcmp(argv[argLoc],"-eles") == 0) ||
 	(strcmp(argv[argLoc],"-element") == 0)) {
+      eleListGiven = true;    // Ladruno WP-274
       
       //
       // read in a list of ele until end of command or other flag
@@ -12197,6 +12231,38 @@ setParameter(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **arg
       argLoc += 3;
     }
 
+  }
+
+  // Ladruno WP-274 (#1204 sibling, WP-274 scope ONLY): for a WP-274 switch token
+  // the element loop runs with its counts kept (LadrunoTangentSwitch.h): a
+  // refusal, or a token no element claims, fails the command, and with no
+  // selector the token reaches every element (flag 0). Every other name keeps
+  // the vanilla path below verbatim: nothing without -ele, refusals discarded
+  // (owner, 2026-11-30: the general fix is #1204's follow-up).
+  if (argLoc >= argc)
+    return TCL_OK;
+  if (const char *tok = ladruno_tangent_switch::switchTokenIn((const char **)&argv[argLoc], argc - argLoc)) {
+    if (ladruno_tangent_switch::refuseRobustUnderDDM(tok, newValue))   // D-B: refused, untouched
+      return TCL_ERROR;
+#ifdef _PARALLEL_PROCESSING
+    // Ladruno WP-274 (owner, 2026-11-30): OpenSeesSP is not a supported build (the fork
+    // runs OpenSeesMP); its partitioned elements are out of this loop's reach. Refused.
+    opserr << "WARNING setParameter " << tok << ": the WP-274 tangent switch is not supported "
+              "under OpenSeesSP; use OpenSees or OpenSeesMP\n";
+    return TCL_ERROR;
+#endif
+    if (ladruno_tangent_switch::refuseSelection(&theDomain, tok, eleListGiven, flag, eleIDs))
+      return TCL_ERROR;                             // empty -ele / a missing tag: untouched
+    ladruno_tangent_switch::ApplyResult res =
+        ladruno_tangent_switch::applyElementState(&theDomain, newValue, (const char **)&argv[argLoc],
+                                                  argc - argLoc, flag, eleIDs);
+    if (ladruno_tangent_switch::verdict(res, newValue, (const char **)&argv[argLoc], argc - argLoc) < 0)
+      return TCL_ERROR;
+    return TCL_OK;
+  }
+  if (!eleSelector)
+    return TCL_OK;
+
     int tempParamId = 0;
     Parameter* tempParam;
     ParameterIter& tempParamIter = theDomain.getParameters();
@@ -12208,7 +12274,6 @@ setParameter(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **arg
     ElementStateParameter theParameter(tempParamId, newValue, &argv[argLoc], argc-argLoc, flag, &eleIDs);
     theDomain.addParameter(&theParameter);
     theDomain.removeParameter(tempParamId);
-  }
 
   return TCL_OK;
 }

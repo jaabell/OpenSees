@@ -1,0 +1,61 @@
+{
+ "rows": [
+  {
+   "case": "c3d-3d",
+   "threads": 8,
+   "repeats": 10,
+   "mismatches": 0,
+   "seconds": 11.9
+  },
+  {
+   "case": "c3d-3dcr",
+   "threads": 8,
+   "repeats": 10,
+   "mismatches": 0,
+   "seconds": 186.0
+  },
+  {
+   "case": "c3d_implex-shell",
+   "threads": 8,
+   "repeats": 10,
+   "mismatches": 0,
+   "seconds": 11.3
+  },
+  {
+   "case": "c3d-ps",
+   "threads": 8,
+   "repeats": 10,
+   "mismatches": 0,
+   "seconds": 7.0
+  },
+  {
+   "case": "rc-3d",
+   "threads": 8,
+   "repeats": 10,
+   "mismatches": 0,
+   "seconds": 4.3
+  },
+  {
+   "case": "rc_implex-shell",
+   "threads": 8,
+   "repeats": 10,
+   "mismatches": 0,
+   "seconds": 3.1
+  },
+  {
+   "case": "rc_interlock-shell",
+   "threads": 8,
+   "repeats": 10,
+   "mismatches": 0,
+   "seconds": 3.1
+  },
+  {
+   "case": "rc-ps",
+   "threads": 8,
+   "repeats": 10,
+   "mismatches": 0,
+   "seconds": 1.8
+  }
+ ],
+ "mismatches": 0
+}

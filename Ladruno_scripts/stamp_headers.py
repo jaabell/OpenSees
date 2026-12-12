@@ -85,13 +85,20 @@ GLOBS = [
     "SRC/material/nD/LadrunoSANISAND.*",
     "SRC/material/nD/LadrunoSANISAND3D.*",
     "SRC/material/nD/LadrunoSANISANDSasME.cpp",
+    "SRC/material/nD/LadrunoSANISANDKernel.h", "SRC/material/nD/LadrunoSANISANDKernelGlue.h",   # WP-272
+    "SRC/material/nD/LadrunoSANISANDKernelTypes.h",   # WP-279
     "SRC/material/nD/LadrunoSANISANDPlaneStrain.*",
     "SRC/material/nD/LadrunoConcrete3D.*", "SRC/material/nD/LadrunoConcrete3DKernel.h",
     "SRC/material/nD/LadrunoHS.*", "SRC/material/nD/LadrunoHSKernel.h",
     "SRC/material/nD/LadrunoHardening.h",
+    "SRC/material/nD/LadrunoDual.h",   # WP-262: dual numbers (forward-mode AD)
+    "SRC/material/uniaxial/LadrunoUniaxialJ2Kernel.h",   # WP-262: templated uniaxial J2 return map
     "SRC/material/uniaxial/LadrunoUniaxialJ2.*",
     "SRC/material/uniaxial/LadrunoRebarBuckling.*",
+    "SRC/material/uniaxial/LadrunoRebarBucklingKernel.h",   # WP-264: templated GA buckling factor
     "SRC/material/uniaxial/LadrunoBondSlip.*",
+    "SRC/material/uniaxial/LadrunoBondSlipKernel.h",        # WP-267: templated bond-slip law
+    "SRC/material/uniaxial/LadrunoCohesiveHingeKernel.h",   # WP-267: templated cohesive hinge law
     "SRC/material/nD/LogStrainNDMaterial.*", "SRC/material/nD/LogStrainKernel.h",
     "SRC/material/nD/FiniteStrainNDMaterial.h",
     "SRC/material/nD/LogStrain2D.*", "SRC/material/nD/FiniteStrainND2DMaterial.h",
@@ -140,6 +147,7 @@ GLOBS = [
     "SRC/material/nD/LadrunoUniaxialFiber.*",
     "SRC/material/nD/LadrunoMCFTStrip.*", "SRC/material/nD/LadrunoMCFTKernel.h",   # WP-254
     "SRC/material/uniaxial/LadrunoMCFTSteel.*",   # WP-254
+    "SRC/material/nD/LadrunoDowelKernel.h",   # WP-257
     "SRC/modelbuilder/tcl/TclNDMaterialTester.*",   # WP-248
     # WP-122: stamped files that were missing here (a re-stamp would not have maintained them)
     "SRC/analysis/handler/LadrunoAutoPenaltyReduce.*",
@@ -169,6 +177,7 @@ GLOBS = [
     "SRC/interpreter/PythonMPIModule.cpp",
     "SRC/interpreter/LadrunoCommand*.h",   # WP-168 command table + DL registration hooks
     "SRC/interpreter/LadrunoSchema.h",     # WP-185 ladrunoSchema generator
+    "SRC/interpreter/LadrunoTangentSwitch.h",   # WP-274 runtime tangent switch (setParameter verdict, D-B warning)
     "SRC/tcl/LadrunoCommandsClassicTcl.h",   # WP-168 classic-Tcl registration hook
     "SRC/material/nD/LadrunoDamage.h",
     "SRC/utility/LadrunoThreads.*",

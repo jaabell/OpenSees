@@ -38,6 +38,7 @@
 #include <LadrunoMortarKernel.h>     // Ladruno (r6 backport): default -tie proximity guard
 #include <Matrix.h>                  // Ladruno: ADR-39 P2b-2b (master getInitialStiff)
 #include <Domain.h>
+#include <memory>                    // Ladruno #1227: shared NTS ownership group
 #include <AnalysisModel.h>
 #include <Integrator.h>
 #include <Node.h>
@@ -1670,6 +1671,10 @@ LadrunoContactHandler::handle(const ID *nodesLast)
             // diagonal × cellFrac, from the REFERENCE segCoords ABOVE (before the deformed shift).
             double reemitBand = reemitActive
                 ? LadrunoContactReemit::referenceBand(nSeg, nps, segCoords.data(), ct.cellFrac) : 0.0;
+            // #1227: the ownership gauge lref = the REFERENCE median facet diagonal (the 3D analogue
+            // of nts2dLref -- surface-wide, deformation-invariant, so the end-cap reach and the tie
+            // tolerance do not drift or depend on one facet's size). Taken before the deformed shift.
+            const double ntsLref = LadrunoContactReemit::referenceBand(nSeg, nps, segCoords.data(), 1.0);
 
             // ADR-60 P1: when re-emit is on, shift segCoords to the DEFORMED (committed) config IN
             // PLACE so the rebuilt candidate set tracks the slid geometry. OFF ⇒ segCoords stays the
@@ -1850,6 +1855,13 @@ LadrunoContactHandler::handle(const ID *nodesLast)
                         cd->addReemitAnchor(ct.tag, sTags(si), slavePt);
                 }
                 int nCand = grid.candidates(slavePt, cand.data());
+                // #1227: this slave's ownership group -- every adapter built below joins it, and
+                // exactly one of them (the resolved owner) evaluates at any trial state.
+                std::shared_ptr<LadrunoNtsOwnerGroup> ownerGrp = std::make_shared<LadrunoNtsOwnerGroup>();
+                ownerGrp->contactTag = ct.tag;
+                ownerGrp->slaveTag   = sTags(si);
+                ownerGrp->nps        = nps;
+                ownerGrp->lref       = ntsLref;
                 for (int ci = 0; ci < nCand; ci++) {
                     int seg = cand[ci];
                     Node *segNodes[4]; int badTag = 0, badNdf = 0;
@@ -1940,6 +1952,9 @@ LadrunoContactHandler::handle(const ID *nodesLast)
                                              ct.consistentNormal,            // B3 ∂n/∂u geom tangent
                                              ct.softScale);                  // B1 SOFT=1 (0 ⇒ off)
                     if (fe == 0) return -5;
+                    ownerGrp->segIdx.push_back(seg);                // #1227: join the slave's group
+                    for (int k = 0; k < nps; k++) ownerGrp->nodes.push_back(segNodes[k]);
+                    fe->setOwnerGroup(ownerGrp, (int)ownerGrp->segIdx.size() - 1);
                     // ADR-63 #4a: install this segment's FROZEN nodal normals so segmentActive() uses
                     // the smooth field via evalSegmentSmooth (null ⇒ refused/out-of-range ⇒ the adapter
                     // keeps the faceted path). orientDir remains the per-query degenerate-blend fallback.
@@ -2000,6 +2015,14 @@ LadrunoContactHandler::handle(const ID *nodesLast)
                 if (!ladrunoContactPairPreflight(theDomain, mc.tag, ms, ss, laneMort, "T3",
                                                  /*lane2DLive=*/true, &pairDim))
                     return ladrunoContactFatal();
+            }
+            if (pairDim == 2 && mc.geomTan) {
+                // WP-270: the consistent mortar tangent is wired to the 3D mortar lane only (the 2D
+                // segment kernel is a separate one). Named FATAL, never a silent no-op.
+                opserr << "FATAL LadrunoContactHandler::handle() - mortar contact " << mc.tag
+                       << ": -geomtan on -mortar is a 3D-mortar option (WP-270); this pair is 2D. "
+                          "ABORTING\n";
+                return ladrunoContactFatal();
             }
             if (pairDim == 2 && (mc.smoothN > 0.0 || mc.smoothT > 0.0)) {
                 // ADR-159: the smoothed law is wired to the 3D mortar lane only. Named FATAL.
@@ -2584,6 +2607,9 @@ LadrunoContactHandler::handle(const ID *nodesLast)
                     // ADR-159: arm the smoothed law (off => never called => inert).
                     if (mc.smoothN > 0.0 || mc.smoothT > 0.0)
                         fe->setMortarSmoothing(mc.smoothN, mc.smoothT);
+                    // WP-270: arm the consistent mortar tangent (off => never called => inert).
+                    if (mc.geomTan)
+                        fe->setMortarGeomTangent(true);
                     theModel->addFE_Element(fe);
                     // C2.2: this pair's slave nodes have a live λ_N slot this handle().
                     for (int k = 0; k < npsS; k++)

@@ -77,6 +77,7 @@
 #include <Renderer.h>
 #include <SolidTransformation.h>         // Ladruno — geometry-method layer
 #include <SolidTransformationLinear.h>   // Ladruno — default/fallback (identity)
+#include <SolidTransformationCorot.h>    // Ladruno (WP-274): the runtime corot tangent switch
 #include <FiniteStrainNDMaterial.h>      // Ladruno — -geom finite: setTrialF(F) seam
 
 #include <math.h>
@@ -1794,6 +1795,8 @@ Response *BezierTet10::setResponse(const char **argv, int argc,
         output.endTag();                      // ElementBasis
         return new ElementResponse(this, 101, ID(1));   // non-null sentinel
     }
+    if (strcmp(argv[0], "tangentMode") == 0)   // Ladruno (WP-274): 1 consistent, 0 v2, -1 not corot
+        return new ElementResponse(this, 27411, Vector(1));
     if (strcmp(argv[0], "integrationPoints") == 0)
         return new ElementResponse(this, 102, Matrix(NGAUSS, 3));
     if (strcmp(argv[0], "integrationWeights") == 0)
@@ -1952,6 +1955,13 @@ int BezierTet10::getResponse(int responseID, Information &eleInfo)
     case 2:  // tangent stiffness
         return eleInfo.setMatrix(this->getTangentStiff());
 
+    case 27411: {   // Ladruno (WP-274): tangentMode
+        Vector m(1);
+        m(0) = (theGeom == 0 || !SolidTransformation::isCorot(theGeom->getMethodID())) ? -1.0
+             : (theGeom->getMethodID() == SolidTransformation::METHOD_COROT_CONSISTENT) ? 1.0 : 0.0;
+        return eleInfo.setVector(m);
+    }
+
     case 3: {
         // Stresses at all Gauss points (committed)
         static Vector stressVec(NSTRESS * NGAUSS);
@@ -2076,11 +2086,35 @@ int BezierTet10::getResponse(int responseID, Information &eleInfo)
 // ops.initial_stress / STKO stressControl) does nothing through this
 // element while FourNodeTetrahedron/brick hosts work fine.
 
+// Ladruno (WP-274): the runtime corot tangent switch (element-level ids; the
+// materials register their own on the same Parameter). 27411 switch, 27412 refuse.
+static const int kBezierTet10CorotTangentID = 27411;
+static const int kBezierTet10CorotRefuseID  = 27412;
+
 int
 BezierTet10::setParameter(const char **argv, int argc, Parameter &param)
 {
     if (argc < 1)
         return -1;
+
+    // Ladruno (WP-274): `corotTangent` is element-only and always claimed (a
+    // non-corot element refuses by name); `exactTangent` is claimed here only
+    // under corot and also forwarded to every Gauss-point material.
+    if (strcmp(argv[0], "corotTangent") == 0) {
+        param.setValue((theGeom != 0 &&
+                        theGeom->getMethodID() == SolidTransformation::METHOD_COROT_CONSISTENT) ? 1.0 : 0.0);
+        return param.addObject((theGeom != 0 && SolidTransformation::isCorot(theGeom->getMethodID()))
+                                   ? kBezierTet10CorotTangentID : kBezierTet10CorotRefuseID, this);
+    }
+    if (strcmp(argv[0], "exactTangent") == 0) {
+        int res = -1;
+        if (theGeom != 0 && SolidTransformation::isCorot(theGeom->getMethodID())) {
+            param.addObject(kBezierTet10CorotTangentID, this);
+            res = 0;
+        }
+        int matRes = LadrunoShell::forwardToMaterials(theMaterial, NGAUSS, argv, argc, param);
+        return (matRes != -1) ? matRes : res;
+    }
 
     // "pressure" on the element itself (+z volume hack, as the response)
     if (strcmp(argv[0], "pressure") == 0)
@@ -2104,6 +2138,23 @@ BezierTet10::updateParameter(int parameterID, Information &info)
         // recompute needed.
         pressure = info.theDouble;
         return 0;
+    case kBezierTet10CorotRefuseID:   // Ladruno (WP-274)
+        opserr << "WARNING BezierTet10 " << this->getTag()
+               << ": corotTangent applies to -geom corot only (this element runs -geom "
+               << (theGeom ? theGeom->getName() : "?") << "); refused (WP-274)\n";
+        return -1;
+    case kBezierTet10CorotTangentID: {   // Ladruno (WP-274): keeps the frame; the id follows
+        const double v = info.theDouble;
+        SolidTransformationCorot *c = dynamic_cast<SolidTransformationCorot *>(theGeom);
+        if (c == 0 || (v != 0.0 && v != 1.0)) {
+            opserr << "WARNING BezierTet10 " << this->getTag()
+                   << ": corotTangent / exactTangent wants 1 (consistent) or 0 (v2), got " << v
+                   << "; refused (WP-274)\n";
+            return -1;
+        }
+        c->setConsistentTangent(v == 1.0);
+        return 0;
+    }
     default:
         return -1;
     }

@@ -265,6 +265,18 @@ completion (§8).
 > & confirmed) hardened it. The v2.0 tangent is the reduced form described in
 > §2 — the completion is §8 below.
 
+> **STATUS UPDATE (2026-11, WP-269 / WP-276).** The §8 statement below that
+> v2.0 omits only "two O(strain) terms" was incomplete: v2.0 also dropped the
+> rotational lever $\Gamma^T W \Gamma$, $W = \sum_a \mathrm{spin}(x^0_a)\,\mathrm{spin}(\mathbf R f_{d,a})$,
+> the rest of $-\Gamma^T\partial m/\partial u$, which scales with the STRESS
+> (issue #1186). WP-269 (#1193) shipped the full consistent tangent opt-in
+> (`-corotTangent consistent`, Dual<3n>). WP-276 adds `-corotTangent lever` =
+> v2.0 + $\Gamma^T W \Gamma$ (closed form, method id 5): the LadrunoUP default
+> (owner option B); LadrunoBrick and BezierTet10 keep v2.0 (`v2`, alias
+> `legacy`) as their default, bit for bit, with `lever` opt-in (it changes βK
+> Rayleigh answers there, #1213, and is slower on Tet10 + J2, #1212). The two
+> O(strain) terms below are still deferred in `v2` and `lever`.
+
 ---
 
 ## 8. v2.1 — consistent-tangent completion (numerical-tangent entry point)

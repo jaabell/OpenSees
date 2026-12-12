@@ -104,13 +104,30 @@ class SolidTransformation
   static const int METHOD_COROT  = 1;
   static const int METHOD_FINITE = 2;
   static const int METHOD_HYPO   = 3;   // Ladruno (ADR 79): rate-form UL marker
+  // Ladruno (WP-269): corot with the OPT-IN full consistent tangent
+  // (-corotTangent consistent). Same kinematics, force and frame as
+  // METHOD_COROT; only globalizeStiff differs. A separate id so the option
+  // survives the element's method-id-only serialization.
+  static const int METHOD_COROT_CONSISTENT = 4;
+  // Ladruno (WP-276): corot with v2.0 + the rotational lever Γᵀ W Γ
+  // (-corotTangent lever; the LadrunoUP default). METHOD_COROT stays the
+  // pre-WP-276 v2.0, bit for bit (the Brick / Tet10 default). Same kinematics,
+  // force and frame; only globalizeStiff differs.
+  static const int METHOD_COROT_LEVER = 5;
+
+  // true for any corot id: every "is this corot?" test goes through this
+  static bool isCorot(int methodID)
+  { return methodID == METHOD_COROT || methodID == METHOD_COROT_CONSISTENT ||
+           methodID == METHOD_COROT_LEVER; }
 
   SolidTransformation() {}
   virtual ~SolidTransformation() {}
 
   // ----- identity / bookkeeping ----------------------------------------- //
-  virtual int getMethodID() const = 0;            // Linear=0, Corot=1, Finite=2
-  virtual const char *getName() const = 0;        // "linear" / "corot" / "finite"
+  virtual int getMethodID() const = 0;            // the METHOD_* ids above (0..5)
+  virtual const char *getName() const = 0;        // "linear" / "corot" / "finite" /
+                                                  // "hypo" / "corot-consistent" /
+                                                  // "corot-lever"
   virtual SolidTransformation *getCopy() const = 0;
 
   // ----- strain measure -------------------------------------------------- //

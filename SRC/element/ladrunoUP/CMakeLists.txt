@@ -16,6 +16,8 @@ target_sources(OPS_Element
     PUBLIC
     LadrunoUP.h
     LadrunoUPKernel.h    # Ladruno (ADR 71): shared Biot u-p block kernel (header-only)
+    LadrunoUPHypoKernel.h  # Ladruno (WP-266): -geom hypo per-GP residual, templated on the scalar
+    LadrunoUPSensKernel.h  # Ladruno (WP-271): DDM parameter-seeded pass (Dual<1>)
     LadrunoUPShapes.h    # Ladruno (ADR 71): stateless shape providers (header-only)
 )
 

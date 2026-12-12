@@ -1,0 +1,13 @@
+# WP-260f d1a thread snapshot (untimed). binary 3d8cac4ae4e88b336d9c1a5a9293ffbba131c329; Windows Toolhelp32 snapshot of this process's OS threads
+== OMP_NUM_THREADS=MKL_NUM_THREADS=1 ladrunoThreads 1 system Pardiso
+after import 4
+after ladrunoThreads 1 4
+after analyze rc 0 threads 4
+== OMP_NUM_THREADS=MKL_NUM_THREADS=8 ladrunoThreads 8 system Pardiso
+after import 4
+after ladrunoThreads 8 4
+after analyze rc 0 threads 11
+== OMP_NUM_THREADS=MKL_NUM_THREADS=8 ladrunoThreads 8 system BandGeneral
+after import 4
+after ladrunoThreads 8 4
+after analyze rc 0 threads 11

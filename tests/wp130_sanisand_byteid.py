@@ -68,6 +68,9 @@ _S2 = (2, 2, 1, 1.0e-7, 1.0e-7)
 # Appended to every LadrunoSANISAND command (set by run_all). WP-130 owner
 # decision: `-cppmTangent fixed` is the LadrunoSANISAND DEFAULT, so the
 # PRE-WP-130 baseline is reproduced only with ("-cppmTangent", "vanilla").
+# WP-278: `-dualTangent on` is now the parser default on these IntScheme-2 +
+# TanType-2 decks, so the FIXED baseline is reproduced with ("-dualTangent",
+# "off"); under ("-cppmTangent", "vanilla") the dual default is quietly off.
 LS_EXTRA = ()
 _CAMPAIGN_S2 = (2, 2, 1, 1.0e-7, 1.0e-7,
                 "-Presidual", 0.0, "-Pmin", 0.0101, "-maxSubsteps", 20000,

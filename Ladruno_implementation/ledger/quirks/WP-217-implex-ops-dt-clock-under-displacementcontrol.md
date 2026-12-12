@@ -35,3 +35,23 @@ date: 2026-10-29
   `LadrunoSANISAND` has its own `-implexDt pseudo|strain|user` (ADR 92).
 - **Gate:** `tests/test_ladruno_cohesive_hinge_implex_bk.py` (DisplacementControl ==
   sp + LoadControl for all four materials; the step-18 repro; the pseudo ratio).
+
+#### Follow-up (WP-263): the same clock confounded decision D2 for LadrunoRCConcrete
+
+- **Not on the WP-217 clock:** `LadrunoRCConcrete` / `LadrunoRCFiniteStrain` `-implex` still read
+  `ops_Dt` live, via `setTrialStrain` and `implexTimeFactor()`. Under DisplacementControl that is
+  the trial dλ (`Domain.cpp`), so the extrapolation factor moves with every Newton iterate.
+- **Effect on D2 (out-of-family review M2, 2026-11-29):** in the M1 harness
+  (`tests/_testbed/rc_newton_count.py`), `panel_implex` under DisplacementControl stopped early,
+  and the comparison said nothing about the tangent. No tangent can capture a map that changes
+  with the iterate.
+- **Like-for-like runs** (60 steps, `-noeas`):
+
+  | run | dual | default |
+  |---|---|---|
+  | `-implexAlpha 0` (no extrapolation) | 166 | 586 |
+  | sp + LoadControl, α = 1 | 174 | 655 |
+
+  The harness now runs these variants and flags `clock` on the confounded ones.
+- **Guidance:** prefer LoadControl (sp) or `-implexAlpha 0` for IMPL-EX RC runs. Moving the RC
+  materials to `LadrunoImplexClock.h` is an open follow-up.

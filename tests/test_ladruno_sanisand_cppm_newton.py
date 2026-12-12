@@ -152,7 +152,10 @@ def test_default_fixed_tangent_regression_pin():
         ref_fixed = json.load(fh)["decks"]
     with open(b130.BASELINE) as fh:
         ref_pre = json.load(fh)["decks"]
-    got = b130.run_all()
+    # WP-278: the parser default is now the dual tangent; `-dualTangent off` IS the
+    # pre-WP-278 default this baseline pins (every LadrunoSANISAND deck here is
+    # IntScheme 2 + TanType 2, where the flag is accepted)
+    got = b130.run_all(("-dualTangent", "off"))
     # the fixed-tangent free decks are platform-stable (rc and iteration counts
     # match GCC vs MSVC); the reversal deck branches on round-off at row 15
     _compare(got, ref_fixed, "default vs fixed baseline", windows_only=("ls_ps_s2_cyc",))
@@ -279,9 +282,11 @@ def test_default_counts_the_silent_explicit_fallback():
 
 
 def test_fixed_tangent_carries_the_same_push():
-    """The same deck and step with the LadrunoSANISAND DEFAULT tangent (fixed
-    sign) and vanilla control flow otherwise: the global Newton converges."""
-    rc, wall, s = _free_push((), tangent="fixed")
+    """The same deck and step with the fixed-sign CPPM tangent (the
+    LadrunoSANISAND default until WP-278 made the dual tangent the default:
+    `-dualTangent off` keeps this test on the CPPM's own tangent) and vanilla
+    control flow otherwise: the global Newton converges."""
+    rc, wall, s = _free_push(("-dualTangent", "off"), tangent="fixed")
     assert rc == 0, (rc, s)
 
 
@@ -445,11 +450,12 @@ def test_vanilla_cppm_tangent_has_the_wrong_sign():
 
 
 def test_cppm_tangent_default_is_the_sign_fixed_tangent():
-    """The LadrunoSANISAND DEFAULT (owner decision) is the fixed sign
+    """The `-cppmTangent` DEFAULT (owner decision) is the fixed sign
     (+CSigma: sign-correct, NOT the fully consistent tangent -- see the
     quirks row "The sign-corrected CPPM tangent is still NOT the consistent
-    tangent")."""
-    e_plus, e_minus, rep = _fd_tangent(())
+    tangent"). WP-278: under `-dualTangent off`, since the parser default is
+    now the dual (implicit-function) tangent, which replaces +CSigma."""
+    e_plus, e_minus, rep = _fd_tangent(("-dualTangent", "off"))
     assert rep < 1e-9
     assert e_plus < 1e-2 and e_minus > 1.9, (e_plus, e_minus)
 
@@ -499,9 +505,10 @@ def _fd_tangent_ps(extra, h=1.0e-8):
 
 def test_planestrain_wrapper_tangent_sign():
     """Open item 5 closed by measurement: the plane-strain wrapper hands out
-    the same object -- vanilla sign flipped, default fixed."""
+    the same object -- vanilla sign flipped, default fixed (WP-278: under
+    `-dualTangent off`; `-cppmTangent vanilla` turns the dual default off)."""
     ep_v, em_v = _fd_tangent_ps(("-cppmTangent", "vanilla"))
-    ep_f, em_f = _fd_tangent_ps(())
+    ep_f, em_f = _fd_tangent_ps(("-dualTangent", "off"))
     # measured: vanilla ||-T - D||/||D|| = 1.4e-2 (the one-iterate staleness at
     # this 2x larger increment), ||T - D||/||D|| = 2.0 -- the sign is the claim
     assert em_v < 5e-2 and ep_v > 1.9, (ep_v, em_v)

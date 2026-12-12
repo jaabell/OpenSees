@@ -166,9 +166,17 @@ def deck_md3d():
     return _run(10, len(incs))
 
 
+# WP-278: appended to the ls3d deck only (set by run_all). ls3d is the one deck
+# here where the dual tangent can act (IntScheme 1 + TanType 2 by default; the
+# campaign decks run TanType 0, where it is quietly off). The
+# deck has zero free DOF and pins no tangent, so the default (dual) run and the
+# ("-dualTangent", "off") run must BOTH reproduce the pre-WP-127 baseline.
+LS3D_EXTRA = ()
+
+
 def deck_ls3d():
     incs = _iso_dev(40, 5.0e-3, 0.5)
-    _build_3d("LadrunoSANISAND", _PARAMS, (), 10, 3.0e-6, incs)
+    _build_3d("LadrunoSANISAND", _PARAMS, tuple(LS3D_EXTRA), 10, 3.0e-6, incs)
     return _run(10, len(incs))
 
 
@@ -201,8 +209,13 @@ DECKS = {
 }
 
 
-def run_all():
-    return {name: fn() for name, fn in DECKS.items()}
+def run_all(ls3d_extra=()):
+    global LS3D_EXTRA
+    LS3D_EXTRA = tuple(ls3d_extra)
+    try:
+        return {name: fn() for name, fn in DECKS.items()}
+    finally:
+        LS3D_EXTRA = ()
 
 
 if __name__ == "__main__":

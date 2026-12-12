@@ -575,6 +575,84 @@ LadrunoContactDomain::setMortarSmoothing(int tag, double smoothN, double smoothT
     return 0;
 }
 
+// Ladruno WP-270 -- the mortar `-geomtan` on an already-added mortar contact. The choke point for
+// Py + Tcl + unpackDefinitions; the refusal is named (never a silent no-op).
+int
+LadrunoContactDomain::setMortarGeomTangent(int tag, bool on)
+{
+    MortarContact *m = 0;
+    for (size_t i = 0; i < theMortarContacts.size(); i++)
+        if (theMortarContacts[i].tag == tag) { m = &theMortarContacts[i]; break; }
+    if (m == 0) {
+        opserr << "WARNING LadrunoContactDomain::setMortarGeomTangent() - contact " << tag
+               << " is not a -mortar contact\n";
+        return -1;
+    }
+    if (!on) { m->geomTan = false; return 0; }      // the unpack of a plain record
+    if (m->isTie) {
+        opserr << "WARNING LadrunoContactDomain::setMortarGeomTangent() - contact " << tag
+               << ": -geomtan does not apply to -tie (the mortar tie tangent is the penalty Gram "
+                  "of the displacement jump; WP-270 linearizes the contact normal force only)\n";
+        return -1;
+    }
+    m->geomTan = true;
+    return 0;
+}
+
+// Ladruno WP-274 -- the NTS twin of setMortarGeomTangent, for the runtime switch.
+int
+LadrunoContactDomain::setNtsGeomTangent(int tag, bool on)
+{
+    Contact *c = 0;
+    for (size_t i = 0; i < theContacts.size(); i++)
+        if (theContacts[i].tag == tag) { c = &theContacts[i]; break; }
+    if (c == 0) {
+        opserr << "WARNING LadrunoContactDomain::setNtsGeomTangent() - contact " << tag
+               << " is not an NTS (node-to-segment) contact\n";
+        return -1;
+    }
+    if (!on) { c->consistentNormal = false; return 0; }
+    if (c->smoothNormal) {
+        opserr << "WARNING LadrunoContactDomain::setNtsGeomTangent() - contact " << tag
+               << ": -geomtan does not apply with -smoothNormal (the adapter suppresses the "
+                  "faceted dn/du block under smoothing, ADR-63 D4); refused (WP-274)\n";
+        return -1;
+    }
+    LadrunoContactSurface *ms = getSurface(c->masterSurfTag);
+    if (ms != 0 && ms->getNodesPerSeg() == 2) {
+        opserr << "WARNING LadrunoContactDomain::setNtsGeomTangent() - contact " << tag
+               << ": -geomtan is a no-op on the 2D NTS lane (ADR-85 T1b: the 2D tangent is "
+                  "kn*B^T*B with or without it); refused (WP-274)\n";
+        return -1;
+    }
+    c->consistentNormal = true;
+    return 0;
+}
+
+int
+LadrunoContactDomain::getContactTangentLane(int tag, bool &geomTan, bool &isTie, bool &twoD) const
+{
+    geomTan = isTie = twoD = false;
+    for (size_t i = 0; i < theContacts.size(); i++)
+        if (theContacts[i].tag == tag) {
+            const LadrunoContactSurface *ms = getSurface(theContacts[i].masterSurfTag);
+            geomTan = theContacts[i].consistentNormal;
+            twoD = (ms != 0 && ms->getNodesPerSeg() == 2);
+            return 1;
+        }
+    for (size_t i = 0; i < theMortarContacts.size(); i++)
+        if (theMortarContacts[i].tag == tag) {
+            const MortarContact &m = theMortarContacts[i];
+            const LadrunoContactSurface *ms = getSurface(m.masterSurfTag);
+            const LadrunoContactSurface *ss = getSurface(m.slaveSurfTag);
+            geomTan = m.geomTan;
+            isTie = m.isTie;
+            twoD = (ms != 0 && ms->getNodesPerSeg() == 2) || (ss != 0 && ss->getNodesPerSeg() == 2);
+            return 2;
+        }
+    return 0;
+}
+
 int
 LadrunoContactDomain::addRigidPlane(int tag, int slaveSurfTag,
                                     const double p0[3], const double n[3], double kn, double muc,
@@ -638,7 +716,11 @@ LadrunoContactDomain::addRigidPlane(int tag, int slaveSurfTag,
 // bump FMT_VERSION if a lane grows a field, and the unpack refuses a version it does not know.
 
 namespace {
-    const int LCD_FMT_VERSION  = 5;    // ADR-159 -- BUMPED 4 -> 5 with the mortar-record growth
+    const int LCD_FMT_VERSION  = 6;    // WP-270 -- BUMPED 5 -> 6 with the mortar-record growth
+                                       // (geomTan). A v5 stream (ADR-159..WP-267 builds) is still
+                                       // READ: its mortar records are 1 slot shorter and unpack as
+                                       // geomTan = false (the penalty-Gram tangent).
+                                       // ADR-159 -- BUMPED 4 -> 5 with the mortar-record growth
                                        // (smoothN, smoothT). A v4 stream (ADR-155..158 builds) is
                                        // still READ: its mortar records are 2 slots shorter and
                                        // unpack as smoothN = smoothT = 0 (the shipped law).
@@ -656,7 +738,8 @@ namespace {
                                        // by name at unpackDefinitions() below.
     const int LCD_HDR_SLOTS    = 5;    // version, nSurf, nNts, nMortar, nPlanes
     const int LCD_NTS_SLOTS    = 22;   // ADR-85 F1 -- +1 (outwardWinding), appended at the tail
-    const int LCD_MORTAR_SLOTS = 45;   // ADR-159 -- +2 (smoothN, smoothT), tail-appended.
+    const int LCD_MORTAR_SLOTS = 46;   // WP-270 -- +1 (geomTan), tail-appended.
+    const int LCD_MORTAR_SLOTS_V5 = 45;   // the v5 record (ADR-159: +2 smoothN, smoothT), still read
     const int LCD_MORTAR_SLOTS_V4 = 43;   // the v4 record, still accepted by unpackDefinitions
                                        // ADR-155 -- +5 (augmentMode, maxGap, gapOffset, adjust,
                                        // adjustTol); ADR-85 T3 -- +1 (hThickness). Tail-appended
@@ -760,6 +843,7 @@ LadrunoContactDomain::packDefinitions(Vector &v) const
         v(p++) = m.adjustTol;
         v(p++) = m.smoothN;   // ADR-159 -- appended at the tail
         v(p++) = m.smoothT;
+        v(p++) = m.geomTan ? 1.0 : 0.0;   // WP-270 -- appended at the tail
     }
     for (size_t i = 0; i < theRigidPlanes.size(); i++) {
         const RigidPlane &r = theRigidPlanes[i];
@@ -786,9 +870,10 @@ LadrunoContactDomain::unpackDefinitions(const Vector &v)
         return -1;
     }
     int p = 0, sz = v.Size();
-    // ADR-159: v5 is current; a v4 stream (no smoothN/smoothT) is still read.
+    // WP-270: v6 is current; a v5 stream (no geomTan) and a v4 stream (no smoothN/smoothT, no
+    // geomTan) are still read.
     int ver = (sz > 0) ? (int)v(0) : -1;
-    if (sz < LCD_HDR_SLOTS || (ver != LCD_FMT_VERSION && ver != 4)) {
+    if (sz < LCD_HDR_SLOTS || (ver != LCD_FMT_VERSION && ver != 5 && ver != 4)) {
         opserr << "WARNING LadrunoContactDomain::unpackDefinitions() - bad stream "
                   "(size " << sz << ", version " << (sz > 0 ? (int)v(0) : -1)
                << ", expected version " << LCD_FMT_VERSION << ")\n";
@@ -834,7 +919,9 @@ LadrunoContactDomain::unpackDefinitions(const Vector &v)
         theContacts.back().retired = retired;   // runtime datum; no add* parameter
     }
     for (int i = 0; i < nMor; i++) {
-        if (p + ((ver == 4) ? LCD_MORTAR_SLOTS_V4 : LCD_MORTAR_SLOTS) > sz) goto short_stream;
+        if (p + ((ver == 4) ? LCD_MORTAR_SLOTS_V4
+                            : (ver == 5) ? LCD_MORTAR_SLOTS_V5 : LCD_MORTAR_SLOTS) > sz)
+            goto short_stream;
         int tag = (int)v(p++), ms = (int)v(p++), ss = (int)v(p++);
         bool retired = (v(p++) != 0.0);
         double kn = v(p++);       bool knAuto = (v(p++) != 0.0);
@@ -871,10 +958,14 @@ LadrunoContactDomain::unpackDefinitions(const Vector &v)
             goto unpack_fail;
         double smN = 0.0, smT = 0.0;   // ADR-159 -- absent from a v4 record
         if (ver != 4) { smN = v(p++); smT = v(p++); }
+        bool geomTan = false;          // WP-270 -- absent from a v4 / v5 record
+        if (ver >= 6) geomTan = (v(p++) != 0.0);
         if (this->setMortarContactOptions(tag, augMode, maxGap, gapOff, adjust, adjTol) < 0)
             goto unpack_fail;   // ADR-155
         if (this->setMortarSmoothing(tag, smN, smT) < 0)
             goto unpack_fail;   // ADR-159
+        if (this->setMortarGeomTangent(tag, geomTan) < 0)
+            goto unpack_fail;   // WP-270
         theMortarContacts.back().retired = retired;
     }
     for (int i = 0; i < nPl; i++) {
@@ -1327,6 +1418,7 @@ LadrunoContactDomain::commit(bool augmenting, double stepSize)
     // P3: promote the trial plastic slip to committed for every friction slot. The
     // counter (kept from P1b) lets a test confirm the Domain::commit() hook fires.
     numCommits++;
+    theNtsOwnerCommitted = theNtsOwnerTrial;   // #1227: promote the 3D NTS owner (tiebreak)
     for (std::map<PairKey, FrictionState>::iterator it = theFrictionStates.begin();
          it != theFrictionStates.end(); ++it) {
         FrictionState &st = it->second;
@@ -1426,12 +1518,36 @@ LadrunoContactDomain::commit(bool augmenting, double stepSize)
     return 0;
 }
 
+// #1227 -- the 3D NTS owner store (see the header). -1 = no owner recorded.
+int
+LadrunoContactDomain::getNtsOwnerCommitted(int contactTag, int slaveTag) const
+{
+    std::map<std::pair<int,int>, int>::const_iterator it =
+        theNtsOwnerCommitted.find(std::make_pair(contactTag, slaveTag));
+    return (it != theNtsOwnerCommitted.end()) ? it->second : -1;
+}
+
+int
+LadrunoContactDomain::getNtsOwnerTrial(int contactTag, int slaveTag) const
+{
+    std::map<std::pair<int,int>, int>::const_iterator it =
+        theNtsOwnerTrial.find(std::make_pair(contactTag, slaveTag));
+    return (it != theNtsOwnerTrial.end()) ? it->second : -1;
+}
+
+void
+LadrunoContactDomain::setNtsOwnerTrial(int contactTag, int slaveTag, int segIndex)
+{
+    theNtsOwnerTrial[std::make_pair(contactTag, slaveTag)] = segIndex;
+}
+
 int
 LadrunoContactDomain::revertToLastCommit(void)
 {
     // P3: drop the trial back to the last committed plastic slip (a failed implicit
     // step, or a Python adaptive-step retry that calls Domain::revertToLastCommit()).
     numReverts++;
+    theNtsOwnerTrial = theNtsOwnerCommitted;   // #1227: a rejected step's owner never latches
     for (std::map<PairKey, FrictionState>::iterator it = theFrictionStates.begin();
          it != theFrictionStates.end(); ++it) {
         FrictionState &st = it->second;
@@ -1494,6 +1610,8 @@ LadrunoContactDomain::revertToStart(void)
     theMortarFacetContribs.clear();
     theNtsForce.clear();                // B3 force snapshots (side-channel, re-written per step)
     theVtx2DSide.clear();               // ADR-85 T1b vertex side signs (re-captured on a fresh run)
+    theNtsOwnerTrial.clear();           // #1227 3D NTS owners (re-resolved on a fresh run)
+    theNtsOwnerCommitted.clear();
     theNodalMass.clear();               // B1 assembled-mass cache (rebuilt when soft contacts exist)
     lastStepSize = 0.0;                 // Ladruno: no committed step after a reset
     // ADR-60 re-emit: drop anchors + membership fingerprints + the persistent Trigger —

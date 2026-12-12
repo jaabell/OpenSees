@@ -151,11 +151,26 @@ struct LadrunoProbeCommitScope {
     LadrunoProbeCommitScope &operator=(const LadrunoProbeCommitScope &);
 };
 
+// WP-253 (ADDITIVE): the calling thread's own running count of the refusals it declared. The
+// process-wide counter above keeps its exact meaning for every reader (Domain::commit, WP-192's
+// threaded commit, the MPM host's serial loop): it is bumped exactly as before. This second count
+// exists because a caller that commits several instances CONCURRENTLY and must say WHICH one
+// refused (the MPM host's threaded particle commit, WP-232k D13) cannot read that from a shared
+// counter -- another thread may bump it between its before and after reads. It is never reset
+// (only differences are read), so it costs one thread_local increment per refusal.
+inline int &ladrunoThreadCommitRefusals(void)
+{
+    static thread_local int nThreadRefusals = 0;
+    return nThreadRefusals;
+}
+
 // Called by a material whose commitState() could not integrate the step.
 inline void ladrunoNoteCommitRefusal(void)
 {
-    if (ladrunoProbeScopeDepth() == 0)
+    if (ladrunoProbeScopeDepth() == 0) {
         ++ladrunoCommitRefusalCounter();
+        ++ladrunoThreadCommitRefusals();   // WP-253: additive, see above
+    }
 }
 
 // How many integration points refused the commit now being assembled.
@@ -163,5 +178,34 @@ inline int ladrunoPendingCommitRefusals(void) { return ladrunoCommitRefusalCount
 
 // Called by Domain::commit() once it has acted on them.
 inline void ladrunoClearCommitRefusals(void) { ladrunoCommitRefusalCounter().store(0); }
+
+// Ladruno WP-278: "this revertToLastCommit is an analysis undoing a FAILED step".
+// Domain::revertToLastCommit() cannot say why it is called: a driver that reverts by
+// design (LadrunoStaggeredDriver's fixed-stress iterations, the MPM implicit and
+// two-phase loops, contact, ...) calls the same function every step. A material that
+// must react to a failed step only (LadrunoSANISAND's default re-opens its safe first
+// step) reads ladrunoFailedStepRevert(). Set ONLY by a LadrunoFailedStepRevertScope
+// around the revert on the failure branches of StaticAnalysis::analyze,
+// DirectIntegrationAnalysis::analyzeStep, VariableTimeStepDirectIntegrationAnalysis::
+// analyze and `mpm analyze` (LadrunoMPMPattern). Atomic, not thread_local: the element
+// loop of a revert may run on worker threads.
+inline std::atomic<int> &ladrunoFailedStepRevertDepth(void)
+{
+    // Not `nDepth`: ladrunoProbeScopeDepth() above already has a function-local static of
+    // that name, and the two same-named statics crash MSVC 19.44 with C1001 on the
+    // ASDPlasticMaterial3D unit (quirk WP-278-msvc-c1001-same-named-local-statics).
+    static std::atomic<int> nFailedRevertDepth(0);
+    return nFailedRevertDepth;
+}
+
+inline bool ladrunoFailedStepRevert(void) { return ladrunoFailedStepRevertDepth().load() > 0; }
+
+struct LadrunoFailedStepRevertScope {
+    LadrunoFailedStepRevertScope() { ++ladrunoFailedStepRevertDepth(); }
+    ~LadrunoFailedStepRevertScope() { --ladrunoFailedStepRevertDepth(); }
+  private:
+    LadrunoFailedStepRevertScope(const LadrunoFailedStepRevertScope &);
+    LadrunoFailedStepRevertScope &operator=(const LadrunoFailedStepRevertScope &);
+};
 
 #endif

@@ -55,7 +55,7 @@ Named by slug (WP-162): a new rule takes a new slug in `RULES` (`ci/check_quirk_
 |---|---|---|---|---|
 | `rayleigh` | L1 | `// ladruno-lint: rayleigh-ok <reason>` | fork-stamped | Rayleigh forces accumulated into a buffer that is not a function-local vector seeded before the first `getRayleighDampingForces()` call (#562) |
 | `wipe` | L2 | `// ladruno-lint: wipe-ok <reason>` | fork-stamped | a process-wide singleton whose state is not reset on `wipe` |
-| `pointers` | L3 | — | task guides | a `Quirks: "..."` pointer in `.claude/skills/*/SKILL.md` that no longer matches the quirks ledger (WP-115) |
+| `pointers` | L3 | — | task guides | a `Quirks: "..."` pointer in `.claude/skills/*/SKILL.md` or `.agents/skills/*/SKILL.md` that no longer matches the quirks ledger (WP-115, WP-260) |
 | `commit` | L4 | `// ladruno-lint: commit-ok <reason>` | fork-stamped | an Element subclass's `commitState()` that does not chain to `Element::commitState()`, so betaKc's Kc is never refreshed (WP-118) |
 | `double-load` | L5 | `// ladruno-lint: double-ok <reason>` | all element files | an element that subtracts its load vector in both `getResistingForce()` and the `getResistingForceIncInertia()` that calls it (WP-119) |
 | `ground-sign` | L6 | `// ladruno-lint: sign-ok <reason>` | all element files | the ground-motion inertia load reaching the residual with the wrong sign; unreadable signs are skipped (WP-117) |
@@ -66,4 +66,6 @@ Named by slug (WP-162): a new rule takes a new slug in `RULES` (`ci/check_quirk_
 | `unknown-token` | — | `// ladruno-lint: unknown-ok <reason>` | fork-stamped | a fork parser that lets an unknown token through: a "unknown tokens are ignored" comment, or an option ladder ending its token loop with no final `else` (WP-167) |
 | `floating-runner` | — | — | fork workflows | a `ladruno*.yml` workflow that names a floating runner image (`ubuntu-latest`): it moved to 26.04 / GCC 15 and broke bit-exact baselines (WP-225) |
 | `gxx-static` | — | — | tests | a test that builds a g++ harness without `cxx_runtime_flags()` / `-static`: on Windows the exe loads Git for Windows' older libstdc++-6.dll and segfaults (WP-199, #1101) |
+| `thread-static` | — | `// ladruno-lint: thread-ok <reason>` | threaded materials | a plain function-scope `static` in a material that opts into the WP-107/WP-192 threaded element loops: one object shared by every instance on every thread (WP-239) |
+| `thread-class-static` | — | `// ladruno-lint: thread-class-ok <reason>` | threaded materials | a class-scope static data member in a material that opts into the threaded loops: the getStress/getTangent class-static return buffer, shared by every thread (WP-258) |
 <!-- quirk-rules:end -->

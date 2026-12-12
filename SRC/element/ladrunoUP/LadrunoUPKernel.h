@@ -50,6 +50,12 @@
 //   drive[i]           i = 0 … ndm-1   seepage drive: b (static/body) OR
 //                                      b − ü_trial (dynamic seepage), built by CALLER
 //
+// WP-271 (DDM): addQ / addH / addS / addFseep are templated on the PARAMETER
+// scalar T (biotAlpha, k̄, 1/Q̄ and the destination buffer); geometry stays
+// double. T = double is every production caller (the same expressions in the same
+// order, bit-identical); T = ladruno_dual::Dual<1> is LadrunoUP's DDM pass, seeded
+// on the active element parameter (LadrunoUPSensKernel.h).
+//
 // Every add*() ACCUMULATES into a caller-owned, caller-zeroed buffer; ld* is the
 // leading dimension (row stride) of the destination matrix. The kernel neither
 // allocates nor validates: geometry guards (detJ > 0, non-degenerate Jacobian)
@@ -84,12 +90,13 @@ namespace ladruno_up {
 //  Rows are per-node-interleaved solid DOFs (node a, component i); cols are   //
 //  the (compacted) pressure carriers. ldQ = nNp.                             //
 // --------------------------------------------------------------------------- //
+template <class T>
 inline void addQ(const double* dNu, const double* Np, int nNu, int nNp, int ndm,
-                 double biotAlpha, double dv, double* Q, int ldQ) {
+                 const T& biotAlpha, double dv, T* Q, int ldQ) {
   for (int a = 0; a < nNu; a++)
     for (int i = 0; i < ndm; i++) {
       int row = a * ndm + i;
-      double g = dNu[row] * biotAlpha * dv;
+      T g = dNu[row] * biotAlpha * dv;
       for (int b = 0; b < nNp; b++)
         Q[row * ldQ + b] += g * Np[b];
     }
@@ -101,11 +108,12 @@ inline void addQ(const double* dNu, const double* Np, int nNu, int nNp, int ndm,
 //  H[b, c] += Σ_i dNp[b·ndm+i] · kbar[i] · dNp[c·ndm+i] · dv                  //
 //  Symmetric; ldH = nNp.                                                      //
 // --------------------------------------------------------------------------- //
-inline void addH(const double* dNp, int nNp, int ndm, const double* kbar,
-                 double dv, double* H, int ldH) {
+template <class T>
+inline void addH(const double* dNp, int nNp, int ndm, const T* kbar,
+                 double dv, T* H, int ldH) {
   for (int b = 0; b < nNp; b++)
     for (int c = 0; c < nNp; c++) {
-      double s = 0.0;
+      T s = 0.0;
       for (int i = 0; i < ndm; i++)
         s += dNp[b * ndm + i] * kbar[i] * dNp[c * ndm + i];
       H[b * ldH + c] += s * dv;
@@ -117,10 +125,11 @@ inline void addH(const double* dNp, int nNp, int ndm, const double* kbar,
 //                                                                             //
 //  S[b, c] += Np[b] · oneOverQbar · Np[c] · dv   (symmetric; ldS = nNp)       //
 // --------------------------------------------------------------------------- //
-inline void addS(const double* Np, int nNp, double oneOverQbar, double dv,
-                 double* S, int ldS) {
+template <class T>
+inline void addS(const double* Np, int nNp, const T& oneOverQbar, double dv,
+                 T* S, int ldS) {
   for (int b = 0; b < nNp; b++) {
-    double g = Np[b] * oneOverQbar * dv;
+    T g = Np[b] * oneOverQbar * dv;
     for (int c = 0; c < nNp; c++)
       S[b * ldS + c] += g * Np[c];
   }
@@ -150,10 +159,11 @@ inline void addHtilde(const double* dNp, int nNp, int ndm, double stabAlpha,
 //  fseep[b] += Σ_i dNp[b·ndm+i] · kbar[i] · rhoF · drive[i] · dv              //
 //  drive = b (static/body) or b − ü_trial (dynamic seepage), built by CALLER. //
 // --------------------------------------------------------------------------- //
-inline void addFseep(const double* dNp, int nNp, int ndm, const double* kbar,
-                     double rhoF, const double* drive, double dv, double* fseep) {
+template <class T>
+inline void addFseep(const double* dNp, int nNp, int ndm, const T* kbar,
+                     double rhoF, const double* drive, double dv, T* fseep) {
   for (int b = 0; b < nNp; b++) {
-    double s = 0.0;
+    T s = 0.0;
     for (int i = 0; i < ndm; i++)
       s += dNp[b * ndm + i] * kbar[i] * rhoF * drive[i];
     fseep[b] += s * dv;
@@ -185,9 +195,16 @@ inline double stabAlphaAuto(double h, double KsDrained, double GsDrained,
 //  Expected domain (policed by the P1 parser, not here): 0 < n <= biotAlpha   //
 //  <= 1 and Kf > 0 — outside it the formula returns a physically meaningless  //
 //  (possibly negative) storage coefficient.                                   //
+//  Templated on the porosity's scalar (WP-266): -geom hypo evolves n(J), and  //
+//  the dual element-Jacobian oracle (LadrunoUPHypoKernel.h) differentiates    //
+//  through it. Every caller passes a double n and gets the same expressions.  //
+//  WP-271: the constants are templated too (P), so the DDM pass derives 1/Q̄   //
+//  as a Dual<1> from its seeded inputs instead of freezing the stored value.  //
+//  P = double for every production caller (same expressions, bit-identical). //
 // --------------------------------------------------------------------------- //
-inline double oneOverQbar(double n, double Kf, double biotAlpha, double Ks) {
-  double val = n / Kf;
+template <class T, class P>
+inline T oneOverQbar(const T& n, const P& Kf, const P& biotAlpha, const P& Ks) {
+  T val = n / Kf;
   if (Ks > 0.0)
     val += (biotAlpha - n) / Ks;
   return val;

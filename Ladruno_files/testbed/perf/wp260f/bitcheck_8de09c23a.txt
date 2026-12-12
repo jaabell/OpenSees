@@ -1,0 +1,7 @@
+d1a_brick_sanisand           1T  IDENTICAL  {'build': 'fceb7a04c', 'rc': 0, 'hash': 'a49afbf59acc8359', 'nodes': 225, 'eles': 128}  {'build': '8de09c23a', 'rc': 0, 'hash': 'a49afbf59acc8359', 'nodes': 225, 'eles': 128}
+d1a_brick_sanisand           4T  IDENTICAL  {'build': 'fceb7a04c', 'rc': 0, 'hash': '16248f25356c165b', 'nodes': 225, 'eles': 128}  {'build': '8de09c23a', 'rc': 0, 'hash': '16248f25356c165b', 'nodes': 225, 'eles': 128}
+d1b_brick_concrete3d         1T  IDENTICAL  {'build': 'fceb7a04c', 'rc': 0, 'hash': '360ddfa4faa86fee', 'nodes': 225, 'eles': 128}  {'build': '8de09c23a', 'rc': 0, 'hash': '360ddfa4faa86fee', 'nodes': 225, 'eles': 128}
+d1b_brick_concrete3d         4T  IDENTICAL  {'build': 'fceb7a04c', 'rc': 0, 'hash': '742587344106b3d3', 'nodes': 225, 'eles': 128}  {'build': '8de09c23a', 'rc': 0, 'hash': '742587344106b3d3', 'nodes': 225, 'eles': 128}
+d3c_explicit_sms_cons        1T  IDENTICAL  {'build': 'fceb7a04c', 'rc': 0, 'hash': 'f112ddca55d54833', 'nodes': 200, 'eles': 112}  {'build': '8de09c23a', 'rc': 0, 'hash': 'f112ddca55d54833', 'nodes': 200, 'eles': 112}
+d3c_explicit_sms_cons        4T  IDENTICAL  {'build': 'fceb7a04c', 'rc': 0, 'hash': 'f112ddca55d54833', 'nodes': 200, 'eles': 112}  {'build': '8de09c23a', 'rc': 0, 'hash': 'f112ddca55d54833', 'nodes': 200, 'eles': 112}
+ALL_IDENTICAL

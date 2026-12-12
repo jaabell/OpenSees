@@ -1,0 +1,14 @@
+---
+wp: WP-274
+title: "WP-274 -- 6 vanilla row(s)"
+pr: "#1207"
+date: 2026-11-30
+files: ["`SRC/interpreter/OpenSeesParameterCommands.cpp`", "`SRC/tcl/commands.cpp`", "`SRC/tcl/commands.h`", "`SRC/interpreter/OpenSeesOutputCommands.cpp`", "`SRC/interpreter/OpenSeesCommands.h`", "`SRC/domain/component/TclParameterCommands.cpp`"]
+table: "main"
+---
+| `SRC/interpreter/OpenSeesParameterCommands.cpp` | WP-274 (#1204 sibling), **WP-274 scope only** (owner, 2026-11-30; the general fix is #1204's follow-up). `OPS_setParameter`: when the arguments name a switch token (`dualTangent`, `cornerSens`, `corotTangent`, `exactTangent`) it refuses a switch to robust on a DDM-capable domain (`refuseRobustUnderDDM`, D-B), refuses an empty `-ele` list or a missing tag (`refuseSelection`), then runs the element loop through `applyElementState` and returns `verdict()` (-1 on an object's refusal or a token no element claimed). A first word that is not a selector is kept and, for a token, put back (`setParameter -val v token`, `-val v material k token`: every element). Every other name keeps the vanilla `ElementStateParameter` path verbatim. `OPS_Parameter` / `OPS_addToParameter`: the four tokens are refused as parameter components (`refuseParameterRoute`; that route has no DDM check and discards refusals). `// Ladruno WP-274`. | #1207 |
+| `SRC/tcl/commands.cpp` | WP-274: the classic-Tcl `setParameter` (a SEPARATE implementation from `OPS_setParameter`) gets the same token-scoped DDM refusal, selection check and verdict (TCL_ERROR), and a token with no selector reaches every element; every other name keeps the vanilla path (nothing without `-ele`, refusals discarded). Under `_PARALLEL_PROCESSING` (OpenSeesSP, not a supported build: owner, 2026-11-30) a token is refused by name ("not supported under OpenSeesSP; use OpenSees or OpenSeesMP"). An `argc` guard (vanilla read `argv[argc]` for `setParameter -val v`). The `ladrunoContactTangent` classic bridge for `contactTangent` (refused by name under OpenSeesSP, same message) and its `extern`. `// Ladruno WP-274`. | #1207 |
+| `SRC/tcl/commands.h` | WP-274: declaration of the `ladrunoContactTangent` classic bridge (the command table names it). | #1207 |
+| `SRC/interpreter/OpenSeesOutputCommands.cpp` | WP-274: `OPS_LadrunoContactTangent` (`contactTangent $tag ?mode?`, string or numeric mode) next to the other contact commands, and its includes (`AnalysisModel.h`, `FE_EleIter.h`, `LadrunoContactFE.h`, `LadrunoTangentSwitch.h`). | #1207 |
+| `SRC/interpreter/OpenSeesCommands.h` | WP-274: declaration of `OPS_LadrunoContactTangent`. | #1207 |
+| `SRC/domain/component/TclParameterCommands.cpp` | WP-274 (review of #1207, M3a): classic-Tcl `parameter` / `addToParameter` refuse the four switch tokens as components (the same rule as the DL `OPS_Parameter` / `OPS_addToParameter`; an inline token check, no new include). `// Ladruno WP-274`. | #1207 |

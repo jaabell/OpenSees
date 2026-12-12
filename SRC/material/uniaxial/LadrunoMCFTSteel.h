@@ -61,6 +61,11 @@ class LadrunoMCFTSteel : public UniaxialMaterial
     double getInitialTangent(void) {return steel.Es;}
 
     int commitState(void);
+
+    // Ladruno WP-260f (260f_ladruno_element_threading.md section 5): five per-instance
+    // doubles, the pure ladruno_mcft::steelStress kernel, no print or throw on a state path.
+    bool ladrunoThreadSafeUpdate(void) const { return true; }
+    bool ladrunoThreadSafeForm(void) const { return true; }
     int revertToLastCommit(void);
     int revertToStart(void);
 

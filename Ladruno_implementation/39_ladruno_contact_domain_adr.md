@@ -473,6 +473,13 @@ is unambiguous).
   Direct/Static analysis, integrator base(s), broker/registration). Every edit
   ledgered + `// Ladruno`-tagged. Keep hot-path edits to single hooks.
 
+> **Amendment (#1227/#1229, PR #1230, 2026-12-07).** The 3D NTS lane now resolves exactly one owner
+> facet per slave (nearest closest point among in-bounds projections and 5%-of-lref end-caps;
+> ties go to the committed owner, then the lowest ordinal) instead of letting each per-facet
+> adapter claim on its own in-bounds test, which was a 2× force on a shared edge and 0/4× Newton
+> 2-cycles at vertices. Details and the D3 persistence note are in the ADR-63 amendment
+> ([[63_ladruno_nodal_normal_smoothing_adr]]).
+
 ## Implementation log
 
 *(filled in once execution starts; P0 first — no SRC change.)*

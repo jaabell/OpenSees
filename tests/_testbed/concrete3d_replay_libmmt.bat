@@ -49,6 +49,8 @@ set "CLFLAGS=/nologo /O2 /Ob2 /DNDEBUG /EHsc /std:c++17 /MT"
 set "HAVE="
 for /f "usebackq delims=" %%h in (`git hash-object SRC\material\nD\LadrunoConcrete3DKernel.h`) do set "HAVE=%%h"
 if "%HAVE%"=="" (echo ERROR: git hash-object of the kernel header failed & popd & exit /b 2)
+REM The blob is the kernel header ALONE; LadrunoDual.h (included since WP-264) is caught only by the value compares
+REM (quirk WP-264-replay-r-records-move-with-tangent).
 
 if /i "%MODE%"=="replay" goto replay
 if /i "%MODE%"=="replay-ucrt" goto replay_ucrt
@@ -71,7 +73,7 @@ exit /b 0
 :build_replay
 REM %1 = libm tag; LINKLIBS = the link libraries (empty for the UCRT); INCROOT = the kernel header's root (default the repo)
 if "%INCROOT%"=="" set "INCROOT=%REPO%"
-cl %CLFLAGS% /DC3D_REPLAY_LIBM=\"%~1\" /I"%INCROOT%" /Fo:"%OUT%\replay_%~1.obj" /Fe:"%OUT%\concrete3d_replay_%~1.exe" tests\_testbed\concrete3d_replay.cpp %LINKLIBS% >"%OUT%\build_replay_%~1.log" 2>&1
+cl %CLFLAGS% /DC3D_REPLAY_LIBM=\"%~1\" /I"%INCROOT%" /I"%REPO%\SRC\material\nD" /Fo:"%OUT%\replay_%~1.obj" /Fe:"%OUT%\concrete3d_replay_%~1.exe" tests\_testbed\concrete3d_replay.cpp %LINKLIBS% >"%OUT%\build_replay_%~1.log" 2>&1
 if errorlevel 1 (type "%OUT%\build_replay_%~1.log" & exit /b 2)
 echo built against the kernel header under %INCROOT%, blob %HAVE%
 exit /b 0

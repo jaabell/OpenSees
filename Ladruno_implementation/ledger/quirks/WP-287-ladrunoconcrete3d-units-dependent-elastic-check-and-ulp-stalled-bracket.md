@@ -1,0 +1,9 @@
+---
+wp: WP-287
+title: "LadrunoConcrete3D: a dimensionless yield function tested against tol * fc made SI fine steps skip the return, and a value-bounded bracket loop stalled on the ulp at far-wild strains"
+date: 2026-12-10
+---
+### LadrunoConcrete3D: a dimensionless yield function tested against tol * fc made SI fine steps skip the return, and a value-bounded bracket loop stalled on the ulp at far-wild strains
+- **Bites:** (1) `yieldF` / `yfInvHard` divide every invariant by fc, so f is dimensionless, but both return maps' elastic check read `f_tr <= tol * fc`: an elastic band of 3e-4 in Pa and 3e-10 in MPa. In SI at d_eps <= ~2e-8 every step stayed "elastic", plastic flow caught up later on a step where eps_tilde did not grow, and `tensionHistUpdate` (which feeds kdt1 only while eps_tilde grows) lost the tension damage: sigma_xx(3e-4) 2.639 vs 0.891 MPa, +54 % fracture energy, no warning (assessment V1). (2) `returnMapNested`'s inner bracket widened with `while (fb < 0 && b < xi_tr + 200 fc) b += 20 fc;`. At |eps| ~ 1e15..1e18 (xi_tr ~ 1e19 MPa, ulp ~ 4e3) `b + 20 fc == b`, so one material call never returned (#1248): no refusal and no step cut can act on it.
+- **Rule:** compare a quantity with a tolerance in ITS OWN unit: a dimensionless residual against `tol`, a stress against `tol * fc`, never a sum of both. Bound every loop by a COUNT; a loop that advances by an absolute step must also stop when the step no longer moves the iterate (`if (!(b + h > b)) break;`). Check both with an SI-vs-MPa run at fine steps and a decade sweep of the strain to 1e20.
+- **Workaround/status:** fixed by WP-287 (both elastic checks dimensionless; the perfect-plastic Newton tests each residual in its unit; both widening loops count-capped with a no-progress stop). Pinned by the WP-284 V1 cases (now plain) and `test_ladrunoConcrete3D_wp287_far_wild.py`.

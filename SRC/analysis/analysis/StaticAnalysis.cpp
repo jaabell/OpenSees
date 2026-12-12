@@ -49,6 +49,7 @@
 //#include <Timer.h>
 #include <Integrator.h>//Abbas
 #include <profiler/ProfilerMacros.h>
+#include <LadrunoMaterialStatus.h>   // Ladruno WP-278: the failed-step revert flag
 
 // Constructor
 //    sets theModel and theSysOFEqn to 0 and the Algorithm to the one supplied
@@ -139,7 +140,8 @@ StaticAnalysis::analyze(int numSteps, bool flush)
 	    opserr << "StaticAnalysis::analyze() - the AnalysisModel failed";
 	    opserr << " at step: " << i << " with domain at load factor ";
 	    opserr << the_Domain->getCurrentTime() << endln;
-	    the_Domain->revertToLastCommit();
+	    { LadrunoFailedStepRevertScope ladrunoFailedStep;   // Ladruno WP-278: a FAILED step
+	      the_Domain->revertToLastCommit(); }
 	    return -2;
 	}
 
@@ -172,7 +174,8 @@ StaticAnalysis::analyze(int numSteps, bool flush)
 	    opserr << "StaticAnalysis::analyze() - the Integrator failed";
 	    opserr << " at step: " << i << " with domain at load factor ";
 	    opserr << the_Domain->getCurrentTime() << endln;
-	    the_Domain->revertToLastCommit();
+	    { LadrunoFailedStepRevertScope ladrunoFailedStep;   // Ladruno WP-278: a FAILED step
+	      the_Domain->revertToLastCommit(); }
 	    theIntegrator->revertToLastStep();
 
 
@@ -186,7 +189,8 @@ StaticAnalysis::analyze(int numSteps, bool flush)
 	    opserr << "StaticAnalysis::analyze() - the Algorithm failed";
 	    opserr << " at step: " << i << " with domain at load factor ";
 	    opserr << the_Domain->getCurrentTime() << endln;
-	    the_Domain->revertToLastCommit();
+	    { LadrunoFailedStepRevertScope ladrunoFailedStep;   // Ladruno WP-278: a FAILED step
+	      the_Domain->revertToLastCommit(); }
 	    theIntegrator->revertToLastStep();
 
 	    return -3;
@@ -204,7 +208,8 @@ StaticAnalysis::analyze(int numSteps, bool flush)
 		opserr << "StaticAnalysis::analyze() - the SensitivityAlgorithm failed";
 		opserr << " at step: " << i << " with domain at load factor ";
 		opserr << the_Domain->getCurrentTime() << endln;
-		the_Domain->revertToLastCommit();	    
+		{ LadrunoFailedStepRevertScope ladrunoFailedStep;   // Ladruno WP-278: a FAILED step
+		  the_Domain->revertToLastCommit(); }
 		theIntegrator->revertToLastStep();
 		return -5;
 	    }    
@@ -221,7 +226,8 @@ StaticAnalysis::analyze(int numSteps, bool flush)
 	    opserr << "the Integrator failed to commit";
 	    opserr << " at step: " << i << " with domain at load factor ";
 	    opserr << the_Domain->getCurrentTime() << endln;
-	    the_Domain->revertToLastCommit();
+	    { LadrunoFailedStepRevertScope ladrunoFailedStep;   // Ladruno WP-278: a FAILED step
+	      the_Domain->revertToLastCommit(); }
 	    theIntegrator->revertToLastStep();
 
 	    return -4;

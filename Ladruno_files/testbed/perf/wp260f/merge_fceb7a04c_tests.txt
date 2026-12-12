@@ -1,0 +1,11 @@
+WP-260f after merging ladruno 85479c9fa (WP-282, #1237) -> fceb7a04c
+Build: Ladruno_scripts\build.bat (all 5 targets), ladrunoBuild = fceb7a04c on OpenSees.exe and opensees.pyd.
+Conflict: LadrunoMPMPoint.cpp include block only (both kept); see the merge commit message.
+
+pytest on the fceb7a04c build:
+  tests/test_wp260f_element_threads.py                                   18 passed
+  WP-281/282 LadrunoHS + MPM soil admission + WP-279 threads + NTS3D     132 passed, 3 xfailed
+    (the 3 xfails: test_wp281_hs_stage_forwarding mixed-mesh cases, WP-281's own strict markers)
+  test_ladruno_mpm_wp253_threads, test_ladruno_mpm_wp258_soil_threads,
+  test_wp258_soil_threads, test_wp259_concrete_threads                    89 passed
+Race stress: race_stress_fceb7a04c.{json,log} -- 8 threads x 10 repeats, TOTAL mismatches: 0

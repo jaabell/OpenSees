@@ -321,6 +321,59 @@ ops.uniaxialMaterial("LadrunoBondSlip", 1,
 uniaxialMaterial LadrunoBondSlip 1  10.0 1.0e-3 3.0e-3 10.0e-3 2.0 0.4 -Gf 0.024
 ```
 
+### 7.1 Parameters, `updateParameter` and DDM sensitivities (WP-267)
+
+All eight inputs are parameters, addressable with
+`parameter <id> element <e> material <m> <name>` on a host that routes them
+(`zeroLength` does):
+
+| name | input | note |
+|---|---|---|
+| `tau_max` (`tauMax`) | $\tau_{\max}$ | |
+| `s1` | $s_1$ | a defaulted $s_0$ follows it as $0.1\,s_1$ |
+| `s2` | $s_2$ | clamped to $\ge s_1$ |
+| `s3` | $s_3$ | clamped to $\ge s_2$; **inert** when `-Gf` overrides it |
+| `tau_f` (`tauF`) | $\tau_f$ | |
+| `alpha` | $\alpha$ | the power-law exponent (DDM through `pow(Dual, Dual)`) |
+| `Gf` | $G_F$ | overrides $s_3$ only if $>0$ and $\tau_{\max}>\tau_f$ |
+| `s0` | $s_0$ | its value is the effective one when defaulted; seeding or updating it makes it user-set |
+
+**The clamps are re-applied to the raw inputs.** The material keeps the values you
+typed and derives the effective $s_0, s_2, s_3, k_0$ from them each time. So
+`updateParameter` cannot ratchet: $s_1$ 1.0 → 1.3 → 1.0 gives back the untouched
+model. One caveat: an instance made by `getCopy`, which is what every element
+holds, derives twice. That is the pre-WP-267 behaviour, kept bit-identical, and it
+differs from one derive only for `-Gf` with $s_2 < s_1$ (issue #1178).
+
+**DDM** (`sensitivityAlgorithm -computeAtEachStep`): `getStressSensitivity`,
+`getTangentSensitivity`, `getInitialTangentSensitivity` and `commitSensitivity`
+come from one dual-number pass of the kernel (`LadrunoBondSlipKernel.h`). The pass
+carries the history sensitivities of `Cslip`, `Cstress` and `CslipMaxAbs`.
+
+**Valid range.** The structural DDM solve uses the tangent the material
+*reports*:
+
+- **Exact:** the ascending branch (linear segment and power law), the softening
+  branch, the residual branch (reported −1e-12·k0, i.e. 0 to 1e-12), and elastic
+  unload/reload *off the cap*.
+- **Not exact:** on the **plateau** and while **sliding at the cap** the reported
+  tangent is $k_0$, not the consistent 0. It is kept so the pivot stays finite, so
+  `sensNodeDisp` is wrong from such a step on. Measured: 80 % on an MC2010
+  plateau, 39–54 % of scale under cyclic sliding.
+- **The warning:** the first sensitivity pass that lands there prints, once per
+  instance: `WARNING LadrunoBondSlip tag <t>: DDM sensitivity on the plateau /
+  friction slider ...`.
+- **Kinks:** at $s_0, s_1, s_2, s_3$, at the peak slip, and at a clamp boundary
+  ($s_2 = s_1$, $s_3 = s_2$, $s_0 = s_1$), the derivative is **one-sided**: that of
+  the branch the value test selects.
+- **Hosts:** only vanilla hosts with DDM (`zeroLength`) consume these sensitivities
+  today. `LadrunoEmbeddedRebar` has no sensitivity methods (issue #1184).
+
+Gates: `tests/test_ladrunoBondSlip_dual_cpp.py` (kernel bit-identity, tangent per
+branch, DDM vs FD of the whole path, a no-history mutant) and
+`tests/test_ladrunoBondSlip_ddm.py` (zeroLength under cyclic load control,
+`sensNodeDisp` vs FD, a Steel01 control leg).
+
 ## 8. Integration with the embedded-rebar element
 
 `LadrunoBondSlip` is consumed by [[20_ladruno_embedded_reinforcement_adr|LadrunoEmbeddedRebar]]
@@ -418,6 +471,8 @@ design (splitting is out of scope, §11).
   Distributed-Gauss bond → v2.
 - **It is bond stress, not bar stress.** Pair it with a steel material on the
   rebar element; do not confuse the two slots (§1).
+- **DDM sensitivities are exact off the plateau and the slider only** (§7.1),
+  and only in a host that calls them (`zeroLength`; not `LadrunoEmbeddedRebar`).
 - **Small-strain bond assumption.** The element's tributary-length stretch
   ($L_\text{trib}\,\lambda$) under large host strain is deferred; v1 documents a
   host-axial-strain ≲ 2 % assumption (ADR §D6).

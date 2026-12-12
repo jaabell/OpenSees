@@ -75,6 +75,54 @@ different command name plus the flags. Class tags 33019 / 33020 / 33021 (base / 
 > (`tests/test_ladruno_sanisand_integrator.py::test_tantype_does_not_change_the_converged_answer`).
 > The second measurement is the one that warrants moving a default.
 
+> [!warning] The tangent default moved again, as of WP-278 (owner, 2026-12-01 and 2026-12-03): **the dual tangent, with a safe first step**
+> A deck that does not name `-dualTangent` now runs mode 2, "default", wherever the dual can act --
+> `IntScheme` 1 or 2, `TanType 2`, no `-implex`, and not `IntScheme 2` under `-cppmTangent vanilla`.
+> Mode 2 is the dual tangent (the exact derivative of the executed ModifiedEuler substep chain on
+> IntScheme 1, the implicit-function tangent at the CPPM root on IntScheme 2, capped at 3 ||Ce||,
+> above which it is the continuum `mCep`), except in the safe step, where it hands out what
+> `-dualTangent off` hands out: the safe step covers each point's first real plastic step after the
+> flip, and the retry after any failed analysis step (Static, DirectIntegration, VariableTimeStep,
+> `mpm analyze`). A point with no stage-0 commit never takes it -- that includes elements added
+> after the flip (staged construction), whose first plastic step runs on the dual. Elsewhere the default is
+> quietly off (no refusal). The construction echo names the mode
+> (`-dualTangent default (dual with a safe first step) (WP-278 ...)`). It is unsymmetric, as
+> TanType 2 was: the unsymmetric-system rule above is unchanged.
+>
+> Why: on the SFIM model (9,248 SANISAND elements) a run on `mCep_Consistent` reached a DIFFERENT
+> load path, -29 % settlement at step 20 against a 1e-8 reference (#1215, cause not proven); the
+> dual and TanType 1 agreed with it. On the three standard decks of
+> `tests/_testbed/sanisand_newton_count.py` (old default vs dual, total Newton iterations, failed
+> steps in brackets): cube_mono 4040 (4) vs 334 (0); cube_cyc 2183 (2) vs 346 (0); footing 325 (1)
+> vs 109 (0). The safe step exists because an explicit `-dualTangent on` failed the first push after
+> the flip on a staged footing, where `off` ran (Windows build; on that knife-edge deck which tangent
+> passes which step differs by platform). The safe step guarantees step 1 only: later steps may
+> still fail on some platforms, and a retry of a failed step runs on `off`'s tangent (a failed step
+> re-opens the safe step), so a script that retries a failed step once gets that.
+>
+> **Cost.** One dual pass costs about 6x a plain ModifiedEuler call: 2-4x the wall time on small
+> decks, where the linear solver does not dominate, and pure cost wherever nobody reads the tangent
+> (explicit analyses, MPM mode F, `ModifiedNewton -initial`, `algorithm Linear`,
+> `ladrunoSANISANDReplay`). Emit `-dualTangent off` for those.
+>
+> **Emit nothing to get the default.** An explicit `-dualTangent on` is WP-272's full dual, with no
+> safe step: on the staged strip footing it can fail the first push step after the flip (it did on
+> the Windows build).
+>
+> **Emit `-dualTangent off` to reproduce a pre-WP-278 run bit for bit.** It is accepted on every
+> deck since `4d13ee2d6` (owner, 2026-12-01): where the dual cannot act (IntScheme other than 1 or
+> 2, TanType 0 or 1, `-implex`) it is a reported no-op, never a WARNING, so an emitter may write
+> it unconditionally. An explicit `-dualTangent on` on such a deck is refused.
+>
+> **Caveats for apeGmsh today.** apeGmsh cannot emit `-dualTangent` yet: decks it writes get the
+> default. Engines older than `4d13ee2d6` refuse `-dualTangent off` on decks outside the dual's
+> envelope (IntScheme 129 and the others above), and engines older than WP-272 refuse the flag on
+> every deck, so an emitter that writes it must know the engine it targets.
+>
+> The default is decided when the `nDMaterial` command is parsed: a later runtime IntScheme or
+> TanType change keeps the mode (use `setParameter ... dualTangent`). A database restore applies
+> the saved mode, and prints it once when it differs from the deck's echo.
+
 Registered in **both** interpreters, so both emitters work with no further wiring.
 
 ### Argument-ordering rule the parser enforces

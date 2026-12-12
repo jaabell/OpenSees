@@ -68,10 +68,13 @@ def _as_float(v):
     return v
 
 
-def test_counters_are_byte_identical():
+@pytest.mark.parametrize("ls3d_extra", [(), ("-dualTangent", "off")], ids=["default", "dual_off"])
+def test_counters_are_byte_identical(ls3d_extra):
+    """WP-278: twice -- the parser default (now the dual tangent on ls3d, whose
+    value path is the same bits) and `-dualTangent off` (the pre-WP-278 default)."""
     with open(byteid.BASELINE) as fh:
         ref = json.load(fh)["decks"]
-    got = byteid.run_all()
+    got = byteid.run_all(ls3d_extra)
     assert sorted(got) == sorted(ref)
     # ci-coverage: partial -- runs everywhere at the 1e-6 cross-platform floor; bit equality to the MSVC baseline is Windows-only (local-only until a Windows CI job exists, WP-143)
     if sys.platform != "win32":

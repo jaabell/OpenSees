@@ -20,6 +20,7 @@ Gates (the element-level shadow of the oracle D0/D1/C1 + the wiring):
 
 Plan/ADR: Ladruno_implementation/31_ladruno_concrete3d_adr.md.
 """
+import bisect
 import math
 import os
 import sys
@@ -964,36 +965,53 @@ def test_explicit_backbone_matches_oracle():
         f"explicit softened backbone {end_e:.3f} != oracle {end_o:.3f} at eps=0.03")
 
 
-def test_explicit_completes_where_fixedstep_implicit_stalls():
-    """The Tier-3 payoff, made concrete: the SAME single cube with a STEEP (snap-backy) softening law
-    (lch=50 ⇒ eps_f=Gf/(ft·lch)≈6.7e-4, a sharp post-peak drop) under fixed-step implicit Newton
-    (DisplacementControl, no step-cutting) STALLS at the immediate softening limit point (eps0=ft/E),
-    converging only a handful of steps; the explicit run marches the full ramp. (Tier-1 needs the
-    _drive_adaptive step-cutting + FullGeneral to get through — see the static softening test.) NB the
-    contrast needs a genuinely snap-backy law: with the unit cube's default autoReg lch≈1 the softening
-    is gradual (eps_f≈0.03) and plain DisplacementControl can path-follow many steps — platform-dependent
-    and NOT the Tier-3 point. The steep law makes the implicit stall unambiguous on every platform."""
+def test_explicit_completes_and_fixedstep_implicit_tracks_steep_softening():
+    """The SAME single cube with a STEEP softening law (lch=50 => eps_f=Gf/(ft lch)~6.7e-4), twice: fixed-step implicit
+    Newton (DisplacementControl, no step-cutting) and the tangent-free explicit run. The explicit run must march the
+    full ramp (the Tier-3 path). The implicit run must TRACK the softening branch: a homogeneous cube under
+    displacement control is strain control, which has no snap-back, so there is no limit point to stall at.
+
+    WHY THIS IS NO LONGER "implicit stalls" (WP-264, #1175). The old premise (assert < 150 of 300 steps, "stalls at the
+    limit point") was never what happened. Measured step by step (Newton iterations from ops.testIter):
+      * pre-WP-264 engine (FD driver gradients, MSVC): 72 steps converge, every one in 1-3 iterations, sigma_xx down to
+        8e-5 (omega_t = 1 - 1e-6); step 73 fails by a STAGNATING Newton (norm ~2.6e-5 for 200 iterations) in the
+        fully-open-crack tail, not at the peak;
+      * WP-264 engine (dual driver gradients), MSVC: the same curve to 7 digits, 79 steps, failing the same way;
+      * WP-264 engine, Ubuntu/glibc (Zone-A): all 300 steps.
+    The first-softening return map converges in every case (no step needs more than 3 iterations), and the implicit
+    curve agrees with the explicit one to <= 0.04 MPa (1.3 % of ft) while sigma > 1e-4 ft. Where the run ends is a
+    round-off lottery in the tail where the damaged stiffness is floored (omega_t -> 1); the 1e-8 change of the
+    tangent moves it. So this test pins what is robust and physical:
+      (1) the explicit run completes;
+      (2) the implicit run reaches the fully-open crack (sigma <= 1e-2 ft, omega_t >= 0.9999) on the softening branch,
+          with <= 5 Newton iterations on every step up to there;
+      (3) on that branch it matches the explicit curve within 0.05 ft (the explicit run carries a dynamic ripple).
+    It does NOT assert where the implicit run stops."""
     lch = 50.0
-    implicit_fixed = _run(lambda t: _mat(t, lch=lch), 0.03, 300)  # plain DisplacementControl, breaks on stall
+    _build(lambda t: _mat(t, lch=lch))
+    ops.integrator("DisplacementControl", 2, 1, 0.03 / 300)
+    implicit = []
+    for _ in range(300):
+        if ops.analyze(1) != 0:
+            break
+        implicit.append((ops.nodeDisp(2, 1), _sig_xx(), _wt(), ops.testIter()))
     explicit = _run_explicit(CDL, 0.03, _NSTEPS_EXPL, _DT_EXPL, alphaM=20.0, lch=lch)
-    # NOTE (WP concrete3d-hang-diagnosis #877 follow-up): this used to assert < 60 steps. Before the honest
-    # return code + the rescue chain, the LOCAL return map failed at the very first softening state and fell
-    # silently to the elastic trial, so fixed-step implicit died after a handful of steps for the wrong
-    # reason (a hidden material fallback). With the local map now integrating there, the stall is the real
-    # global one: plain DisplacementControl stops at the snap-back limit point after 73 of the 300 steps
-    # (measured). The Tier-3 claim -- fixed-step implicit does NOT get through the ramp, explicit does --
-    # is unchanged, so the bound is "well short of the 300 requested steps" rather than the old number.
-    # HISTORY (WP concrete3d-hang-diagnosis): this stall is a real property (the snap-back limit point), measured three ways.
-    # ac72f0388 (the chain reports its LAST piece's tangent): 73 of the 300 steps. The dead-point commit briefly measured 300/300
-    # -- an artefact of the WRONG tangent (a chain reporting its last piece's tangent, 6-121 % off, lets fixed-step Newton
-    # "converge" across the limit point on a bad Jacobian). With the chain's own algorithmic tangent (review M1) plain
-    # DisplacementControl stops at the limit point after 7 of the 300 steps. The Tier-3 claim -- fixed-step implicit does NOT
-    # get through the ramp, explicit does -- is unchanged.
-    assert len(implicit_fixed) < 150, (
-        f"fixed-step implicit unexpectedly survived steep softening ({len(implicit_fixed)} steps) — "
-        "contrast no longer demonstrates the Tier-3 payoff")
     assert len(explicit) == _NSTEPS_EXPL, (
         f"explicit failed to complete ({len(explicit)}/{_NSTEPS_EXPL}) — the Tier-3 claim")
+    open_at = next((i for i, r in enumerate(implicit) if r[1] <= 1e-2 * _FT and r[2] >= 0.9999), None)
+    assert open_at is not None, (
+        f"fixed-step implicit stopped on the softening branch after {len(implicit)} steps "
+        f"(sigma {implicit[-1][1] if implicit else float('nan'):.3e}) before the crack opened")
+    iters = [r[3] for r in implicit[:open_at + 1]]
+    assert max(iters) <= 5, f"implicit Newton needed {max(iters)} iterations on the softening branch: {iters}"
+    xe = [r[0] for r in explicit]
+    worst = 0.0
+    for e, s, _wt_i, _it in implicit[:open_at + 1]:
+        j = min(max(bisect.bisect_left(xe, e), 1), len(xe) - 1)
+        e0, e1 = explicit[j - 1][0], explicit[j][0]
+        sx = explicit[j - 1][1] + (explicit[j][1] - explicit[j - 1][1]) * (e - e0) / (e1 - e0)
+        worst = max(worst, abs(s - sx))
+    assert worst <= 0.05 * _FT, f"implicit softening branch is {worst:.3e} off the explicit curve (> 0.05 ft)"
 
 
 # ===========================================================================

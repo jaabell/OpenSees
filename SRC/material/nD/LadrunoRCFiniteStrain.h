@@ -150,7 +150,7 @@ class LadrunoRCFiniteStrain : public FiniteStrainNDMaterial {
   int    regularizeIfNeeded(void);
 
   // helpers
-  void   integrate(bool do_implex, double tfac);   // Hencky -> returnMap3D -> stress6/Dtan
+  void   integrate(bool do_implex, double tfac, bool do_tangent = true);   // do_tangent: Ladruno WP-263;   // Hencky -> returnMap3D -> stress6/Dtan
   double implexTimeFactor(void) const;
 
   // element-facing return buffers

@@ -114,6 +114,7 @@ the assembled stiffness of `std`/`bbar`/`ssp` is **provably identical** to
 element('LadrunoBrick', eleTag, n1,n2,n3,n4,n5,n6,n7,n8, matTag
         [, '-formulation', <std|bbar|uri|ssp|eas>]  # default: std
         [, '-geom',        <linear|corot|finite>]  # default: linear
+        [, '-corotTangent', <v2|lever|consistent>]  # -geom corot only; Brick default v2 (§8.2)
         [, '-hourglass',   <stiffness|physical|viscous> [, coeff]]  # uri only
         [, '-hourglassFloor', f] [, '-hgDamage', <gauss|centroid>] [, '-hgLegacy']   # ssp / uri-stiffness Tier-A (§9)
         [, '-lumped']                              # diagonal mass (explicit)
@@ -630,6 +631,41 @@ kernel runs in the corotated frame, and forces/stiffness are rotated back out
 only**. Works with a small-strain material as long as strains stay small (e.g.
 small-strain concrete that merely rotates a lot). Validated by rigid-rotation →
 zero stress, FD-tangent match for elastic and J2 (`test_ladrunoBrick_corot.py`).
+
+**Which tangent — `-corotTangent <v2|lever|consistent>`** (corot only; the same
+option on BezierTet10 and LadrunoUP; `legacy` is an alias of `v2`). The residual
+is the same for all three: on a static run only the Newton rate differs.
+
+| Value | Tangent | Method id | Default on | Use |
+|---|---|---|---|---|
+| `v2` | $\bar{\mathbf R} k_d \bar{\mathbf R}^T + G_1 + G_1^T$, the pre-WP-276 tangent bit for bit | 1 | **LadrunoBrick, BezierTet10** | everything on Brick / Tet10 |
+| `lever` | `v2` + $\Gamma^T W \Gamma$ (WP-276) | 5 | **LadrunoUP** | stressed, barely strained elements (undrained u-p, prestressed bodies) |
+| `consistent` | the exact $d\mathbf f/d\mathbf u$ by `Dual<3n>` (WP-269) | 4 | — | quadratic Newton at finite strain; ×13–15 the seam cost after WP-273 |
+
+$\Gamma^T W \Gamma$, $W = \sum_a \mathrm{spin}(x^0_a)\,\mathrm{spin}(\mathbf R f_{d,a})$, is the
+rotational lever: it scales with the element's total stress, not its strain.
+Without it Newton expands on stressed, barely strained elements (an undrained
+u-p column, issue #1186), which is why it is the LadrunoUP default. It is not
+symmetric ($W - W^T = \mathrm{spin}(\mathbf m)$, $\mathbf m$ the force moment). `v2` and
+`lever` both defer the polar Hessian and the material-frame coupling, both
+O(strain).
+
+> [!warning] `lever` on LadrunoBrick / BezierTet10 (opt-in) — two trade-offs
+> - **Rayleigh βK answers change.** Brick and Tet10 build a βK / βKcomm
+>   damping matrix from the element *tangent*, so `lever` (and `consistent`)
+>   change the converged transient answer (measured 4.7e-4 Brick, 1.1e-3 Tet10
+>   relative tip displacement over 60 steps); αM and βK0 do not. LadrunoUP is
+>   exempt (it rotates a solid-only C). Issue #1213.
+> - **Tet10 + J2 is slower** with `lever` than with `v2` (×1.05–1.32
+>   iterations): the missing material-frame pair dominates there (issue #1212).
+>   **For Tet10 plasticity prefer `consistent`.**
+
+Serialization: the method id travels with the element (Brick packs it in
+`idData(28)`, Tet10 `iData(15)`, UP `data(29)`), so a saved `lever` Brick or a
+saved `v2` UP restores as itself. A model saved before WP-276 carries id 1 and
+restores as `v2` — the pre-WP tangent — on every element, the UP included. Ledger:
+quirk `WP-269-corot-v2-drops-rotational-lever`, implementation
+`WP-276-corot-lever-default`.
 
 ### 8.3 `finite` (large strain, updated-Lagrangian)
 

@@ -122,6 +122,7 @@ class Twenty_Node_Brick : public Element {
 
     Response *setResponse(const char **argv, int argc, OPS_Stream &s);
     int getResponse(int responseID, Information &eleInformation);
+    int setParameter(const char **argv, int argc, Parameter &param);   // Ladruno (WP-281)
 
     //plotting
     int displaySelf(Renderer &, int mode, float fact, const char **displayModes=0, int numModes=0);

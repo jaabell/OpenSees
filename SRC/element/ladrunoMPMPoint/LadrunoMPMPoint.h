@@ -215,6 +215,14 @@ class LadrunoMPMPoint : public Element
   int revertToLastCommit(void);
   int revertToStart(void);
   int update(void);
+  // Ladruno WP-260f (260f_ladruno_element_threading.md section 4): the update and form loops
+  // may run this point concurrently with others when its material answers both Update and
+  // Form (the mode-F condition, LadrunoMPMCore.h Engine::matThreaded) in a single-phase epoch.
+  // Commit is refused: commitState() drives the host's batched G2P (committedCount, the N-th
+  // commit moves every particle), which is serial by construction.
+  bool ladrunoThreadSafeUpdate(void) const;
+  bool ladrunoThreadSafeForm(void) const;
+  bool ladrunoThreadSafeCommit(void) const { return false; }
 
   const Matrix &getTangentStiff(void);
   const Matrix &getInitialStiff(void);
