@@ -509,6 +509,7 @@
 #include "ladrunoMPMPoint/LadrunoMPMPoint.h"	// Ladruno WP-232f: mode-A MPM particle element (restart)
 #include "ladrunoMembrane/LadrunoMembrane.h"	// N. Mora-Bowen (Ladruno) ADR 98
 #include "ladrunoAEM/LadrunoAEMInterface2D.h"	// N. Mora-Bowen (Ladruno) AEM Mode-A 2D interface
+#include "ladrunoAEM/LadrunoAEMInterface3D.h"	// N. Mora-Bowen (Ladruno) AEM Mode-A 3D SE(3) interface
 #include "joint/Joint2D.h"		// Arash
 #include "joint/Inno3DPnPJoint.h" // Cristian Miculas
 #include "twoNodeLink/TwoNodeLink.h"
@@ -1171,6 +1172,9 @@ FEM_ObjectBrokerAllClasses::getNewElement(int classTag)
 
     case ELE_TAG_LadrunoAEMInterface2D:	// N. Mora-Bowen (Ladruno) AEM Mode-A
       return new LadrunoAEMInterface2D();
+
+    case ELE_TAG_LadrunoAEMInterface3D:	// N. Mora-Bowen (Ladruno) AEM Mode-A 3D
+      return new LadrunoAEMInterface3D();
 
     case ELE_TAG_SSPquad:
       return new SSPquad();

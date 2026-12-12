@@ -223,6 +223,7 @@ void* OPS_LadrunoForceBeamColumn2d(); // Ladruno WP-200
 void* OPS_LadrunoForceBeamColumn3d(); // Ladruno WP-200
 void* OPS_LadrunoMembrane(); // N. Mora-Bowen (Ladruno) ADR 98
 void* OPS_LadrunoAEMInterface2D(); // N. Mora-Bowen (Ladruno) AEM Mode-A
+void* OPS_LadrunoAEMInterface3D(); // N. Mora-Bowen (Ladruno) AEM Mode-A 3D
 void* OPS_BbarBrick();
 void* OPS_BbarBrickWithSensitivity();
 void* OPS_ZeroLengthRocking();
@@ -730,6 +731,8 @@ namespace {
 	functionMap.insert(std::make_pair("ladrunoMembrane", &OPS_LadrunoMembrane));
 	functionMap.insert(std::make_pair("LadrunoAEMInterface2D", &OPS_LadrunoAEMInterface2D)); // N. Mora-Bowen (Ladruno) AEM Mode-A
 	functionMap.insert(std::make_pair("ladrunoAEMInterface2D", &OPS_LadrunoAEMInterface2D));
+	functionMap.insert(std::make_pair("LadrunoAEMInterface3D", &OPS_LadrunoAEMInterface3D)); // N. Mora-Bowen (Ladruno) AEM Mode-A 3D
+	functionMap.insert(std::make_pair("ladrunoAEMInterface3D", &OPS_LadrunoAEMInterface3D));
 	functionMap.insert(std::make_pair("bbarBrickUP", &OPS_BBarBrickUP));
 	functionMap.insert(std::make_pair("bbarQuadUP", &OPS_BBarFourNodeQuadUP));
 	functionMap.insert(std::make_pair("20NodeBrick", &OPS_Twenty_Node_Brick));
