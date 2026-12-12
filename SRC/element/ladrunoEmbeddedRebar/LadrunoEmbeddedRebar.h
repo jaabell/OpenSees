@@ -237,8 +237,13 @@ class LadrunoEmbeddedRebar : public LadrunoUndampedElement
   double ypEpsY, ypEpsSu;   // yield and ultimate bar strain
   double ypEpsMax;          // max committed tensile bar strain (irreversible)
   double ypOmega;           // committed bond reduction factor Omega_y (1 = none)
-  double barStrain(void);   // current max strain of the bar segments at the tie
+  double ypOmegaT;          // trial Omega_y = Omega(max(ypEpsMax, current bar strain))
+  double ypDOmega;          // dOmega_y/d(bar strain) at the trial state (0 unless loading past ypEpsMax)
+  int ypJarg;               // bar node whose segment gives the max strain (-1 none)
+  double barStrain(int* jarg = 0);   // current max strain of the bar segments at the tie
   double omegaOf(double eps) const;
+  double omegaSlope(double eps) const;   // dOmega/deps
+  void trialOmega(void);    // sets ypOmegaT, ypDOmega, ypJarg from the trial displacements
   void allocateNodes(void); // size theNodes, K, P, M0 for 1 + nHost + nBar nodes
 
   // J.A. Abell (ladruno): nodes with ndf > ndm (e.g. 6-DOF beam bar nodes in a
