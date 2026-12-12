@@ -1,5 +1,5 @@
 // Standalone C++17 verification & 3D OpenMP scaling benchmark for LadrunoMPMMatrixFree.h
-// (opensees-NeDO Phase 1, ADR-0001 Tier 1). Zero OpenSees dependency!
+// (WP-298: matrix-free Newton-Krylov implicit MPM). Zero OpenSees dependency!
 //
 // Compile locally or on esmeralda:
 //   g++ -O3 -fopenmp -std=c++17 -I SRC/domain/pattern/ladrunoMPM -I SRC/element/solidTransformation tests/mpm_matrixfree_core_check.cpp -o mpm_mf_check

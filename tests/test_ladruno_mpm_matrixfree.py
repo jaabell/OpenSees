@@ -1,5 +1,5 @@
 """End-to-end OpenSeesPy parity & speedup test for Matrix-Free Implicit MPM
-(`LadrunoMPMMatrixFree.h`, opensees-NeDO Phase 1).
+(`LadrunoMPMMatrixFree.h`, WP-298: matrix-free Newton-Krylov implicit MPM).
 
 Verifies exact agreement between Mode A (`UmfPack` / `Pardiso`) and `mpm mode implicit|quasiStatic -matrixFree`:
   1. 2D Elastic transient Newmark(0.5, 0.25)

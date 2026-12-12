@@ -24,8 +24,8 @@
 // ==========================================================================
 // LADRUNO-HEADER-END
 
-// Ladruno: opensees-NeDO Phase 1 (ADR-0001 Tier 1) — Matrix-free implicit MPM
-// core (`Engine::advanceMatrixFree`). Included by LadrunoMPMCore.h only; pure
+// Ladruno WP-298: Matrix-free Newton-Krylov implicit MPM core
+// (`Engine::advanceMatrixFree`). Included by LadrunoMPMCore.h only; pure
 // C++17 with ZERO OpenSees Domain / LinearSOE dependency, standalone-testable
 // with `g++ -O3 -fopenmp -std=c++17`.
 //
@@ -350,58 +350,132 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   const bool ghostOn = cfg.ghostGamma >= 0.0;
   const bool renormOn = (cfg.ghostGamma <= -1.5);   // EMPTY_RENORMALIZE = -2.0
 
-  std::vector<long> supStart(1, 0), rawNode;
+  std::vector<long> supStart((size_t)N + 1, 0), rawNode;
   std::vector<double> rawW, rawdW, rawSc, rawdSc;
   std::vector<char> oddP(N, 0);
-  rawNode.reserve((size_t)N * (nd == 3 ? 27 : 9));
-  rawW.reserve(rawNode.capacity());
-  rawdW.reserve(rawNode.capacity() * nd);
-  if (bspl) {
-    rawSc.reserve(rawNode.capacity() * nd);
-    rawdSc.reserve(rawNode.capacity() * nd * nd);
-  }
 
-  for (int p = 0; p < N; p++) {
+  if (useXferPar && N >= 2) {
+    // WP-298: threaded foldedSupport / particleSupport per particle block, concatenated in
+    // ascending block order -> bit-identical arrays to serial at every thread count (TSan-clean).
+    const int nbS = mfBlocksFor(N);
+    std::vector<std::vector<long>>   blkNode(nbS);
+    std::vector<std::vector<double>> blkW(nbS), blkdW(nbS), blkSc(nbS), blkdSc(nbS);
+    std::vector<int>                 pRawCnt(N, 0);
+    std::vector<long>                blkOff((size_t)nbS + 1, 0);
+    mfForBlocks(N, nbS, [&](long lo, long hi, int b) {
+      const size_t est = (size_t)(hi - lo) * (nd == 3 ? 27 : 9);
+      blkNode[b].reserve(est);
+      blkW[b].reserve(est);
+      blkdW[b].reserve(est * nd);
+      if (bspl) {
+        blkSc[b].reserve(est * nd);
+        blkdSc[b].reserve(est * nd * nd);
+      }
+      for (int p = (int)lo; p < (int)hi; p++) {
+        const size_t n0 = blkNode[b].size();
+        if (bspl) {
+          oddP[p] = foldedSupport(grid, par.basis, fc, &P.x[nd * p], &P.lp[nd * p],
+                                  blkNode[b], blkW[b], blkdW[b], blkSc[b], blkdSc[b]) ? 1 : 0;
+        } else {
+          particleSupport(grid, par.basis, &P.x[nd * p], &P.lp[nd * p],
+                          blkNode[b], blkW[b], blkdW[b]);
+        }
+        pRawCnt[p] = (int)(blkNode[b].size() - n0);
+      }
+    });
+    for (int b = 0; b < nbS; b++) blkOff[b + 1] = blkOff[b] + (long)blkNode[b].size();
+    const long totRaw = blkOff[nbS];
+    for (int p = 0; p < N; p++) supStart[p + 1] = supStart[p] + pRawCnt[p];
+    rawNode.resize((size_t)totRaw);
+    rawW.resize((size_t)totRaw);
+    rawdW.resize((size_t)totRaw * nd);
     if (bspl) {
-      oddP[p] = foldedSupport(grid, par.basis, fc, &P.x[nd * p], &P.lp[nd * p],
-                              rawNode, rawW, rawdW, rawSc, rawdSc) ? 1 : 0;
-    } else {
-      particleSupport(grid, par.basis, &P.x[nd * p], &P.lp[nd * p], rawNode, rawW, rawdW);
+      rawSc.resize((size_t)totRaw * nd);
+      rawdSc.resize((size_t)totRaw * nd * nd);
     }
-    supStart.push_back((long)rawNode.size());
+    mfForBlocks(nbS, nbS, [&](long bLo, long bHi, int) {
+      for (int b = (int)bLo; b < (int)bHi; b++) {
+        const size_t off = (size_t)blkOff[b];
+        const size_t cnt = blkNode[b].size();
+        if (cnt == 0) continue;
+        std::memcpy(&rawNode[off], blkNode[b].data(), cnt * sizeof(long));
+        std::memcpy(&rawW[off], blkW[b].data(), cnt * sizeof(double));
+        std::memcpy(&rawdW[off * nd], blkdW[b].data(), cnt * nd * sizeof(double));
+        if (bspl) {
+          std::memcpy(&rawSc[off * nd], blkSc[b].data(), cnt * nd * sizeof(double));
+          std::memcpy(&rawdSc[off * nd * nd], blkdSc[b].data(), cnt * nd * nd * sizeof(double));
+        }
+      }
+    });
+  } else {
+    rawNode.reserve((size_t)N * (nd == 3 ? 27 : 9));
+    rawW.reserve(rawNode.capacity());
+    rawdW.reserve(rawNode.capacity() * nd);
+    if (bspl) {
+      rawSc.reserve(rawNode.capacity() * nd);
+      rawdSc.reserve(rawNode.capacity() * nd * nd);
+    }
+    for (int p = 0; p < N; p++) {
+      if (bspl) {
+        oddP[p] = foldedSupport(grid, par.basis, fc, &P.x[nd * p], &P.lp[nd * p],
+                                rawNode, rawW, rawdW, rawSc, rawdSc) ? 1 : 0;
+      } else {
+        particleSupport(grid, par.basis, &P.x[nd * p], &P.lp[nd * p], rawNode, rawW, rawdW);
+      }
+      supStart[p + 1] = (long)rawNode.size();
+    }
   }
 
   // O(1) flat-grid nodal mass & active-node filter (matches Mode A prepareStep bit for bit)
   const long nGrid = grid.numNodes();
   std::vector<double> gridMass((size_t)nGrid, 0.0);
+  std::vector<char>   gridTouched((size_t)nGrid, 0);
   double mmax = 0.0;
   for (int p = 0; p < N; p++) {
     if (P.m[p] > mmax) mmax = P.m[p];
     const double mp = P.m[p];
-    for (long k = supStart[p]; k < supStart[p + 1]; k++)
-      gridMass[(size_t)rawNode[k]] += rawW[k] * mp;
+    for (long k = supStart[p]; k < supStart[p + 1]; k++) {
+      const long ext = rawNode[k];
+      gridMass[(size_t)ext] += rawW[k] * mp;
+      gridTouched[(size_t)ext] = 1;
+    }
   }
   const double mcut = cfg.massCutoff * mmax;
 
+  // Compact active-node indexing 0..nAct-1 in strictly ascending extId order (read-only below)
+  std::vector<char> gridIsAct((size_t)nGrid, 0);
+  std::vector<int>  gridToLoc((size_t)nGrid, -1);
+  std::vector<long> actExt;
+  actExt.reserve((size_t)std::min<long>(nGrid, std::max<long>(64, (long)N * 2)));
+  for (long ext = 0; ext < nGrid; ext++) {
+    if (!gridTouched[(size_t)ext]) continue;
+    const bool act = imageCutoffMass(grid, par.basis, fc, ext, gridMass[(size_t)ext]) > mcut;
+    gridIsAct[(size_t)ext] = act ? 1 : 0;
+    if (act || ghostOn) {
+      gridToLoc[(size_t)ext] = (int)actExt.size();
+      actExt.push_back(ext);
+    }
+  }
+  const int nAct = (int)actExt.size();
+  const int nDof = nAct * nd;
+  stats.nActiveNodes = nAct;
+
+  // Per-particle active filter + optional renormalization (independent per p, TSan-clean)
   std::vector<char> keep(rawNode.size(), 0), inact(rawNode.size(), 0);
-  std::vector<char> gridAct((size_t)nGrid, 0);
-  for (int p = 0; p < N; p++) {
+  std::vector<int>  pKeepCnt(N, 0);
+  auto filterParticle = [&](int p) -> bool {
     int nk = 0;
     for (long k = supStart[p]; k < supStart[p + 1]; k++) {
       const long ext = rawNode[k];
-      const bool act = imageCutoffMass(grid, par.basis, fc, ext, gridMass[(size_t)ext]) > mcut;
+      const bool act = (gridIsAct[(size_t)ext] != 0);
       if (act || ghostOn) {
         keep[k] = 1;
         inact[k] = act ? 0 : 1;
-        gridAct[(size_t)ext] = 1;
         nk++;
       }
     }
-    if (nk == 0) {
-      err = "particle " + std::to_string((long long)P.id[p]) +
-            " has no active support node (mass below cutoff everywhere)";
-      return -1;
-    }
+    pKeepCnt[p] = nk;
+    if (nk == 0) return false;
     if (renormOn) {
       double sum = 0.0, gsum[3] = {0.0, 0.0, 0.0};
       for (long k = supStart[p]; k < supStart[p + 1]; k++)
@@ -427,39 +501,31 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
           }
       }
     }
-  }
-
-  // Compact active-node indexing 0..nAct-1 in strictly ascending extId order
-  std::vector<int> gridToLoc((size_t)nGrid, -1);
-  std::vector<long> actExt;
-  actExt.reserve((size_t)std::min<long>(nGrid, std::max<long>(64, (long)N * 2)));
-  for (long ext = 0; ext < nGrid; ext++) {
-    if (gridAct[(size_t)ext]) {
-      gridToLoc[(size_t)ext] = (int)actExt.size();
-      actExt.push_back(ext);
+    return true;
+  };
+  if (useXferPar && N >= 2) {
+    const int nbF = mfBlocksFor(N);
+    std::vector<int> blkBad(nbF, -1);
+    mfForBlocks(N, nbF, [&](long lo, long hi, int b) {
+      for (int p = (int)lo; p < (int)hi; p++) {
+        if (!filterParticle(p)) { blkBad[b] = p; break; }
+      }
+    });
+    for (int b = 0; b < nbF; b++) {
+      if (blkBad[b] >= 0) {
+        err = "particle " + std::to_string((long long)P.id[blkBad[b]]) +
+              " has no active support node (mass below cutoff everywhere)";
+        return -1;
+      }
     }
-  }
-  const int nAct = (int)actExt.size();
-  const int nDof = nAct * nd;
-  stats.nActiveNodes = nAct;
-
-  // Build compact CSR particle support table + optional F-bar corner slots
-  std::vector<int> pOff(N + 1, 0);
-  std::vector<int> pLoc;
-  std::vector<double> pW, pdW, pSc, pdSc, pGhostK;
-  std::vector<char> pOdd(N, 0);
-  std::vector<int> pCornerOff(N + 1, 0);
-  std::vector<int> pCorners;              // local node indices of cell corners (2^nd per averaged p)
-  std::vector<double> pCornerGN;          // Q1 cell-centre gradients (2^nd * nd per averaged p)
-  std::vector<unsigned char> alPend(par.antiLocking ? N : 0, 0);
-
-  pLoc.reserve(rawNode.size());
-  pW.reserve(rawNode.size());
-  pdW.reserve(rawNode.size() * nd);
-  pGhostK.reserve(rawNode.size());
-  if (bspl) {
-    pSc.reserve(rawNode.size() * nd);
-    pdSc.reserve(rawNode.size() * nd * nd);
+  } else {
+    for (int p = 0; p < N; p++) {
+      if (!filterParticle(p)) {
+        err = "particle " + std::to_string((long long)P.id[p]) +
+              " has no active support node (mass below cutoff everywhere)";
+        return -1;
+      }
+    }
   }
 
   // Per-particle ghost spring = ghostGamma * M_p * V / h^2 (matches LadrunoMPMPattern::mpmGhostSpring)
@@ -482,55 +548,90 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     }
   }
 
-  for (int p = 0; p < N; p++) {
-    const bool useOdd = bspl && oddP[p];
-    pOdd[p] = useOdd ? 1 : 0;
-    for (long k = supStart[p]; k < supStart[p + 1]; k++) {
-      if (!keep[k]) continue;
-      pLoc.push_back(gridToLoc[(size_t)rawNode[k]]);
-      pW.push_back(rawW[k]);
-      for (int a = 0; a < nd; a++) pdW.push_back(rawdW[nd * k + a]);
-      pGhostK.push_back(inact[k] ? pGhostVal[p] : 0.0);
-      if (bspl) {
-        for (int c = 0; c < nd; c++) pSc.push_back(rawSc[nd * k + c]);
-        for (int c = 0; c < nd * nd; c++) pdSc.push_back(rawdSc[nd * nd * k + c]);
-      }
-    }
-    pOff[p + 1] = (int)pLoc.size();
+  // Build compact CSR particle support table + optional F-bar corner slots (parallel fill)
+  std::vector<int> pOff((size_t)N + 1, 0);
+  for (int p = 0; p < N; p++) pOff[p + 1] = pOff[p] + pKeepCnt[p];
+  const int totalSup = pOff[N];
+  std::vector<int> pLoc((size_t)totalSup);
+  std::vector<double> pW((size_t)totalSup), pdW((size_t)totalSup * nd), pGhostK((size_t)totalSup);
+  std::vector<double> pSc(bspl ? (size_t)totalSup * nd : 0), pdSc(bspl ? (size_t)totalSup * nd * nd : 0);
+  std::vector<char> pOdd(N, 0);
 
-    if (par.antiLocking) {
-      long ce[8];
-      double gN[8][3];
-      const int nc = cellCorners(grid, &P.x[nd * p], ce, gN);
-      bool allOk = true;
-      int locC[8];
-      for (int c = 0; c < nc; c++) {
-        const long ext = ce[c];
-        const int loc = (ext >= 0 && ext < nGrid) ? gridToLoc[(size_t)ext] : -1;
-        if (loc < 0) { allOk = false; break; }
-        // Verify corner is active (matches Mode A J5)
-        if (!(imageCutoffMass(grid, par.basis, fc, ext, gridMass[(size_t)ext]) > mcut)) {
-          allOk = false; break;
+  auto fillCSR = [&](long lo, long hi, int) {
+    for (int p = (int)lo; p < (int)hi; p++) {
+      pOdd[p] = (bspl && oddP[p]) ? 1 : 0;
+      int dst = pOff[p];
+      for (long k = supStart[p]; k < supStart[p + 1]; k++) {
+        if (!keep[k]) continue;
+        pLoc[dst] = gridToLoc[(size_t)rawNode[k]];
+        pW[dst] = rawW[k];
+        for (int a = 0; a < nd; a++) pdW[nd * dst + a] = rawdW[nd * k + a];
+        pGhostK[dst] = inact[k] ? pGhostVal[p] : 0.0;
+        if (bspl) {
+          for (int c = 0; c < nd; c++) pSc[nd * dst + c] = rawSc[nd * k + c];
+          for (int c = 0; c < nd * nd; c++) pdSc[nd * nd * dst + c] = rawdSc[nd * nd * k + c];
         }
-        locC[c] = loc;
+        dst++;
       }
-      if (allOk) {
-        alPend[p] = 1;
-        for (int c = 0; c < nc; c++) {
-          pCorners.push_back(locC[c]);
-          for (int a = 0; a < nd; a++) pCornerGN.push_back(gN[c][a]);
-        }
-      } else {
-        alPend[p] = 2;
-      }
-      pCornerOff[p + 1] = (int)pCorners.size();
     }
+  };
+  if (useXferPar && N >= 2) mfForBlocks(N, mfBlocksFor(N), fillCSR);
+  else fillCSR(0, N, 0);
+
+  std::vector<int> pCornerOff((size_t)N + 1, 0);
+  std::vector<int> pCorners;              // local node indices of cell corners (2^nd per averaged p)
+  std::vector<double> pCornerGN;          // Q1 cell-centre gradients (2^nd * nd per averaged p)
+  std::vector<unsigned char> alPend(par.antiLocking ? N : 0, 0);
+  if (par.antiLocking) {
+    const int nc = 1 << nd;
+    std::vector<int> tmpLoc((size_t)N * nc, 0);
+    std::vector<double> tmpGN((size_t)N * nc * nd, 0.0);
+    auto checkCorners = [&](long lo, long hi, int) {
+      for (int p = (int)lo; p < (int)hi; p++) {
+        long ce[8];
+        double gN[8][3];
+        const int ncc = cellCorners(grid, &P.x[nd * p], ce, gN);
+        bool allOk = true;
+        int locC[8];
+        for (int c = 0; c < ncc; c++) {
+          const long ext = ce[c];
+          const int loc = (ext >= 0 && ext < nGrid) ? gridToLoc[(size_t)ext] : -1;
+          if (loc < 0 || !gridIsAct[(size_t)ext]) { allOk = false; break; }
+          locC[c] = loc;
+        }
+        if (allOk) {
+          alPend[p] = 1;
+          for (int c = 0; c < ncc; c++) {
+            tmpLoc[(size_t)p * nc + c] = locC[c];
+            for (int a = 0; a < nd; a++) tmpGN[((size_t)p * nc + c) * nd + a] = gN[c][a];
+          }
+        } else {
+          alPend[p] = 2;
+        }
+      }
+    };
+    if (useXferPar && N >= 2) mfForBlocks(N, mfBlocksFor(N), checkCorners);
+    else checkCorners(0, N, 0);
+    for (int p = 0; p < N; p++) pCornerOff[p + 1] = pCornerOff[p] + (alPend[p] == 1 ? nc : 0);
+    pCorners.resize((size_t)pCornerOff[N]);
+    pCornerGN.resize((size_t)pCornerOff[N] * nd);
+    auto copyCorners = [&](long lo, long hi, int) {
+      for (int p = (int)lo; p < (int)hi; p++) {
+        if (alPend[p] != 1) continue;
+        const int dst = pCornerOff[p];
+        for (int c = 0; c < nc; c++) {
+          pCorners[dst + c] = tmpLoc[(size_t)p * nc + c];
+          for (int a = 0; a < nd; a++) pCornerGN[(dst + c) * nd + a] = tmpGN[((size_t)p * nc + c) * nd + a];
+        }
+      }
+    };
+    if (useXferPar && N >= 2) mfForBlocks(N, mfBlocksFor(N), copyCorners);
+    else copyCorners(0, N, 0);
   }
 
   // Deterministic node -> entry transpose in strictly ascending particle/entry order (built once
   // per step, reused across P2G, every evalResidual, and every tangentMatVec -> bit-identical at
   // every thread count, zero thread-local nDof buffers).
-  const int totalSup = pOff[N];
   std::vector<int> supNodePtr(nAct + 1, 0);
   for (int k = 0; k < totalSup; k++) supNodePtr[pLoc[k] + 1]++;
   for (int i = 0; i < nAct; i++) supNodePtr[i + 1] += supNodePtr[i];

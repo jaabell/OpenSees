@@ -139,7 +139,7 @@ class LadrunoMPMPattern::Mats : public ladruno_mpm::MaterialPoints
     for (int i = 0; i < nNormal; i++) M = std::max(M, D(i, i));
     return M;
   }
-  // Ladruno (opensees-NeDO Phase 1): exact diagonal entries of initial elastic tangent
+  // Ladruno WP-298: exact diagonal entries of initial elastic tangent
   void elasticDiagonalModuli(int p, double Cdiag[6]) override
   {
     if (ladruno_inThreadedRegion()) ops_TheActiveElement = 0;   // WP-253 W9
@@ -147,7 +147,7 @@ class LadrunoMPMPattern::Mats : public ladruno_mpm::MaterialPoints
     const int nr = D.noRows();
     for (int i = 0; i < 6; i++) Cdiag[i] = (i < nr) ? std::max(0.0, D(i, i)) : 0.0;
   }
-  // Ladruno (opensees-NeDO Phase 1.5): full row-major nv x nv tangents for consistent matrix-free J*v
+  // Ladruno WP-298: full row-major nv x nv tangents for consistent matrix-free J*v
   // and O(P) d x d nodal block-Jacobi preconditioner.
   bool getTangent(int p, double *Dmat) const override
   {
@@ -1334,7 +1334,7 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
   return rc;
 }
 
-// Ladruno (opensees-NeDO Phase 1): matrix-free implicit MPM driver (Tier 1 JFNK-GMRES)
+// Ladruno WP-298: matrix-free Newton-Krylov implicit MPM driver
 int
 LadrunoMPMPattern::setMatrixFreeSolver(bool on, const ladruno_mpm::MFConfig &cfg, std::string &err)
 {
