@@ -102,6 +102,8 @@ public:
     ContactParams2D params;
     double cellSize = 1.0;
     std::unordered_map<uint64_t, ContactSlotState> slots;
+    std::unordered_set<uint64_t> justSeparatedPairs;
+    std::unordered_map<uint64_t, double> pairCrushOffset;
 
     // Returns false if block count (> 0xFFFFE) or any polygon vertex count (> 255)
     // exceeds packSlotKey bit packing limits.
@@ -109,6 +111,8 @@ public:
     {
         params = p;
         slots.clear();
+        justSeparatedPairs.clear();
+        pairCrushOffset.clear();
         if (blocks.size() > 0xFFFFEULL) {
             return false;
         }
@@ -131,7 +135,17 @@ public:
         return true;
     }
 
-    void reset() { slots.clear(); }
+    void reset()
+    {
+        slots.clear();
+        justSeparatedPairs.clear();
+        pairCrushOffset.clear();
+    }
+
+    // Notify contact engine when a bonded pair transitions to separated so any
+    // pre-existing crushed concrete overlap does not inject artificial elastic
+    // explosion energy on the first post-separation contact step.
+    void markPairJustSeparated(uint64_t pkey) { justSeparatedPairs.insert(pkey); }
 
     // Evaluate open-universe rigid-block contact forces.
     // q[3*nb], v[3*nb]: block [ux, uy, th] and velocities.
@@ -335,125 +349,278 @@ public:
             }
         }
 
-        // --- 3. Narrow phase: convex Corner-of-src vs Edges-of-dst ---
+        // --- 3. Narrow phase: exact 2D SAT + Sutherland-Hodgman 2-point manifold ---
+        // Unlike naive strict point-in-polygon (sd < 0), SAT + incident-edge clipping
+        // handles equal-height face-to-face sliding impacts (where corners lie on
+        // sd == 0 of top/bottom edges) and crossed-edge overlaps with zero pass-through.
+        auto computeNormals = [](const std::vector<double>& verts,
+                                 std::vector<double>& enx,
+                                 std::vector<double>& eny) {
+            const int nv = static_cast<int>(verts.size() / 2);
+            enx.resize(static_cast<size_t>(nv));
+            eny.resize(static_cast<size_t>(nv));
+            for (int e = 0; e < nv; ++e) {
+                const int en = (e + 1) % nv;
+                const double dx = verts[2 * en] - verts[2 * e];
+                const double dy = verts[2 * en + 1] - verts[2 * e + 1];
+                double el = std::hypot(dx, dy);
+                if (el < 1.0e-12) el = 1.0e-12;
+                enx[static_cast<size_t>(e)] = dy / el;
+                eny[static_cast<size_t>(e)] = -dx / el;
+            }
+        };
+
+        auto findMinSepAxis = [](const std::vector<double>& vRef,
+                                 const std::vector<double>& enRefX,
+                                 const std::vector<double>& enRefY,
+                                 const std::vector<double>& vInc,
+                                 int& bestEdgeOut,
+                                 double& bestSepOut) -> bool {
+            const int nRef = static_cast<int>(vRef.size() / 2);
+            const int nInc = static_cast<int>(vInc.size() / 2);
+            bestEdgeOut = -1;
+            bestSepOut = -1.0e300;
+            for (int e = 0; e < nRef; ++e) {
+                const double rx = vRef[2 * e];
+                const double ry = vRef[2 * e + 1];
+                const double nx = enRefX[static_cast<size_t>(e)];
+                const double ny = enRefY[static_cast<size_t>(e)];
+                double minProj = 1.0e300;
+                for (int k = 0; k < nInc; ++k) {
+                    const double proj = (vInc[2 * k] - rx) * nx + (vInc[2 * k + 1] - ry) * ny;
+                    if (proj < minProj) minProj = proj;
+                }
+                if (minProj >= 0.0) {
+                    return false;  // Separating axis found -> no overlap
+                }
+                if (minProj > bestSepOut) {
+                    bestSepOut = minProj;
+                    bestEdgeOut = e;
+                }
+            }
+            return (bestEdgeOut >= 0);
+        };
+
+        auto clipSegmentAgainstPlane = [](double p0[2], int& id0,
+                                          double p1[2], int& id1,
+                                          double nx, double ny, double offset) -> int {
+            // Keep points satisfying (p . n) >= offset.
+            const double d0 = p0[0] * nx + p0[1] * ny - offset;
+            const double d1 = p1[0] * nx + p1[1] * ny - offset;
+            double outPts[2][2];
+            int outIds[2];
+            int nOut = 0;
+            if (d0 >= 0.0) {
+                outPts[nOut][0] = p0[0]; outPts[nOut][1] = p0[1];
+                outIds[nOut] = id0;
+                ++nOut;
+            }
+            if (d1 >= 0.0) {
+                outPts[nOut][0] = p1[0]; outPts[nOut][1] = p1[1];
+                outIds[nOut] = id1;
+                ++nOut;
+            }
+            if ((d0 < 0.0 && d1 > 0.0) || (d0 > 0.0 && d1 < 0.0)) {
+                const double alpha = d0 / (d0 - d1);
+                outPts[nOut][0] = p0[0] + alpha * (p1[0] - p0[0]);
+                outPts[nOut][1] = p0[1] + alpha * (p1[1] - p0[1]);
+                outIds[nOut] = (d0 < 0.0) ? id0 : id1;
+                ++nOut;
+            }
+            if (nOut >= 1) {
+                p0[0] = outPts[0][0]; p0[1] = outPts[0][1]; id0 = outIds[0];
+            }
+            if (nOut >= 2) {
+                p1[0] = outPts[1][0]; p1[1] = outPts[1][1]; id1 = outIds[1];
+            }
+            return nOut;
+        };
+
+        std::vector<double> enAx, enAy, enBx, enBy;
+        std::unordered_set<uint64_t> activeOverlapPairs;
         for (uint64_t pkey : candPairs) {
-            int ia = static_cast<int>(pkey >> 32);
-            int ib = static_cast<int>(pkey & 0xFFFFFFFFULL);
-            const int dirs[2][2] = {{ia, ib}, {ib, ia}};
+            const int ia = static_cast<int>(pkey >> 32);
+            const int ib = static_cast<int>(pkey & 0xFFFFFFFFULL);
+            const std::vector<double>& vA = vertsAll[static_cast<size_t>(ia)];
+            const std::vector<double>& vB = vertsAll[static_cast<size_t>(ib)];
 
-            for (int d = 0; d < 2; ++d) {
-                int src = dirs[d][0];
-                int dst = dirs[d][1];
-                const BlockProxy2D& bSrc = blocks[static_cast<size_t>(src)];
-                const BlockProxy2D& bDst = blocks[static_cast<size_t>(dst)];
-                const std::vector<double>& vs = vertsAll[static_cast<size_t>(src)];
-                const std::vector<double>& vd = vertsAll[static_cast<size_t>(dst)];
-                const int nvs = static_cast<int>(vs.size() / 2);
-                const int nvd = static_cast<int>(vd.size() / 2);
+            computeNormals(vA, enAx, enAy);
+            computeNormals(vB, enBx, enBy);
 
-                // Outward unit normals of dst CCW edges
-                double enx[16], eny[16];  // stack fast path for polygons <= 16 verts
-                std::vector<double> enxDyn, enyDyn;
-                double* pEnx = enx;
-                double* pEny = eny;
-                if (nvd > 16) {
-                    enxDyn.resize(static_cast<size_t>(nvd));
-                    enyDyn.resize(static_cast<size_t>(nvd));
-                    pEnx = enxDyn.data();
-                    pEny = enyDyn.data();
+            int edgeA = -1, edgeB = -1;
+            double sepA = -1.0e300, sepB = -1.0e300;
+            if (!findMinSepAxis(vA, enAx, enAy, vB, edgeA, sepA)) continue;
+            if (!findMinSepAxis(vB, enBx, enBy, vA, edgeB, sepB)) continue;
+
+            // Choose reference polygon with smaller penetration (sep closer to 0).
+            const bool bIsRef = (sepB > sepA + 1.0e-12);
+            const int ref = bIsRef ? ib : ia;
+            const int inc = bIsRef ? ia : ib;
+            const int refEdge = bIsRef ? edgeB : edgeA;
+            const std::vector<double>& vRef = bIsRef ? vB : vA;
+            const std::vector<double>& vInc = bIsRef ? vA : vB;
+            const std::vector<double>& enRefX = bIsRef ? enBx : enAx;
+            const std::vector<double>& enRefY = bIsRef ? enBy : enAy;
+            const std::vector<double>& enIncX = bIsRef ? enAx : enBx;
+            const std::vector<double>& enIncY = bIsRef ? enAy : enBy;
+
+            const int nRef = static_cast<int>(vRef.size() / 2);
+            const int nInc = static_cast<int>(vInc.size() / 2);
+            const double nx = enRefX[static_cast<size_t>(refEdge)];
+            const double ny = enRefY[static_cast<size_t>(refEdge)];
+            const double tx = -ny;
+            const double ty = nx;
+
+            const int refNext = (refEdge + 1) % nRef;
+            const double r1x = vRef[2 * refEdge];
+            const double r1y = vRef[2 * refEdge + 1];
+            const double r2x = vRef[2 * refNext];
+            const double r2y = vRef[2 * refNext + 1];
+
+            // Select most anti-parallel incident edge on inc
+            int incEdge = 0;
+            double minDot = 1.0e300;
+            for (int e = 0; e < nInc; ++e) {
+                const double dp = enIncX[static_cast<size_t>(e)] * nx +
+                                  enIncY[static_cast<size_t>(e)] * ny;
+                if (dp < minDot) {
+                    minDot = dp;
+                    incEdge = e;
                 }
-                for (int e = 0; e < nvd; ++e) {
-                    int en = (e + 1) % nvd;
-                    double dx = vd[2 * en] - vd[2 * e];
-                    double dy = vd[2 * en + 1] - vd[2 * e + 1];
-                    double el = std::hypot(dx, dy);
-                    if (el < 1.0e-12) el = 1.0e-12;
-                    pEnx[e] = dy / el;
-                    pEny[e] = -dx / el;
-                }
+            }
+            const int incNext = (incEdge + 1) % nInc;
+            double cp0[2] = {vInc[2 * incEdge], vInc[2 * incEdge + 1]};
+            double cp1[2] = {vInc[2 * incNext], vInc[2 * incNext + 1]};
+            int cid0 = incEdge;
+            int cid1 = incNext;
 
-                const double csx = bSrc.centroid0[0] + q[3 * src + 0];
-                const double csy = bSrc.centroid0[1] + q[3 * src + 1];
-                const double cdx = bDst.centroid0[0] + q[3 * dst + 0];
-                const double cdy = bDst.centroid0[1] + q[3 * dst + 1];
+            // Clip incident edge against the two side planes of refEdge
+            const double sideOff1 = r1x * tx + r1y * ty;
+            int nClip = clipSegmentAgainstPlane(cp0, cid0, cp1, cid1, tx, ty, sideOff1);
+            if (nClip < 2) continue;
+            const double sideOff2 = -(r2x * tx + r2y * ty);
+            nClip = clipSegmentAgainstPlane(cp0, cid0, cp1, cid1, -tx, -ty, sideOff2);
+            if (nClip < 1) continue;
 
-                const double vsx = v[3 * src + 0], vsy = v[3 * src + 1], ws = v[3 * src + 2];
-                const double vdx = v[3 * dst + 0], vdy = v[3 * dst + 1], wd = v[3 * dst + 2];
-
-                const double Emin = std::min(bSrc.E_contact, bDst.E_contact);
-                const double Gmin = std::min(bSrc.G_contact, bDst.G_contact);
-                const double Tmin = std::min(bSrc.thickness, bDst.thickness);
-                const double kn = Emin * params.nf * Tmin;
-                const double ks = Gmin * params.sf * Tmin;
-                const double mu = std::min(bSrc.mu_contact, bDst.mu_contact);
-                const double nReb = std::max(bSrc.rebound_n, bDst.rebound_n);
-                const double mEff = (bSrc.mass * bDst.mass) / (bSrc.mass + bDst.mass);
-
-                for (int k = 0; k < nvs; ++k) {
-                    double px = vs[2 * k];
-                    double py = vs[2 * k + 1];
-
-                    bool inside = true;
-                    int bestEdge = -1;
-                    double maxSd = -1.0e300;
-                    for (int e = 0; e < nvd; ++e) {
-                        double sd = (px - vd[2 * e]) * pEnx[e] + (py - vd[2 * e + 1]) * pEny[e];
-                        if (sd >= 0.0) {
-                            inside = false;
-                            break;
-                        }
-                        if (sd > maxSd) {
-                            maxSd = sd;
-                            bestEdge = e;
-                        }
+            // Keep clipped endpoints penetrating behind reference face (sd < 0)
+            const double refOff = r1x * nx + r1y * ny;
+            double manPts[2][2];
+            double manPen[2];
+            int manIds[2];
+            int nMan = 0;
+            const double candPts[2][2] = {{cp0[0], cp0[1]}, {cp1[0], cp1[1]}};
+            const int candIds[2] = {cid0, cid1};
+            for (int ci = 0; ci < nClip; ++ci) {
+                const double sd = candPts[ci][0] * nx + candPts[ci][1] * ny - refOff;
+                if (sd < 0.0) {
+                    if (nMan == 1 &&
+                        std::hypot(candPts[ci][0] - manPts[0][0], candPts[ci][1] - manPts[0][1]) < 1.0e-9) {
+                        if (-sd > manPen[0]) manPen[0] = -sd;
+                        continue;
                     }
-                    if (!inside || bestEdge < 0) continue;
+                    manPts[nMan][0] = candPts[ci][0];
+                    manPts[nMan][1] = candPts[ci][1];
+                    manPen[nMan] = -sd;
+                    manIds[nMan] = candIds[ci];
+                    ++nMan;
+                }
+            }
+            if (nMan == 0) continue;
 
-                    double delta = -maxSd;
-                    double nx = pEnx[bestEdge];
-                    double ny = pEny[bestEdge];
-                    double tx = -ny;
-                    double ty = nx;
-
-                    uint64_t key = packSlotKey(src, k, dst, bestEdge);
-                    touchedSlots.insert(key);
-                    ContactSlotState scratchSlot;
-                    ContactSlotState* slotPtr = nullptr;
-                    if (commit) {
-                        slotPtr = &slots[key];
+            activeOverlapPairs.insert(pkey);
+            double maxPen = manPen[0];
+            for (int mp = 1; mp < nMan; ++mp) {
+                if (manPen[mp] > maxPen) maxPen = manPen[mp];
+            }
+            double crushOffset = 0.0;
+            if (justSeparatedPairs.count(pkey)) {
+                crushOffset = maxPen;
+                if (commit) {
+                    if (maxPen > 1.0e-12) pairCrushOffset[pkey] = maxPen;
+                    justSeparatedPairs.erase(pkey);
+                }
+            } else {
+                auto itOff = pairCrushOffset.find(pkey);
+                if (itOff != pairCrushOffset.end()) {
+                    if (maxPen < itOff->second) {
+                        crushOffset = maxPen;
+                        if (commit) {
+                            if (maxPen > 1.0e-12) {
+                                itOff->second = maxPen;
+                            } else {
+                                pairCrushOffset.erase(itOff);
+                            }
+                        }
                     } else {
-                        auto it = slots.find(key);
-                        if (it != slots.end()) scratchSlot = it->second;
-                        slotPtr = &scratchSlot;
+                        crushOffset = itOff->second;
                     }
-
-                    double rsx = px - csx, rsy = py - csy;
-                    double rdx = px - cdx, rdy = py - cdy;
-                    double vRelX = (vsx - ws * rsy) - (vdx - wd * rdy);
-                    double vRelY = (vsy + ws * rsx) - (vdy + wd * rdx);
-                    double deltaDot = -(vRelX * nx + vRelY * ny);
-
-                    double fn = evalNormalHyst(delta, deltaDot, kn, nReb, mEff, *slotPtr, commit);
-                    if (fn <= 0.0) continue;
-                    ++nActive;
-
-                    double vt = vRelX * tx + vRelY * ty;
-                    double ftTrial = slotPtr->ft_prev - ks * (vt * dt);
-                    double ftCap = mu * fn;
-                    double ft = (std::fabs(ftTrial) <= ftCap) ? ftTrial : std::copysign(ftCap, ftTrial);
-                    if (commit) slotPtr->ft_prev = ft;
-
-                    double fwx = fn * nx + ft * tx;
-                    double fwy = fn * ny + ft * ty;
-
-                    fConOut[3 * src + 0] += fwx;
-                    fConOut[3 * src + 1] += fwy;
-                    fConOut[3 * src + 2] += rsx * fwy - rsy * fwx;
-
-                    fConOut[3 * dst + 0] -= fwx;
-                    fConOut[3 * dst + 1] -= fwy;
-                    fConOut[3 * dst + 2] -= rdx * fwy - rdy * fwx;
                 }
+            }
+
+            const BlockProxy2D& bInc = blocks[static_cast<size_t>(inc)];
+            const BlockProxy2D& bRef = blocks[static_cast<size_t>(ref)];
+            const double cix = bInc.centroid0[0] + q[3 * inc + 0];
+            const double ciy = bInc.centroid0[1] + q[3 * inc + 1];
+            const double crx = bRef.centroid0[0] + q[3 * ref + 0];
+            const double cry = bRef.centroid0[1] + q[3 * ref + 1];
+
+            const double vix = v[3 * inc + 0], viy = v[3 * inc + 1], wi = v[3 * inc + 2];
+            const double vrx = v[3 * ref + 0], vry = v[3 * ref + 1], wr = v[3 * ref + 2];
+
+            const double Emin = std::min(bInc.E_contact, bRef.E_contact);
+            const double Gmin = std::min(bInc.G_contact, bRef.G_contact);
+            const double Tmin = std::min(bInc.thickness, bRef.thickness);
+            const double invMan = 1.0 / static_cast<double>(nMan);
+            const double kn = Emin * params.nf * Tmin * invMan;
+            const double ks = Gmin * params.sf * Tmin * invMan;
+            const double mu = std::min(bInc.mu_contact, bRef.mu_contact);
+            const double nReb = std::max(bInc.rebound_n, bRef.rebound_n);
+            const double mEff = (bInc.mass * bRef.mass) / (bInc.mass + bRef.mass);
+
+            for (int mp = 0; mp < nMan; ++mp) {
+                const double px = manPts[mp][0];
+                const double py = manPts[mp][1];
+                const double delta = manPen[mp] - crushOffset;
+                if (delta <= 0.0) continue;
+                const uint64_t key = packSlotKey(inc, manIds[mp], ref, refEdge);
+                touchedSlots.insert(key);
+
+                ContactSlotState scratchSlot;
+                ContactSlotState* slotPtr = nullptr;
+                if (commit) {
+                    slotPtr = &slots[key];
+                } else {
+                    auto it = slots.find(key);
+                    if (it != slots.end()) scratchSlot = it->second;
+                    slotPtr = &scratchSlot;
+                }
+
+                const double rix = px - cix, riy = py - ciy;
+                const double rrx = px - crx, rry = py - cry;
+                const double vRelX = (vix - wi * riy) - (vrx - wr * rry);
+                const double vRelY = (viy + wi * rix) - (vry + wr * rrx);
+                const double deltaDot = -(vRelX * nx + vRelY * ny);
+
+                const double fn = evalNormalHyst(delta, deltaDot, kn, nReb, mEff, *slotPtr, commit);
+                if (fn <= 0.0) continue;
+                ++nActive;
+
+                const double vt = vRelX * tx + vRelY * ty;
+                const double ftTrial = slotPtr->ft_prev - ks * (vt * dt);
+                const double ftCap = mu * fn;
+                const double ft = (std::fabs(ftTrial) <= ftCap) ? ftTrial : std::copysign(ftCap, ftTrial);
+                if (commit) slotPtr->ft_prev = ft;
+
+                const double fwx = fn * nx + ft * tx;
+                const double fwy = fn * ny + ft * ty;
+
+                fConOut[3 * inc + 0] += fwx;
+                fConOut[3 * inc + 1] += fwy;
+                fConOut[3 * inc + 2] += rix * fwy - riy * fwx;
+
+                fConOut[3 * ref + 0] -= fwx;
+                fConOut[3 * ref + 1] -= fwy;
+                fConOut[3 * ref + 2] -= rrx * fwy - rry * fwx;
             }
         }
 
@@ -461,6 +628,20 @@ public:
             for (auto it = slots.begin(); it != slots.end(); ) {
                 if (!touchedSlots.count(it->first)) {
                     it = slots.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            for (auto it = justSeparatedPairs.begin(); it != justSeparatedPairs.end(); ) {
+                if (!activeOverlapPairs.count(*it)) {
+                    it = justSeparatedPairs.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            for (auto it = pairCrushOffset.begin(); it != pairCrushOffset.end(); ) {
+                if (!activeOverlapPairs.count(it->first)) {
+                    it = pairCrushOffset.erase(it);
                 } else {
                     ++it;
                 }

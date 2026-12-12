@@ -341,13 +341,16 @@ static void test5_portal_collapse()
         for (auto& ifc : ifaces) {
             if (ifc.separated) continue;
             double fe[6];
-            interfaceResidualAndTangent(ifc, &q[3 * ifc.bi], &q[3 * ifc.bj], fe, nullptr, false, true);
+            interfaceResidualAndTangent(
+                ifc, &q[3 * ifc.bi], &q[3 * ifc.bj], fe, nullptr, false, true, false, 0.1);
             for (int k = 0; k < 3; ++k) {
                 fInt[3 * ifc.bi + k] += fe[k];
                 fInt[3 * ifc.bj + k] += fe[3 + k];
             }
             if (commitInterface(ifc)) {
-                bonded.erase(packPairKey(ifc.bi, ifc.bj));
+                const uint64_t pk = packPairKey(ifc.bi, ifc.bj);
+                bonded.erase(pk);
+                con.markPairJustSeparated(pk);
             }
         }
 
@@ -574,6 +577,57 @@ static void test6_nonlinear_tangents_and_review_fixes()
             (mode == 0) ? "Gf" : "epsSoft", sigErr, r2.Et / matSc.E, jumpRel);
         require(sigErr < 1.0e-12 && r2.Et <= matSc.E * (1.0 + 1.0e-12) && jumpRel < 0.05,
                 "2D shear-cracked tensile secant clamp prevents 100x stress blow-up");
+    }
+
+    // 6g) Equal-height face-to-face sliding collision (SAT + 2-point manifold):
+    //     Two aligned 0.4 x 0.4 m blocks at identical y = 0.2 m overlap by 5 mm.
+    //     Naive corner-in-polygon (sd < 0) misses all corners on sd == 0 -> zero force.
+    //     Exact SAT + Sutherland-Hodgman must return 2 symmetric manifold points,
+    //     zero spurious torque, and exact total normal force kn * 0.005 m.
+    {
+        BlockProxy2D bA, bB;
+        bA.bid = 0; bA.centroid0[0] = 0.2; bA.centroid0[1] = 0.2;
+        bA.localVerts = {-0.2, -0.2, 0.2, -0.2, 0.2, 0.2, -0.2, 0.2};
+        bA.thickness = 0.3; bA.area = 0.16; bA.mass = 115.2; bA.iz = 3.072;
+        bA.E_contact = 20.0e9; bA.G_contact = 8.3e9; bA.mu_contact = 0.0; bA.rebound_n = 4.0;
+        bB = bA;
+        bB.bid = 1; bB.centroid0[0] = 0.6; bB.centroid0[1] = 0.2;
+        std::vector<BlockProxy2D> pairVec = {bA, bB};
+
+        ContactEngine2D ceSat;
+        ContactParams2D cpSat;
+        cpSat.nf = 1.0e-2; cpSat.sf = 0.0; cpSat.hasGround = false; cpSat.viscRatio = 0.0;
+        require(ceSat.configure(pairVec, cpSat), "SAT pair configure");
+
+        const double pen = 0.005;
+        double qPair[6] = {pen, 0.0, 0.0, 0.0, 0.0, 0.0};
+        double vPair[6] = {1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        double fPair[6] = {};
+        std::unordered_set<uint64_t> noBond;
+        int nSat = ceSat.computeForces(pairVec, qPair, vPair, 1.0e-4, noBond, fPair, true);
+        const double expectedFn = bA.E_contact * cpSat.nf * bA.thickness * pen;
+        std::printf("  [6g] Equal-height face-to-face SAT: nMan=%d, FxA=%.1f (exp -%.1f), MzA=%.2e\n",
+                    nSat, fPair[0], expectedFn, fPair[2]);
+        require(nSat == 2, "Equal-height face-to-face must produce 2-point contact manifold");
+        require(std::fabs(fPair[0] + expectedFn) / expectedFn < 1.0e-12, "Total normal force matches kn*delta");
+        require(std::fabs(fPair[3] - expectedFn) / expectedFn < 1.0e-12, "Action-reaction Fx parity");
+        require(std::fabs(fPair[2]) < 1.0e-9 && std::fabs(fPair[5]) < 1.0e-9, "Zero spurious torque on symmetric face impact");
+
+        // 6h) Bonded -> separated zero-energy handoff: pre-existing overlap at separation
+        //     must yield zero explosive jump on the separation step, then resist deeper overlap.
+        ContactEngine2D ceSep;
+        require(ceSep.configure(pairVec, cpSat), "Separation handoff configure");
+        ceSep.markPairJustSeparated(packPairKey(0, 1));
+        double fSep0[6] = {};
+        int nSep0 = ceSep.computeForces(pairVec, qPair, vPair, 1.0e-4, noBond, fSep0, true);
+        require(nSep0 == 0 && std::fabs(fSep0[0]) < 1.0e-12, "Zero explosive force at instant of separation");
+        qPair[0] = pen + 0.002;  // push 2 mm deeper
+        double fSep1[6] = {};
+        int nSep1 = ceSep.computeForces(pairVec, qPair, vPair, 1.0e-4, noBond, fSep1, true);
+        const double expInc = bA.E_contact * cpSat.nf * bA.thickness * 0.002;
+        require(nSep1 == 2 && std::fabs(fSep1[0] + expInc) / expInc < 1.0e-12,
+                "Incremental overlap past separation offset resisted at exact kn");
+        std::printf("  [6h] Zero-energy bonded->separated handoff verified (f0=0, fInc=%.1f N)\n", -fSep1[0]);
     }
 
     std::printf("  PASS C++ Test 6\n");

@@ -351,7 +351,8 @@ inline SpringResponse evalMatrixSpring(
     const MatrixSpringState& comm,
     MatrixSpringState& tr,
     bool compressionContactAfterCut = false,
-    double springL = 1.0)
+    double springL = 1.0,
+    double cutCompBarrierRatio = 0.0)
 {
     tr = comm;
     SpringResponse out;
@@ -375,6 +376,20 @@ inline SpringResponse evalMatrixSpring(
             // after crushing/separation without requiring runtime contact search.
             res.sig = mat.E * eps;
             res.Et = mat.E;
+        } else if (cutCompBarrierRatio > 0.0 && eps < 0.0) {
+            // Mode-F continuous solid-body compression barrier on cut springs while
+            // the parent interface is still bonded (before ContactEngine2D takes over).
+            // Starts at zero stress at the crushing/closing onset (-epsOnset) so cutting
+            // never injects upward elastic jump energy into explicit Velocity-Verlet.
+            const double epsOnset = (tr.eps_max_c > 0.0)
+                ? std::min(tr.eps_max_c, 2.5 * mat.eps_cu)
+                : 0.0;
+            const double eOver = (-eps) - epsOnset;
+            if (eOver > 0.0) {
+                const double eBar = cutCompBarrierRatio * mat.E;
+                res.sig = -eBar * eOver;
+                res.Et = eBar;
+            }
         }
         tr.sig_c = res.sig;
         tr.tau_c = 0.0;
@@ -391,6 +406,9 @@ inline SpringResponse evalMatrixSpring(
         ? (sepNorm * springL >= mat.w_sep)
         : (sepNorm >= mat.eps_sep);
     if (sepReached || (-eps) >= 2.5 * mat.eps_cu) {
+        if ((-eps) >= 2.5 * mat.eps_cu && tr.eps_max_c < 2.5 * mat.eps_cu) {
+            tr.eps_max_c = 2.5 * mat.eps_cu;
+        }
         return cutResponse();
     }
 
@@ -694,7 +712,8 @@ inline void interfaceResidualAndTangent(
     double* kOut,
     bool includeKg = true,
     bool corotational = true,
-    bool compressionContactAfterCut = false)
+    bool compressionContactAfterCut = false,
+    double cutCompBarrierRatio = 0.0)
 {
     for (int i = 0; i < 6; ++i) fOut[i] = 0.0;
     if (kOut != nullptr) {
@@ -817,7 +836,7 @@ inline void interfaceResidualAndTangent(
 
     for (size_t s = 0; s < iface.springs.size(); ++s) {
         MatrixSpring2D& sp = iface.springs[s];
-        if (sp.state.cut && !compressionContactAfterCut) {
+        if (sp.state.cut && !compressionContactAfterCut && !(cutCompBarrierRatio > 0.0)) {
             sp.trial = MatrixSpringState();
             sp.trial.cracked = true;
             sp.trial.cut = true;
@@ -843,7 +862,8 @@ inline void interfaceResidualAndTangent(
         const double dus = tcx * dpx + tcy * dpy;
         const double invL = 1.0 / sp.L;
         SpringResponse sr = evalMatrixSpring(
-            dun * invL, dus * invL, iface.mat, sp.state, sp.trial, compressionContactAfterCut, sp.L);
+            dun * invL, dus * invL, iface.mat, sp.state, sp.trial,
+            compressionContactAfterCut, sp.L, cutCompBarrierRatio);
 
         if (sp.trial.cut && sr.sig == 0.0 && sr.Et == 0.0) {
             continue;

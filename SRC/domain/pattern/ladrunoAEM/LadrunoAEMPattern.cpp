@@ -550,7 +550,9 @@ LadrunoAEMPattern::analyze(int nSteps, double dt)
                                         fe,
                                         nullptr,
                                         false,
-                                        corotational_);
+                                        corotational_,
+                                        false,
+                                        0.1);
             for (int k = 0; k < 3; ++k) {
                 fInt_[static_cast<size_t>(3 * ifc.bi + k)] += fe[k];
                 fInt_[static_cast<size_t>(3 * ifc.bj + k)] += fe[3 + k];
@@ -562,6 +564,7 @@ LadrunoAEMPattern::analyze(int nSteps, double dt)
                     if (--(it->second) <= 0) {
                         bondedCounts_.erase(it);
                         bondedPairs_.erase(pkey);
+                        contact_.markPairJustSeparated(pkey);
                     }
                 }
             }
@@ -631,7 +634,9 @@ LadrunoAEMPattern::analyze(int nSteps, double dt)
                                         fe,
                                         nullptr,
                                         false,
-                                        corotational_);
+                                        corotational_,
+                                        false,
+                                        0.1);
             for (int k = 0; k < 3; ++k) {
                 fInt_[static_cast<size_t>(3 * ifc.bi + k)] += fe[k];
                 fInt_[static_cast<size_t>(3 * ifc.bj + k)] += fe[3 + k];
@@ -643,6 +648,7 @@ LadrunoAEMPattern::analyze(int nSteps, double dt)
                     if (--(it->second) <= 0) {
                         bondedCounts_.erase(it);
                         bondedPairs_.erase(pkey);
+                        contact_.markPairJustSeparated(pkey);
                     }
                 }
             }
@@ -794,7 +800,9 @@ LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime, bo
                                         fe,
                                         nullptr,
                                         false,
-                                        corotational_);
+                                        corotational_,
+                                        false,
+                                        0.1);
             for (int k = 0; k < 3; ++k) {
                 fInt_[static_cast<size_t>(3 * ifc.bi + k)] += fe[k];
                 fInt_[static_cast<size_t>(3 * ifc.bj + k)] += fe[3 + k];
@@ -807,6 +815,7 @@ LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime, bo
                         if (--(it->second) <= 0) {
                             bondedCounts_.erase(it);
                             bondedPairs_.erase(pkey);
+                            contact_.markPairJustSeparated(pkey);
                         }
                     }
                 }

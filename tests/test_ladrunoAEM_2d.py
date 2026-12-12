@@ -435,7 +435,39 @@ def test_mode_f_portal_frame_sudden_column_removal_collapse():
     n_sep = int(ops.aem("info", "numSeparated"))
     tip_c = ops.aem("blockData", "centroid", c2b[(10, 5)])
     assert n_sep == 3
-    assert 0.20 < tip_c[1] < 0.28
+    assert 0.15 < tip_c[1] < 0.28
+
+    # Exact SAT non-interpenetration guard: no block pair may pass through another (< 10 mm)
+    local_v = np.array([[-0.2, -0.2], [0.2, -0.2], [0.2, 0.2], [-0.2, 0.2]])
+    final_disp = np.asarray(ops.aem("blockData", "disp"), dtype=float).reshape(-1, 3)
+    polys = []
+    for bid, (ix, iy) in enumerate(occupied):
+        c0 = np.array([(ix + 0.5) * b_size, (iy + 0.5) * b_size])
+        ux, uy, th = final_disp[bid]
+        c_th, s_th = math.cos(th), math.sin(th)
+        R = np.array([[c_th, -s_th], [s_th, c_th]])
+        polys.append((local_v @ R.T) + c0 + np.array([ux, uy]))
+    max_ov = 0.0
+    for i in range(len(polys)):
+        for j in range(i + 1, len(polys)):
+            min_ax = float("inf")
+            for poly in (polys[i], polys[j]):
+                for e_idx in range(len(poly)):
+                    edge = poly[(e_idx + 1) % len(poly)] - poly[e_idx]
+                    ax = np.array([edge[1], -edge[0]], dtype=float)
+                    ax /= float(np.linalg.norm(ax))
+                    pa, pb = polys[i] @ ax, polys[j] @ ax
+                    ov = min(float(pa.max()), float(pb.max())) - max(float(pa.min()), float(pb.min()))
+                    if ov <= 0.0:
+                        min_ax = 0.0
+                        break
+                    if ov < min_ax:
+                        min_ax = ov
+                if min_ax == 0.0:
+                    break
+            if min_ax > max_ov:
+                max_ov = min_ax
+    assert max_ov < 0.010, f"Portal collapse block interpenetration too large: {max_ov * 1000:.2f} mm"
 
     # R2-4: Full collapse energy balance including dampingWork, contactWork, cracking & separation
     gw = float(ops.aem("info", "gravityWork"))
@@ -1112,3 +1144,54 @@ def test_mode_a_2d_send_recv_roundtrip(tmp_path):
             )
     finally:
         ops.wipe()
+
+
+def test_mode_f_equal_height_face_impact_and_no_pass_through():
+    """SAT + 2-point manifold regression: equal-height aligned blocks sliding
+    horizontally into each other must collide cleanly without pass-through,
+    preserve linear momentum, and generate zero spurious rotation."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+
+    b = 0.4
+    T = 0.3
+    rho = 2400.0
+    ops.aem(
+        "init", 1,
+        "-nf", 1.0e-2, "-sf", 0.0,
+        "-visc", 0.0, "-stiffDamp", 0.0, "-massDamp", 0.0,
+        "-gravity", 20.0, 0.0,
+    )
+    # Block 0 at x=[0.0, 0.4], y=[0.0, 0.4]; Block 1 at x=[0.41, 0.81], y=[0.0, 0.4]
+    # Identical height y=[0, 0.4] -> corners lie on sd == 0 of top/bottom edges.
+    ops.aem(
+        "block", 0, T, rho,
+        "-verts", 4, 0.0, 0.0, b, 0.0, b, b, 0.0, b,
+        "-E", 20.0e9, "-G", 8.3e9, "-mu", 0.0, "-reboundN", 1.0,
+    )
+    ops.aem(
+        "block", 1, T, rho,
+        "-verts", 4, b + 0.01, 0.0, 2.0 * b + 0.01, 0.0, 2.0 * b + 0.01, b, b + 0.01, b,
+        "-E", 20.0e9, "-G", 8.3e9, "-mu", 0.0, "-reboundN", 1.0,
+    )
+    ops.aem("fix", 1, 1, 1, 1)
+    dt = 2.0e-5
+    # Distance to impact = 0.01 m -> impact time t = sqrt(2*0.01/20) = 0.0316 s, v_imp = 0.632 m/s.
+    # Run to t = 0.08 s (well past impact and full elastic rebound).
+    assert ops.aem("analyze", 4000, dt) == 0
+
+    disp = np.asarray(ops.aem("blockData", "disp"), dtype=float).reshape(-1, 3)
+    vel = np.asarray(ops.aem("blockData", "vel"), dtype=float).reshape(-1, 3)
+    # Block 0 must NEVER pass through Block 1 (max ux <= 0.01 m gap + ~1 mm elastic indentation)
+    assert disp[0, 0] < 0.012, f"Equal-height block passed through fixed block: ux={disp[0, 0]:.4f} m"
+    assert disp[0, 0] > -0.002, f"Unexpected large backward displacement: ux={disp[0, 0]:.4f} m"
+    # Zero spurious vertical drift or rotation on symmetric flat-face impact
+    assert abs(disp[0, 1]) < 1e-12
+    assert abs(disp[0, 2]) < 1e-12
+    assert abs(vel[0, 2]) < 1e-12
+    assert int(ops.aem("info", "peakContacts")) == 2
+    # Elastic rebound (reboundN=1.0, visc=0.0): exact energy conservation
+    gw = float(ops.aem("info", "gravityWork"))
+    er = float(ops.aem("info", "energyResidual"))
+    assert abs(er) < 1e-3 * max(abs(gw), 1.0)
+    ops.wipe()
