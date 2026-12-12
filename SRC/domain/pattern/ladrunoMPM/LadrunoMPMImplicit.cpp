@@ -258,6 +258,8 @@ LadrunoMPMPattern::infoCounter(const std::string &w, bool &ok) const
   if (w == "mfNewtonIters") return mfNewtonTotal;
   if (w == "mfKrylovIters") return mfKrylovTotal;
   if (w == "mfResEvals") return mfResEvalsTotal;
+  if (w == "mfMatVecs") return mfMatVecsTotal;
+  if (w == "mfFdFallbacks") return mfFdFallbackTotal;
   if (w == "mfNonMonotone") return mfNonMonotoneTotal;
   if (w == "failDump") return LadrunoMPMPoint::diagnose ? 1 : 0;   // WP-249: the process-wide switch
   ok = false;

@@ -137,6 +137,26 @@ class LadrunoMPMPattern::Mats : public ladruno_mpm::MaterialPoints
     const int nr = D.noRows();
     for (int i = 0; i < 6; i++) Cdiag[i] = (i < nr) ? std::max(0.0, D(i, i)) : 0.0;
   }
+  // Ladruno (opensees-NeDO Phase 1.5): full row-major nv x nv tangents for exact matrix-free J*v
+  // and O(P) d x d nodal block-Jacobi preconditioner.
+  bool getTangent(int p, double *Dmat) const override
+  {
+    const Matrix &D = mats[p]->getTangent();
+    const int nv = D.noRows();
+    if (nv != 3 && nv != 6) return false;
+    for (int r = 0; r < nv; r++)
+      for (int c = 0; c < nv; c++) Dmat[nv * r + c] = D(r, c);
+    return true;
+  }
+  bool getInitialTangent(int p, double *D0) const override
+  {
+    const Matrix &D = mats[p]->getInitialTangent();
+    const int nv = D.noRows();
+    if (nv != 3 && nv != 6) return false;
+    for (int r = 0; r < nv; r++)
+      for (int c = 0; c < nv; c++) D0[nv * r + c] = D(r, c);
+    return true;
+  }
 
  private:
   std::vector<NDMaterial *> &mats;
@@ -1189,9 +1209,9 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
       }
     }
   }
-  if (mfCfg.useOpenMP && !adapter->threadSafe()) {
-    opserr << "NOTE mpm analyze (matrixFree) -- OpenMP requested (-openmp 1) but OpenSees NDMaterial "
-              "adapter is serial-only pending per-material thread-safety audit; running single-threaded.\n";
+  if (mfCfg.useOpenMP && !adapter->threadSafe() && !mfCfg.useExactTangent) {
+    opserr << "NOTE mpm analyze (matrixFree) -- OpenMP requested (-openmp 1) with -jvp fd, but OpenSees "
+              "NDMaterial adapter is serial-only pending per-material thread-safety audit; running single-threaded.\n";
   }
   {
     const std::string why = bsplineFaceConflict();
@@ -1353,6 +1373,8 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
       mfNewtonTotal      += mfStats.newtonIters;
       mfKrylovTotal      += mfStats.krylovIters;
       mfResEvalsTotal    += mfStats.resEvals;
+      mfMatVecsTotal     += mfStats.matVecs;
+      mfFdFallbackTotal  += mfStats.fdFallbackSteps;
       mfNonMonotoneTotal += mfStats.nonMonotoneSteps;
       mfLastActiveNodes = mfStats.nActiveNodes;
 
@@ -1423,7 +1445,8 @@ LadrunoMPMPattern::reset(void)
   teardownModeA();
   epochSteps = 0;
   nG2P = nAccepted = nRetries = nDomainChanges = nConnChanges = 0;
-  mfNewtonTotal = mfKrylovTotal = mfResEvalsTotal = mfNonMonotoneTotal = 0;
+  mfNewtonTotal = mfKrylovTotal = mfResEvalsTotal = 0;
+  mfMatVecsTotal = mfFdFallbackTotal = mfNonMonotoneTotal = 0;
   mfLastActiveNodes = 0;
   eng.alFlag.clear();               // WP-232j (F1): the counts are per epoch
   eng.alAveraged = eng.alFallback = 0;

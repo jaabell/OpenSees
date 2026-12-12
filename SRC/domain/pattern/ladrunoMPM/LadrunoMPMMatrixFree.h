@@ -81,7 +81,9 @@ struct MFConfig {
   int    gmresRestart = 40;       // Krylov subspace dimension m per restart
   int    maxRestarts  = 4;        // max GMRES restarts per Newton step
   double linTol       = 1.0e-2;   // Eisenstat-Walker forcing ceiling
-  bool   useOpenMP    = false;    // parallel particle loop (only when mats.threadSafe())
+  bool   useExactTangent = true;  // Phase 1.5: O(P*n_s) exact tangent J*v (false = FD-JVP)
+  bool   useBlockJacobi  = true;  // Phase 1.5: d x d nodal block-Jacobi (false = scalar diag)
+  bool   useOpenMP    = false;    // parallel particle loop (always safe in tangentMatVec; residual only when mats.threadSafe())
 };
 
 // One prescribed nodal DOF condition (from `fix` faces or `gridvel` boxes).
@@ -106,6 +108,8 @@ struct MFStats {
   int    newtonIters      = 0;
   int    krylovIters      = 0;
   int    resEvals         = 0;
+  int    matVecs          = 0;    // Phase 1.5: exact tangent J*v sweeps (zero setTrialStrain!)
+  int    fdFallbackSteps  = 0;    // Newton steps where tangent-GMRES fell back to FD-JVP
   int    nonMonotoneSteps = 0;    // count of fallback steps where line search accepted > rCur
   double initRes          = 0.0;
   double finalRes         = 0.0;
@@ -160,6 +164,103 @@ inline bool solveUpperTri(int m, const std::vector<double> &R, const std::vector
     y[i] = s / d;
   }
   return true;
+}
+
+// Phase 1.5: accumulate one node's d x d diagonal stiffness block vol * (B_a^T D_c B_a)
+// (+ optional geometric initial-stress vol * g_a^T sigma g_a I_d) into row-major blk[nd*nd].
+inline void addNodeBlock(int nd, int nv, const double *Dc,
+                         const double *g0, const double *g1, const double *g2,
+                         double vol, const double *sg, bool addGeo, double *blk)
+{
+  double B[6][3] = {{0}};
+  if (nd == 3) {
+    B[0][0] = g0[0]; B[1][1] = g1[1]; B[2][2] = g2[2];
+    B[3][0] = g0[1]; B[3][1] = g1[0];
+    B[4][1] = g1[2]; B[4][2] = g2[1];
+    B[5][0] = g0[2]; B[5][2] = g2[0];
+  } else {
+    B[0][0] = g0[0]; B[1][1] = g1[1];
+    B[2][0] = g0[1]; B[2][1] = g1[0];
+  }
+  double DB[6][3];
+  for (int r = 0; r < nv; r++)
+    for (int c = 0; c < nd; c++) {
+      double s = 0.0;
+      for (int q = 0; q < nv; q++) s += Dc[nv * r + q] * B[q][c];
+      DB[r][c] = s;
+    }
+  for (int i = 0; i < nd; i++)
+    for (int k = 0; k < nd; k++) {
+      double s = 0.0;
+      for (int r = 0; r < nv; r++) s += B[r][i] * DB[r][k];
+      blk[nd * i + k] += vol * s;
+    }
+  if (addGeo && sg != nullptr) {
+    const double *gg[3] = {g0, g1, g2};
+    for (int i = 0; i < nd; i++) {
+      const double *gi = gg[i];
+      double s = 0.0;
+      for (int j = 0; j < nd; j++)
+        for (int l = 0; l < nd; l++) s += gi[j] * sg[3 * j + l] * gi[l];
+      blk[nd * i + i] += vol * s;
+    }
+  }
+}
+
+// Phase 1.5: invert a nodal d x d block on its free components, with SPD safeguard.
+// If ill-conditioned or non-positive-definite, falls back to fallbackInv (or scalar diag).
+inline void invertNodeBlock(int nd, const double *A, const char *fixedComp,
+                            const double *fallbackInv, const double *scalarDiagInv,
+                            double *Ainv)
+{
+  const int nn = nd * nd;
+  double B[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+  for (int i = 0; i < nd; i++) {
+    for (int j = 0; j < nd; j++) {
+      if (fixedComp[i] || fixedComp[j]) B[nd * i + j] = (i == j) ? 1.0 : 0.0;
+      else                              B[nd * i + j] = A[nd * i + j];
+    }
+  }
+  bool ok = false;
+  double inv[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+  if (nd == 2) {
+    const double det = B[0] * B[3] - B[1] * B[2];
+    if (B[0] > 1e-18 && B[3] > 1e-18 && det > 1e-10 * B[0] * B[3]) {
+      const double id = 1.0 / det;
+      inv[0] =  B[3] * id; inv[1] = -B[1] * id;
+      inv[2] = -B[2] * id; inv[3] =  B[0] * id;
+      ok = true;
+    }
+  } else {
+    const double c00 =  (B[4] * B[8] - B[5] * B[7]);
+    const double c01 = -(B[3] * B[8] - B[5] * B[6]);
+    const double c02 =  (B[3] * B[7] - B[4] * B[6]);
+    const double det = B[0] * c00 + B[1] * c01 + B[2] * c02;
+    if (B[0] > 1e-18 && B[4] > 1e-18 && B[8] > 1e-18 && det > 1e-10 * B[0] * B[4] * B[8]) {
+      const double c10 = -(B[1] * B[8] - B[2] * B[7]);
+      const double c11 =  (B[0] * B[8] - B[2] * B[6]);
+      const double c12 = -(B[0] * B[7] - B[1] * B[6]);
+      const double c20 =  (B[1] * B[5] - B[2] * B[4]);
+      const double c21 = -(B[0] * B[5] - B[2] * B[3]);
+      const double c22 =  (B[0] * B[4] - B[1] * B[3]);
+      const double id = 1.0 / det;
+      inv[0] = c00 * id; inv[1] = c10 * id; inv[2] = c20 * id;
+      inv[3] = c01 * id; inv[4] = c11 * id; inv[5] = c21 * id;
+      inv[6] = c02 * id; inv[7] = c12 * id; inv[8] = c22 * id;
+      ok = true;
+    }
+  }
+  if (ok) {
+    for (int i = 0; i < nd; i++)
+      for (int j = 0; j < nd; j++)
+        Ainv[nd * i + j] = (fixedComp[i] || fixedComp[j]) ? 0.0 : inv[nd * i + j];
+  } else if (fallbackInv != nullptr) {
+    for (int k = 0; k < nn; k++) Ainv[k] = fallbackInv[k];
+  } else {
+    for (int k = 0; k < nn; k++) Ainv[k] = 0.0;
+    for (int i = 0; i < nd; i++)
+      Ainv[nd * i + i] = fixedComp[i] ? 0.0 : scalarDiagInv[i];
+  }
 }
 
 }  // namespace mf_detail
@@ -402,18 +503,42 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     vPresc[dof] = vWant;
   }
 
-  // P2G: lumped nodal mass, ghost spring sum, unconditioned vHat/aHat (FLIP ref), f_ext, and O(P) diagonal D_a
+  // P2G: lumped nodal mass, ghost spring sum, unconditioned vHat/aHat (FLIP ref), f_ext,
+  // O(P) scalar diagonal D_a, and Phase 1.5 O(P) d x d nodal elastic block-Jacobi B_0.
   std::vector<double> mNode(nAct, 0.0);
   std::vector<double> ghostNode(nAct, 0.0);
   std::vector<double> vHat(nDof, 0.0), aHat(nDof, 0.0);
   std::vector<double> fExt(nDof, 0.0);
   std::vector<double> diagK(nDof, 0.0);
+  std::vector<double> blockK0;
+  bool haveInitTan = false;
+  if (cfg.useBlockJacobi) {
+    double Dprobe[36];
+    haveInitTan = mats.getInitialTangent(0, Dprobe);
+    if (haveInitTan) blockK0.assign((size_t)nAct * nn, 0.0);
+  }
 
   double gravL[3] = {lambda * par.gravity[0], lambda * par.gravity[1], lambda * par.gravity[2]};
   for (int p = 0; p < N; p++) {
     const double mp = P.m[p], Vp = P.V[p];
     double Cdiag[6] = {0, 0, 0, 0, 0, 0};
-    mats.elasticDiagonalModuli(p, Cdiag);
+    double D0c[36] = {0};
+    bool okD0 = false;
+    if (haveInitTan) {
+      double D0m[36] = {0};
+      okD0 = mats.getInitialTangent(p, D0m);
+      if (okD0) {
+        if (par.smallKin) {
+          for (int q = 0; q < nvv * nvv; q++) D0c[q] = D0m[q];
+        } else if (nd == 3) {
+          ladruno_hypo::pushTangent6(&P.R[nn * p], D0m, D0c);
+        } else {
+          ladruno_hypo::pushTangentPlaneStrain(&P.R[nn * p], D0m, D0c);
+        }
+        for (int i = 0; i < nvv; i++) Cdiag[i] = std::max(0.0, D0c[nvv * i + i]);
+      }
+    }
+    if (!okD0) mats.elasticDiagonalModuli(p, Cdiag);
     double bf[3] = {0.0, 0.0, 0.0};
     for (int a = 0; a < nd; a++) {
       bf[a] = mp * (bodyForce.empty() ? gravL[a] : gravL[a] + bodyForce[nd * p + a]);
@@ -445,6 +570,12 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
           else             dElem = Cdiag[5] * g[0] * g[0] + Cdiag[4] * g[1] * g[1] + Cdiag[2] * g[2] * g[2];
         }
         diagK[nd * loc + a] += Vp * dElem + pGhostK[k];
+      }
+      if (okD0) {
+        const double *g0 = useOdd ? &pdSc[(nd * k + 0) * nd] : &pdW[nd * k];
+        const double *g1 = useOdd ? &pdSc[(nd * k + 1) * nd] : &pdW[nd * k];
+        const double *g2 = (nd == 3) ? (useOdd ? &pdSc[(nd * k + 2) * nd] : &pdW[nd * k]) : nullptr;
+        mf_detail::addNodeBlock(nd, nvv, D0c, g0, g1, g2, Vp, nullptr, false, &blockK0[(size_t)nn * loc]);
       }
     }
   }
@@ -490,7 +621,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   const double d2 = cfg.quasiStatic ? 0.0 : (1.0 - cfg.newmarkGamma / cfg.newmarkBeta);
   const double d3 = cfg.quasiStatic ? 0.0 : dt * (1.0 - 0.5 * cfg.newmarkGamma / cfg.newmarkBeta);
 
-  // Add inertial + Rayleigh alphaM diagonal to D_a & build D^{-1} preconditioner
+  // Add inertial + Rayleigh alphaM diagonal to D_a & build D^{-1} + d x d block-Jacobi B_0^{-1}
   std::vector<double> diagInv(nDof, 0.0);
   const double inertDiagFac = cfg.quasiStatic ? 0.0 : (c1 + cfg.rayAlphaM * d1);
   for (int i = 0; i < nAct; i++) {
@@ -503,14 +634,33 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     }
   }
 
+  std::vector<double> blockInv0, blockInv;
+  const bool useBlockPrecond = cfg.useBlockJacobi && haveInitTan;
+  if (useBlockPrecond) {
+    blockInv0.assign((size_t)nAct * nn, 0.0);
+    for (int i = 0; i < nAct; i++) {
+      const double addDiag = ghostNode[i] + mNode[i] * inertDiagFac;
+      for (int a = 0; a < nd; a++) blockK0[(size_t)nn * i + nd * a + a] += addDiag;
+      mf_detail::invertNodeBlock(nd, &blockK0[(size_t)nn * i], &isFixed[nd * i],
+                                 nullptr, &diagInv[nd * i], &blockInv0[(size_t)nn * i]);
+    }
+    blockInv = blockInv0;
+  }
+
   const auto tP2G = Clock::now();
   stats.wallP2GS = std::chrono::duration<double>(tP2G - tStart).count();
 
-  // Committed-trial scratch saved ONLY on the final converged pass before commit
+  // Committed-trial & Phase 1.5 linearization scratch
   std::vector<double> trF, trR, trV, trEps, trSigHat, trSig;
+  std::vector<double> linFi, linSg, linDc, linCornerGHat;
   std::vector<double> fStaticLast(nDof, 0.0);
 
   const bool doOMP = cfg.useOpenMP && mats.threadSafe();
+  bool hasExactTan = false;
+  if (cfg.useExactTangent) {
+    double Dprobe[36];
+    hasExactTan = mats.getTangent(0, Dprobe);
+  }
 
   // ---- 2. Stateless residual evaluator g(u) (exact Mode-A physics) -----------
   // Returns 0 on success, < 0 on trial refusal (det <= 0, grid exit, material refusal).
@@ -527,6 +677,11 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       trEps.resize((size_t)N * nvv);
       trSigHat.resize((size_t)N * nvv);
       trSig.resize((size_t)N * nvv);
+      if (hasExactTan) {
+        linFi.resize((size_t)N * nn);
+        linSg.resize((size_t)N * 9);
+        if (par.antiLocking) linCornerGHat.resize(pCorners.size() * nd);
+      }
     }
 
     std::vector<double> fInt(nDof, 0.0);
@@ -655,6 +810,15 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
 
       double sg[9];
       mf_detail::voigtToTensor3x3(nd, sigT, sg);
+      if (saveTrial && hasExactTan) {
+        for (int i = 0; i < nn; i++) linFi[(size_t)nn * p + i] = Fi[i];
+        for (int i = 0; i < 9; i++)  linSg[(size_t)9 * p + i] = sg[i];
+        if (avg) {
+          for (int q = 0; q < nc; q++)
+            for (int j = 0; j < nd; j++)
+              linCornerGHat[(size_t)(c0 + q) * nd + j] = gHat[nd * q + j];
+        }
+      }
       double pbar = 0.0;
       if (avg) {
         for (int i = 0; i < nd; i++) pbar += sg[3 * i + i];
@@ -759,17 +923,312 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     return 0;
   };
 
+  // ---- 2b. Phase 1.5: Linearization cache + O(P*n_s) exact tangent J*v -------
+  // Reads mats.getTangent(p) from the ALREADY-evaluated trial state at u (zero extra
+  // setTrialStrain calls!) and pushes forward to spatial Dc.
+  auto buildLinearization = [&]() -> bool {
+    if (!hasExactTan) return false;
+    const int nvv2 = nvv * nvv;
+    linDc.resize((size_t)N * nvv2);
+    for (int p = 0; p < N; p++) {
+      double Dmat[36] = {0};
+      if (!mats.getTangent(p, Dmat)) return false;
+      double *Dc = &linDc[(size_t)nvv2 * p];
+      if (par.smallKin) {
+        for (int q = 0; q < nvv2; q++) Dc[q] = Dmat[q];
+      } else if (nd == 3) {
+        ladruno_hypo::pushTangent6(&trR[(size_t)nn * p], Dmat, Dc);
+      } else {
+        ladruno_hypo::pushTangentPlaneStrain(&trR[(size_t)nn * p], Dmat, Dc);
+      }
+    }
+    return true;
+  };
+
+  // Exact O(P * n_s) matrix-free tangent matvec matching LadrunoMPMPoint::getTangentStiff() * v:
+  // material B^T D_c B + geometric initial stress + exact F-bar tangent + ghost + inertia.
+  // Reads ONLY flat arrays (zero NDMaterial calls!), so OpenMP is always safe when requested.
+  auto tangentMatVec = [&](const std::vector<double> &vIn, std::vector<double> &Jv) -> bool {
+    stats.matVecs++;
+    const int nvv2 = nvv * nvv;
+    const int nc = 1 << nd;
+    std::vector<double> fLin(nDof, 0.0);
+
+    auto matVecOneParticle = [&](int p, std::vector<double> &fLocal) {
+      if (LADRUNO_MUTATE_MPM == MUT_ZERO) return;
+      const int k0 = pOff[p], k1 = pOff[p + 1];
+      const bool useOdd = (pOdd[p] != 0);
+      const bool avg = par.antiLocking && alPend[p] == 1;
+      const double vol = trV[p];
+      const double *Dc = &linDc[(size_t)nvv2 * p];
+      const double *sg = &linSg[(size_t)9 * p];
+      const double *Fi = &linFi[(size_t)nn * p];
+
+      // 1. Gather spatial displacement gradient L_{ij} = sum_a v_{ai} g_{ai, j}
+      double L[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+      if (!useOdd) {
+        if (par.smallKin) {
+          for (int k = k0; k < k1; k++) {
+            const int base = nd * pLoc[k];
+            const double *dw = &pdW[nd * k];
+            for (int i = 0; i < nd; i++) {
+              const double vi = isFixed[base + i] ? 0.0 : vIn[base + i];
+              for (int j = 0; j < nd; j++) L[3 * i + j] += vi * dw[j];
+            }
+          }
+        } else {
+          double L0[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+          for (int k = k0; k < k1; k++) {
+            const int base = nd * pLoc[k];
+            const double *dw = &pdW[nd * k];
+            for (int i = 0; i < nd; i++) {
+              const double vi = isFixed[base + i] ? 0.0 : vIn[base + i];
+              for (int K = 0; K < nd; K++) L0[3 * i + K] += vi * dw[K];
+            }
+          }
+          for (int i = 0; i < nd; i++)
+            for (int j = 0; j < nd; j++) {
+              double s = 0.0;
+              for (int K = 0; K < nd; K++) s += L0[3 * i + K] * Fi[nd * K + j];
+              L[3 * i + j] = s;
+            }
+        }
+      } else {
+        for (int k = k0; k < k1; k++) {
+          const int base = nd * pLoc[k];
+          for (int i = 0; i < nd; i++) {
+            const double vi = isFixed[base + i] ? 0.0 : vIn[base + i];
+            const double *dsi = &pdSc[(nd * k + i) * nd];
+            if (par.smallKin) {
+              for (int j = 0; j < nd; j++) L[3 * i + j] += vi * dsi[j];
+            } else {
+              for (int j = 0; j < nd; j++) {
+                double gij = 0.0;
+                for (int K = 0; K < nd; K++) gij += dsi[K] * Fi[nd * K + j];
+                L[3 * i + j] += vi * gij;
+              }
+            }
+          }
+        }
+      }
+
+      // 2. Symmetric Voigt strain rate e_v = B * v and constitutive response s_v = D_c * e_v
+      double ev[6] = {0, 0, 0, 0, 0, 0};
+      if (nd == 3) {
+        ev[0] = L[0]; ev[1] = L[4]; ev[2] = L[8];
+        ev[3] = L[1] + L[3];
+        ev[4] = L[5] + L[7];
+        ev[5] = L[2] + L[6];
+      } else {
+        ev[0] = L[0]; ev[1] = L[4];
+        ev[2] = L[1] + L[3];
+      }
+      double sv[6] = {0, 0, 0, 0, 0, 0};
+      for (int r = 0; r < nvv; r++) {
+        double s = 0.0;
+        for (int c = 0; c < nvv; c++) s += Dc[nvv * r + c] * ev[c];
+        sv[r] = s;
+      }
+      double Stilde[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+      mf_detail::voigtToTensor3x3(nd, sv, Stilde);
+
+      // 3. Exact spatial hypo-kernel geometric stress derivative of vol * (R1 * sigHat * R1^T) * g_a:
+      //    d(J*sigma*g_a) = J * [ D_c:sym(L) + tr(L)*sigma - sigma*L^T + Omega*sigma - sigma*Omega ] * g_a
+      //    where Omega = 0.5*(L - L^T). In 1D uniaxial compression tr(L)*sigma - sigma*L^T = 0 exactly!
+      if (!par.smallKin) {
+        double trLGeo = 0.0;
+        for (int i = 0; i < nd; i++) trLGeo += L[3 * i + i];
+        double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+        for (int i = 0; i < nd; i++)
+          for (int j = 0; j < nd; j++) W[3 * i + j] = 0.5 * (L[3 * i + j] - L[3 * j + i]);
+        for (int i = 0; i < nd; i++)
+          for (int j = 0; j < nd; j++) {
+            double s = trLGeo * sg[3 * i + j];
+            for (int l = 0; l < nd; l++) {
+              s += W[3 * i + l] * sg[3 * l + j]
+                 - sg[3 * i + l] * W[3 * l + j]
+                 - sg[3 * i + l] * L[3 * j + l];
+            }
+            Stilde[3 * i + j] += s;
+          }
+      }
+
+      // 4. Exact F-bar anti-locking tangent (matches LadrunoMPMPoint::addFbarTangent in O(n_s))
+      if (avg) {
+        const int c0 = pCornerOff[p];
+        double Lhat[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+        for (int q = 0; q < nc; q++) {
+          const int base = nd * pCorners[c0 + q];
+          const double *gh = &linCornerGHat[(size_t)(c0 + q) * nd];
+          for (int i = 0; i < nd; i++) {
+            const double vi = isFixed[base + i] ? 0.0 : vIn[base + i];
+            for (int j = 0; j < nd; j++) Lhat[3 * i + j] += vi * gh[j];
+          }
+        }
+        double Qv[6] = {0}, Q[9] = {0}, qv[6] = {0}, sScal = 0.0, pbar = 0.0;
+        for (int r = 0; r < nvv; r++) {
+          double t = 0.0;
+          for (int c = 0; c < nd; c++) t += Dc[nvv * r + c];
+          Qv[r] = t;
+        }
+        for (int c = 0; c < nvv; c++) {
+          double t = 0.0;
+          for (int r = 0; r < nd; r++) t += Dc[nvv * r + c];
+          qv[c] = t / nd;
+        }
+        for (int c = 0; c < nd; c++) sScal += qv[c];
+        sScal /= nd;
+        mf_detail::voigtToTensor3x3(nd, Qv, Q);
+        for (int k = 0; k < 9; k++) Q[k] = (Q[k] + 2.0 * sg[k]) / nd;
+        for (int i = 0; i < nd; i++) pbar += sg[3 * i + i];
+        pbar /= nd;
+
+        double trL = 0.0, trLh = 0.0;
+        for (int i = 0; i < nd; i++) { trL += L[3 * i + i]; trLh += Lhat[3 * i + i]; }
+        const double alphaD = trLh - trL;
+
+        double qDotEv = 0.0;
+        for (int c = 0; c < nvv; c++) qDotEv += qv[c] * ev[c];
+        double LdotSig = 0.0;
+        for (int k = 0; k < nd; k++)
+          for (int m = 0; m < nd; m++) LdotSig += L[3 * k + m] * sg[3 * m + k];
+        const double betaOverV = qDotEv + (2.0 / nd) * LdotSig + (sScal + 2.0 * pbar / nd) * alphaD;
+        const double betaRow = vol * betaOverV;
+
+        for (int i = 0; i < nd; i++) {
+          for (int j = 0; j < nd; j++) {
+            Stilde[3 * i + j] += alphaD * Q[3 * i + j];
+            if (pbar != 0.0) Stilde[3 * i + j] += pbar * L[3 * j + i];
+          }
+          Stilde[3 * i + i] -= betaOverV;
+        }
+        for (int q = 0; q < nc; q++) {
+          const int base = nd * pCorners[c0 + q];
+          const double *gh = &linCornerGHat[(size_t)(c0 + q) * nd];
+          for (int i = 0; i < nd; i++) {
+            double fc = betaRow * gh[i];
+            if (pbar != 0.0) {
+              double t = 0.0;
+              for (int k = 0; k < nd; k++) t += Lhat[3 * k + i] * gh[k];
+              fc -= vol * pbar * t;
+            }
+            fLocal[base + i] += fc;
+          }
+        }
+      }
+
+      // 5. Scatter vol * Stilde to support nodes
+      if (!useOdd) {
+        if (par.smallKin) {
+          for (int k = k0; k < k1; k++) {
+            const int base = nd * pLoc[k];
+            const double *dw = &pdW[nd * k];
+            for (int i = 0; i < nd; i++) {
+              double s = 0.0;
+              for (int j = 0; j < nd; j++) s += Stilde[3 * i + j] * dw[j];
+              fLocal[base + i] += vol * s;
+            }
+          }
+        } else {
+          // Pull back P_tilde = vol * Stilde * Fi^T once per particle!
+          double Ptilde[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+          for (int i = 0; i < nd; i++)
+            for (int K = 0; K < nd; K++) {
+              double s = 0.0;
+              for (int j = 0; j < nd; j++) s += Stilde[3 * i + j] * Fi[nd * K + j];
+              Ptilde[3 * i + K] = vol * s;
+            }
+          for (int k = k0; k < k1; k++) {
+            const int base = nd * pLoc[k];
+            const double *dw = &pdW[nd * k];
+            for (int i = 0; i < nd; i++) {
+              double s = 0.0;
+              for (int K = 0; K < nd; K++) s += Ptilde[3 * i + K] * dw[K];
+              fLocal[base + i] += s;
+            }
+          }
+        }
+      } else {
+        for (int k = k0; k < k1; k++) {
+          const int base = nd * pLoc[k];
+          for (int i = 0; i < nd; i++) {
+            const double *dsi = &pdSc[(nd * k + i) * nd];
+            double s = 0.0;
+            if (par.smallKin) {
+              for (int j = 0; j < nd; j++) s += Stilde[3 * i + j] * dsi[j];
+            } else {
+              for (int j = 0; j < nd; j++) {
+                double gij = 0.0;
+                for (int K = 0; K < nd; K++) gij += dsi[K] * Fi[nd * K + j];
+                s += Stilde[3 * i + j] * gij;
+              }
+            }
+            fLocal[base + i] += vol * s;
+          }
+        }
+      }
+    };
+
+#ifdef _OPENMP
+    if (cfg.useOpenMP && N >= 64) {
+      int nThreads = omp_get_max_threads();
+      std::vector<std::vector<double>> fTls(nThreads, std::vector<double>(nDof, 0.0));
+      #pragma omp parallel
+      {
+        const int tid = omp_get_thread_num();
+        auto &fl = fTls[tid];
+        #pragma omp for schedule(static)
+        for (int p = 0; p < N; p++) matVecOneParticle(p, fl);
+      }
+      for (int t = 0; t < nThreads; t++)
+        for (int dof = 0; dof < nDof; dof++) fLin[dof] += fTls[t][dof];
+    } else
+#endif
+    {
+      for (int p = 0; p < N; p++) matVecOneParticle(p, fLin);
+    }
+
+    Jv.resize(nDof);
+    for (int i = 0; i < nAct; i++) {
+      const double diagNodal = ghostNode[i] + mNode[i] * inertDiagFac;
+      for (int a = 0; a < nd; a++) {
+        const int dof = nd * i + a;
+        Jv[dof] = isFixed[dof] ? 0.0 : (fLin[dof] + diagNodal * vIn[dof]);
+      }
+    }
+    return true;
+  };
+
+  // Right preconditioner application: d x d nodal block-Jacobi (or scalar diagonal)
+  auto applyPrecond = [&](const std::vector<double> &vIn, std::vector<double> &zOut) {
+    if (useBlockPrecond) {
+      for (int i = 0; i < nAct; i++) {
+        const double *Binv = &blockInv[(size_t)nn * i];
+        const double *vi = &vIn[nd * i];
+        double *zi = &zOut[nd * i];
+        for (int a = 0; a < nd; a++) {
+          double s = 0.0;
+          for (int b = 0; b < nd; b++) s += Binv[nd * a + b] * vi[b];
+          zi[a] = s;
+        }
+      }
+    } else {
+      for (int dof = 0; dof < nDof; dof++) zOut[dof] = diagInv[dof] * vIn[dof];
+    }
+  };
+
   // ---- 3. Matrix-Free Inexact Newton + Restarted Right-Preconditioned GMRES ---
   std::vector<double> u(nDof, 0.0);
   for (int dof = 0; dof < nDof; dof++)
     if (isFixed[dof]) u[dof] = uPresc[dof];
 
   std::vector<double> g(nDof, 0.0);
-  if (evalResidual(u, g, false) != 0) {
+  if (evalResidual(u, g, /*saveTrial=*/hasExactTan) != 0) {
     for (int p = 0; p < N; p++) mats.revertToLastCommit(p);
     err = "matrix-free initial trial evaluation refused (det<=0, grid exit, or material refusal)";
     return -1;
   }
+  bool trialMatchesU = hasExactTan;
 
   const double r0 = mf_detail::vecNorm(g);
   double rCur = r0;
@@ -781,13 +1240,17 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
 
   bool converged = (rCur <= targetRes);
   std::vector<double> uPert(nDof), gPert(nDof), du(nDof), uTry(nDof), gTry(nDof);
+  bool stepUseTan = hasExactTan;
+  int slowTanCount = 0;
 
   for (int outer = 0; outer < cfg.maxNewton && !converged; outer++) {
     stats.newtonIters++;
     const double uNorm = mf_detail::vecNorm(u);
+    const double rPrev = rCur;
 
-    // Matrix-free JVP at current u: J(u) v ≈ (g(u + eps*v) - g(u)) / eps
-    auto jvp = [&](const std::vector<double> &v, std::vector<double> &Jv) -> bool {
+    // Finite-difference JVP fallback/cross-check: J(u) v ≈ (g(u + eps*v) - g(u)) / eps
+    auto fdJvp = [&](const std::vector<double> &v, std::vector<double> &Jv) -> bool {
+      trialMatchesU = false;
       const double vn = mf_detail::vecNorm(v);
       if (!(vn > 1e-30)) { Jv.assign(nDof, 0.0); return true; }
       double eps = 1e-7 * (1.0 + uNorm) / vn;
@@ -813,131 +1276,172 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     eta = std::min(eta, 0.5);
     const double targetLin = eta * rCur;
 
-    // Solve J(u) du = -g via right-preconditioned restarted GMRES(m) with z = D^{-1} v
-    du.assign(nDof, 0.0);
-    std::vector<double> rLin(nDof);
-    for (int dof = 0; dof < nDof; dof++) rLin[dof] = -g[dof];
-    double linNorm = rCur;
-    bool jvpFailed = false;
+    // Solve J(u) du = -g via right-preconditioned restarted GMRES(m)
+    auto solveLinear = [&](bool useTan) -> bool {
+      if (useTan) {
+        if (!trialMatchesU) {
+          if (evalResidual(u, g, /*saveTrial=*/true) != 0) return false;
+          trialMatchesU = true;
+        }
+        if (!buildLinearization()) return false;
+      }
+      du.assign(nDof, 0.0);
+      std::vector<double> rLin(nDof);
+      for (int dof = 0; dof < nDof; dof++) rLin[dof] = -g[dof];
+      double linNorm = rCur;
+      bool jvpFailed = false;
 
-    const int mMax = std::max(1, std::min(cfg.gmresRestart, nDof));
-    for (int rst = 0; rst < cfg.maxRestarts && linNorm > targetLin && !jvpFailed; rst++) {
-      std::vector<std::vector<double>> V(mMax + 1, std::vector<double>(nDof, 0.0));
-      std::vector<std::vector<double>> Z(mMax, std::vector<double>(nDof, 0.0));
-      std::vector<double> H((size_t)(mMax + 1) * mMax, 0.0);
-      std::vector<double> cs(mMax, 0.0), sn(mMax, 0.0), e1(mMax + 1, 0.0);
+      const int mMax = std::max(1, std::min(cfg.gmresRestart, nDof));
+      for (int rst = 0; rst < cfg.maxRestarts && linNorm > targetLin && !jvpFailed; rst++) {
+        std::vector<std::vector<double>> V(mMax + 1, std::vector<double>(nDof, 0.0));
+        std::vector<std::vector<double>> Z(mMax, std::vector<double>(nDof, 0.0));
+        std::vector<double> H((size_t)(mMax + 1) * mMax, 0.0);
+        std::vector<double> cs(mMax, 0.0), sn(mMax, 0.0), e1(mMax + 1, 0.0);
 
-      for (int dof = 0; dof < nDof; dof++) V[0][dof] = rLin[dof] / linNorm;
-      e1[0] = linNorm;
+        for (int dof = 0; dof < nDof; dof++) V[0][dof] = rLin[dof] / linNorm;
+        e1[0] = linNorm;
 
-      int mUsed = 0;
-      std::vector<double> w(nDof);
-      for (int j = 0; j < mMax; j++) {
-        // Right preconditioner z_j = D^{-1} v_j
-        for (int dof = 0; dof < nDof; dof++) Z[j][dof] = diagInv[dof] * V[j][dof];
-        if (!jvp(Z[j], w)) { jvpFailed = true; break; }
-        stats.krylovIters++;
+        int mUsed = 0;
+        std::vector<double> w(nDof);
+        for (int j = 0; j < mMax; j++) {
+          applyPrecond(V[j], Z[j]);
+          const bool ok = useTan ? tangentMatVec(Z[j], w) : fdJvp(Z[j], w);
+          if (!ok) { jvpFailed = true; break; }
+          stats.krylovIters++;
 
-        // 2-pass Modified Gram-Schmidt for tight numerical orthogonality
-        for (int pass = 0; pass < 2; pass++) {
-          for (int i = 0; i <= j; i++) {
-            const double hij = mf_detail::vecDot(w, V[i]);
-            H[(size_t)i * mMax + j] += hij;
-            for (int dof = 0; dof < nDof; dof++) w[dof] -= hij * V[i][dof];
+          // 2-pass Modified Gram-Schmidt for tight numerical orthogonality
+          for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i <= j; i++) {
+              const double hij = mf_detail::vecDot(w, V[i]);
+              H[(size_t)i * mMax + j] += hij;
+              for (int dof = 0; dof < nDof; dof++) w[dof] -= hij * V[i][dof];
+            }
           }
-        }
-        const double hNext = mf_detail::vecNorm(w);
-        H[(size_t)(j + 1) * mMax + j] = hNext;
-        if (hNext > 1e-30) {
-          const double invH = 1.0 / hNext;
-          for (int dof = 0; dof < nDof; dof++) V[j + 1][dof] = w[dof] * invH;
+          const double hNext = mf_detail::vecNorm(w);
+          H[(size_t)(j + 1) * mMax + j] = hNext;
+          if (hNext > 1e-30) {
+            const double invH = 1.0 / hNext;
+            for (int dof = 0; dof < nDof; dof++) V[j + 1][dof] = w[dof] * invH;
+          }
+
+          // Apply previous Givens rotations to column j
+          for (int i = 0; i < j; i++) {
+            const double h1 = H[(size_t)i * mMax + j];
+            const double h2 = H[(size_t)(i + 1) * mMax + j];
+            H[(size_t)i * mMax + j]       =  cs[i] * h1 + sn[i] * h2;
+            H[(size_t)(i + 1) * mMax + j] = -sn[i] * h1 + cs[i] * h2;
+          }
+          // Compute new Givens rotation to zero H(j+1, j)
+          const double hjj = H[(size_t)j * mMax + j];
+          const double hj1 = H[(size_t)(j + 1) * mMax + j];
+          const double denom = std::hypot(hjj, hj1);
+          if (denom > 1e-30) {
+            cs[j] = hjj / denom;
+            sn[j] = hj1 / denom;
+          } else {
+            cs[j] = 1.0; sn[j] = 0.0;
+          }
+          H[(size_t)j * mMax + j]       = cs[j] * hjj + sn[j] * hj1;
+          H[(size_t)(j + 1) * mMax + j] = 0.0;
+          const double g1 = e1[j];
+          e1[j]     =  cs[j] * g1;
+          e1[j + 1] = -sn[j] * g1;
+
+          mUsed = j + 1;
+          linNorm = std::fabs(e1[j + 1]);
+          if (linNorm <= targetLin || hNext <= 1e-15 * rCur) break;
         }
 
-        // Apply previous Givens rotations to column j
-        for (int i = 0; i < j; i++) {
-          const double h1 = H[(size_t)i * mMax + j];
-          const double h2 = H[(size_t)(i + 1) * mMax + j];
-          H[(size_t)i * mMax + j]       =  cs[i] * h1 + sn[i] * h2;
-          H[(size_t)(i + 1) * mMax + j] = -sn[i] * h1 + cs[i] * h2;
-        }
-        // Compute new Givens rotation to zero H(j+1, j)
-        const double hjj = H[(size_t)j * mMax + j];
-        const double hj1 = H[(size_t)(j + 1) * mMax + j];
-        const double denom = std::hypot(hjj, hj1);
-        if (denom > 1e-30) {
-          cs[j] = hjj / denom;
-          sn[j] = hj1 / denom;
-        } else {
-          cs[j] = 1.0; sn[j] = 0.0;
-        }
-        H[(size_t)j * mMax + j]       = cs[j] * hjj + sn[j] * hj1;
-        H[(size_t)(j + 1) * mMax + j] = 0.0;
-        const double g1 = e1[j];
-        e1[j]     =  cs[j] * g1;
-        e1[j + 1] = -sn[j] * g1;
+        if (mUsed == 0) break;
+        std::vector<double> R((size_t)mUsed * mUsed, 0.0), y;
+        for (int i = 0; i < mUsed; i++)
+          for (int j = i; j < mUsed; j++) R[(size_t)i * mUsed + j] = H[(size_t)i * mMax + j];
+        if (!mf_detail::solveUpperTri(mUsed, R, e1, y)) break;
+        for (int j = 0; j < mUsed; j++)
+          for (int dof = 0; dof < nDof; dof++) du[dof] += y[j] * Z[j][dof];
 
-        mUsed = j + 1;
-        linNorm = std::fabs(e1[j + 1]);
-        if (linNorm <= targetLin || hNext <= 1e-15 * rCur) break;
+        if (linNorm <= targetLin || rst + 1 >= cfg.maxRestarts) break;
+        std::vector<double> Jdu;
+        const bool okR = useTan ? tangentMatVec(du, Jdu) : fdJvp(du, Jdu);
+        if (!okR) { jvpFailed = true; break; }
+        for (int dof = 0; dof < nDof; dof++) rLin[dof] = -g[dof] - Jdu[dof];
+        linNorm = mf_detail::vecNorm(rLin);
       }
+      return !jvpFailed && (mf_detail::vecNorm(du) > 0.0);
+    };
 
-      if (mUsed == 0) break;
-      // Extract compact mUsed x mUsed upper triangular R
-      std::vector<double> R((size_t)mUsed * mUsed, 0.0), y;
-      for (int i = 0; i < mUsed; i++)
-        for (int j = i; j < mUsed; j++) R[(size_t)i * mUsed + j] = H[(size_t)i * mMax + j];
-      if (!mf_detail::solveUpperTri(mUsed, R, e1, y)) break;
-      for (int j = 0; j < mUsed; j++)
-        for (int dof = 0; dof < nDof; dof++) du[dof] += y[j] * Z[j][dof];
-
-      if (linNorm <= targetLin || rst + 1 >= cfg.maxRestarts) break;
-      // Recompute true linear residual rLin = -g - J*du for clean restart
-      std::vector<double> Jdu;
-      if (!jvp(du, Jdu)) { jvpFailed = true; break; }
-      for (int dof = 0; dof < nDof; dof++) rLin[dof] = -g[dof] - Jdu[dof];
-      linNorm = mf_detail::vecNorm(rLin);
-    }
-
-    if (jvpFailed || !(mf_detail::vecNorm(du) > 0.0)) {
-      for (int p = 0; p < N; p++) mats.revertToLastCommit(p);
-      err = "matrix-free JFNK-GMRES linear solve failed";
-      return -1;
-    }
-
-    // Backtracking line search on nonlinear residual norm (halving on trial refusal too)
-    double alpha = 1.0;
-    bool accepted = false;
-    for (int ls = 0; ls < 12; ls++) {
-      for (int dof = 0; dof < nDof; dof++)
-        uTry[dof] = isFixed[dof] ? uPresc[dof] : (u[dof] + alpha * du[dof]);
-      if (evalResidual(uTry, gTry, false) == 0) {
-        const double rTry = mf_detail::vecNorm(gTry);
-        if (std::isfinite(rTry) && (rTry < (1.0 - 1e-4 * alpha) * rCur || rTry <= targetRes)) {
-          u.swap(uTry);
-          g.swap(gTry);
-          rCur = rTry;
-          accepted = true;
-          break;
-        }
-      }
-      alpha *= 0.5;
-    }
-    if (!accepted) {
-      // Allow a mild non-monotone Newton step (handles large-rotation arc swing) if trial is valid
-      double aSmall = 0.25;
-      for (int ls = 0; ls < 5 && !accepted; ls++) {
+    auto tryLineSearch = [&](bool allowNonMonotone) -> bool {
+      double alpha = 1.0;
+      for (int ls = 0; ls < 12; ls++) {
         for (int dof = 0; dof < nDof; dof++)
-          uTry[dof] = isFixed[dof] ? uPresc[dof] : (u[dof] + aSmall * du[dof]);
-        if (evalResidual(uTry, gTry, false) == 0) {
+          uTry[dof] = isFixed[dof] ? uPresc[dof] : (u[dof] + alpha * du[dof]);
+        if (evalResidual(uTry, gTry, /*saveTrial=*/hasExactTan) == 0) {
           const double rTry = mf_detail::vecNorm(gTry);
-          if (std::isfinite(rTry) && rTry < 5.0 * rCur) {
-            u.swap(uTry); g.swap(gTry); rCur = rTry; accepted = true;
-            stats.nonMonotoneSteps++;
+          if (std::isfinite(rTry) && (rTry < (1.0 - 1e-4 * alpha) * rCur || rTry <= targetRes)) {
+            u.swap(uTry);
+            g.swap(gTry);
+            rCur = rTry;
+            trialMatchesU = hasExactTan;
+            return true;
           }
         }
-        aSmall *= 0.5;
+        alpha *= 0.5;
       }
+      if (allowNonMonotone) {
+        double aSmall = 0.25;
+        for (int ls = 0; ls < 5; ls++) {
+          for (int dof = 0; dof < nDof; dof++)
+            uTry[dof] = isFixed[dof] ? uPresc[dof] : (u[dof] + aSmall * du[dof]);
+          if (evalResidual(uTry, gTry, /*saveTrial=*/hasExactTan) == 0) {
+            const double rTry = mf_detail::vecNorm(gTry);
+            if (std::isfinite(rTry) && rTry < 5.0 * rCur) {
+              u.swap(uTry); g.swap(gTry); rCur = rTry;
+              trialMatchesU = hasExactTan;
+              stats.nonMonotoneSteps++;
+              return true;
+            }
+          }
+          aSmall *= 0.5;
+        }
+      }
+      trialMatchesU = false;
+      return false;
+    };
+
+    bool accepted = false;
+    if (stepUseTan) {
+      if (solveLinear(/*useTan=*/true)) {
+        accepted = tryLineSearch(/*allowNonMonotone=*/false);
+      }
+      // Automatic FD-JVP fallback if analytical/continuum tangent stalled line search
+      if (!accepted) {
+        stats.fdFallbackSteps++;
+        stepUseTan = false;
+        if (solveLinear(/*useTan=*/false)) {
+          accepted = tryLineSearch(/*allowNonMonotone=*/true);
+        }
+      } else if (rCur > targetRes) {
+        // Stagnation guard: if an approximate algorithmic tangent (e.g. ModifiedEuler SANISAND)
+        // contracts slowly twice in a row, polish the rest of this step with exact FD-JVP!
+        if (rCur > 0.35 * rPrev) {
+          slowTanCount++;
+          if (slowTanCount >= 2) {
+            stepUseTan = false;
+            stats.fdFallbackSteps++;
+          }
+        } else {
+          slowTanCount = 0;
+        }
+      }
+    } else {
+      if (!solveLinear(/*useTan=*/false)) {
+        for (int p = 0; p < N; p++) mats.revertToLastCommit(p);
+        err = "matrix-free JFNK-GMRES linear solve failed";
+        return -1;
+      }
+      accepted = tryLineSearch(/*allowNonMonotone=*/true);
     }
+
     if (!accepted) {
       for (int p = 0; p < N; p++) mats.revertToLastCommit(p);
       err = "matrix-free line search failed (trial refused or non-decreasing residual)";

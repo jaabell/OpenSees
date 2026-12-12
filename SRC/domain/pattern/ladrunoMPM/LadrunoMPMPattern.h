@@ -374,7 +374,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   bool                    useMatrixFree = false;   // Ladruno (opensees-NeDO Phase 1)
   ladruno_mpm::MFConfig   mfCfg;
   long                    mfNewtonTotal = 0, mfKrylovTotal = 0, mfResEvalsTotal = 0;
-  long                    mfNonMonotoneTotal = 0;
+  long                    mfMatVecsTotal = 0, mfFdFallbackTotal = 0, mfNonMonotoneTotal = 0;
   int                     mfLastActiveNodes = 0;
   bool                    masscutUser;     // `mpm massCutoff` given: wins in both modes
   double                  ghostGamma;      // < 0 exclude (phase 1), else ghost spring factor γ

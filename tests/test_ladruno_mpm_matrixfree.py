@@ -430,6 +430,42 @@ def test_material_statelessness_audit():
         assert s_diff < 1e-12 and d_diff < 1e-12, f"{name} ({nd}D) violated trial statelessness: {s_diff}, {d_diff}"
 
 
+def test_phase15_tangent_vs_fd_and_openmp():
+    """Phase 1.5 cross-check: verify -jvp tangent vs -jvp fd, -precond block vs diag,
+    and -openmp 1 parallel tangentMatVec agree to machine precision on 2D DP+fbar."""
+    def _run(jvp, pre, omp):
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        E, nu = 1.0e7, 0.3
+        K = E / (3.0 * (1.0 - 2.0 * nu)); G = E / (2.0 * (1.0 + nu))
+        ops.nDMaterial("DruckerPrager", 1, K, G, 2.0e4, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1900.0)
+        ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", 0.25, "-cells", 10, 6, "-basis", "bspline2")
+        ops.mpm("body", 1, "box", 0.0, 0.0, 2.5, 1.5, "-ppc", 2, "-mat", 1, "-rho", 1900.0)
+        ops.mpm("fix", "xmin", "x"); ops.mpm("fix", "xmax", "x"); ops.mpm("fix", "ymin", "xy")
+        ops.mpm("gravity", 0.0, -9.81); ops.mpm("massCutoff", 1.0e-6); ops.mpm("antiLocking", "fbar")
+        ops.mpm("gridvel", "foot", "box", 0.75, 1.49, 1.75, 1.51, "v", 0.0, -0.25)
+        ops.mpm("mode", "implicit", "-matrixFree")
+        ops.mpm("solver", "matrixFree", "-tol", 1e-10, "-newmark", 0.5, 0.25,
+                "-jvp", jvp, "-precond", pre, "-openmp", omp)
+        assert ops.mpm("analyze", 3, 0.02) == 0
+        return (
+            np.array(ops.mpm("particleData", "x"), dtype=float),
+            np.array(ops.mpm("particleData", "sig"), dtype=float),
+            ops.mpm("info", "mfResEvals"),
+            ops.mpm("info", "mfMatVecs"),
+        )
+
+    x_fd, s_fd, res_fd, mv_fd = _run("fd", "diag", 0)
+    assert mv_fd == 0 and res_fd > 100
+    for cfg in (("tangent", "diag", 0), ("tangent", "block", 0), ("tangent", "block", 1)):
+        x_t, s_t, res_t, mv_t = _run(*cfg)
+        dx = np.linalg.norm(x_t - x_fd) / max(np.linalg.norm(x_fd), 1.0)
+        ds = np.linalg.norm(s_t - s_fd) / max(np.linalg.norm(s_fd), 1.0)
+        print(f"[PASS Phase 1.5 {cfg}] dx={dx:.2e} ds={ds:.2e} resEvals={res_t} (vs FD {res_fd}) matVecs={mv_t}")
+        assert dx < 1e-11 and ds < 1e-9
+        assert mv_t > 0 and res_t < res_fd // 4
+
+
 if __name__ == "__main__":
     test_2d_elastic_transient_parity()
     test_2d_elastic_quasistatic_parity()
@@ -437,6 +473,7 @@ if __name__ == "__main__":
     test_refusals_and_conflicts()
     test_2d_dp_footing_fbar_parity()
     test_2d_staged_soil_parity()
+    test_phase15_tangent_vs_fd_and_openmp()
     test_material_statelessness_audit()
     test_3d_dp_parity_and_speedup()
     print("\nALL END-TO-END OPENSEESPY PARITY, AUDIT & 3D SPEEDUP TESTS PASSED!")

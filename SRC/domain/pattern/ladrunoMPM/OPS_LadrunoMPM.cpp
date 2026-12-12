@@ -1011,7 +1011,7 @@ int OPS_LadrunoMPM(void)
   if (sub == "solver") {
     const std::string s = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "";
     if (s != "direct" && s != "matrixFree")
-      return fail("solver direct|matrixFree [-tol t] [-maxIter n] [-krylov m] [-restarts r] [-newmark g b] [-openmp 0|1]");
+      return fail("solver direct|matrixFree [-tol t] [-maxIter n] [-krylov m] [-restarts r] [-newmark g b] [-jvp tangent|fd] [-precond block|diag] [-openmp 0|1]");
     ladruno_mpm::MFConfig cfg = h->matrixFreeConfig();
     while (OPS_GetNumRemainingInputArgs() > 0) {
       const std::string opt = OPS_GetString();
@@ -1029,6 +1029,18 @@ int OPS_LadrunoMPM(void)
         cfg.newmarkGamma = gb[0];
         cfg.newmarkBeta  = gb[1];
         cfg.newmarkExplicit = true;
+      } else if (opt == "-jvp") {
+        if (OPS_GetNumRemainingInputArgs() < 1) return fail("solver -jvp tangent|fd");
+        const std::string m = OPS_GetString();
+        if (m == "tangent") cfg.useExactTangent = true;
+        else if (m == "fd") cfg.useExactTangent = false;
+        else return fail("solver -jvp expects tangent or fd");
+      } else if (opt == "-precond") {
+        if (OPS_GetNumRemainingInputArgs() < 1) return fail("solver -precond block|diag");
+        const std::string m = OPS_GetString();
+        if (m == "block") cfg.useBlockJacobi = true;
+        else if (m == "diag") cfg.useBlockJacobi = false;
+        else return fail("solver -precond expects block or diag");
       } else if (opt == "-openmp") {
         int flag = 0;
         if (!readInt(flag)) return fail("solver -openmp 0|1");

@@ -336,6 +336,12 @@ class MaterialPoints {
     Cdiag[0] = Cdiag[1] = Cdiag[2] = M;
     Cdiag[3] = Cdiag[4] = Cdiag[5] = 0.35 * M;
   }
+  // Ladruno (opensees-NeDO Phase 1.5): full row-major nv x nv current algorithmic tangent
+  // at particle p's last trial strain (3x3 in 2D, 6x6 in 3D) for exact matrix-free J*v.
+  // Returns false if not implemented (matrix-free engine falls back cleanly to FD-JVP).
+  virtual bool   getTangent(int p, double *Dmat) const { (void)p; (void)Dmat; return false; }
+  // Full row-major nv x nv initial elastic tangent for O(P) d x d nodal block-Jacobi.
+  virtual bool   getInitialTangent(int p, double *D0) const { (void)p; (void)D0; return false; }
   // True only when setTrialStrain(p, ...) is safe for concurrent calls on distinct p.
   virtual bool   threadSafe() const { return false; }
 };
