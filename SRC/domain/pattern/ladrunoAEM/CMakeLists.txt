@@ -12,10 +12,12 @@
 target_sources(OPS_Domain
     PRIVATE
     LadrunoAEMPattern.cpp
+    LadrunoAEMPattern3D.cpp
     LadrunoAEMIO.cpp
     OPS_LadrunoAEM.cpp
     PUBLIC
     LadrunoAEMPattern.h
+    LadrunoAEMPattern3D.h
     LadrunoAEMIO.h
 )
 

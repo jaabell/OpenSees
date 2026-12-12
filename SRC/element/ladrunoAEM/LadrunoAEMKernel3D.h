@@ -392,6 +392,8 @@ struct RebarSpring3D {
 };
 
 struct Interface3DData {
+  int bi = -1;
+  int bj = -1;
   // Initial face orthonormal basis R0 = [n0, t1_0, t2_0] stored row-major:
   //   n0   = {R0[0], R0[3], R0[6]}
   //   t1_0 = {R0[1], R0[4], R0[7]}
@@ -399,6 +401,9 @@ struct Interface3DData {
   double R0[9] = {1.0, 0.0, 0.0,
                   0.0, 1.0, 0.0,
                   0.0, 0.0, 1.0};
+  // Undeformed world-space face quad corners [p0(3), p1(3), p2(3), p3(3)] for 3D visualization.
+  double faceQuad0[12] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                          0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
   double effectiveLength = 0.0;
   MatrixMat3D mat;
   std::vector<Spring3D> springs;
@@ -490,6 +495,16 @@ inline Interface3DData makeRectFaceInterface3D(
 
   if (n1 < 1 || n2 < 1 || !(width1 > 0.0) || !(width2 > 0.0) || !(L > 1.0e-12)) {
     return iface;
+  }
+
+  // Record the 4 CCW undeformed face corners for Contract 2 3D fracture rendering
+  const double hw1 = 0.5 * width1;
+  const double hw2 = 0.5 * width2;
+  const double qSigns[4][2] = {{-hw1, -hw2}, {hw1, -hw2}, {hw1, hw2}, {-hw1, hw2}};
+  for (int c = 0; c < 4; ++c) {
+    iface.faceQuad0[3 * c + 0] = faceCenter[0] + qSigns[c][0] * t1[0] + qSigns[c][1] * t2[0];
+    iface.faceQuad0[3 * c + 1] = faceCenter[1] + qSigns[c][0] * t1[1] + qSigns[c][1] * t2[1];
+    iface.faceQuad0[3 * c + 2] = faceCenter[2] + qSigns[c][0] * t1[2] + qSigns[c][1] * t2[2];
   }
 
   const double d1 = width1 / static_cast<double>(n1);
@@ -624,7 +639,8 @@ inline void evalSpring3D(
     const double dLoc[3],
     double fLoc[3],
     double dLocMat[9],
-    bool compressionContactAfterCut = true) {
+    bool compressionContactAfterCut = true,
+    double cutCompBarrierRatio = 0.0) {
   for (int i = 0; i < 9; ++i) {
     dLocMat[i] = 0.0;
   }
@@ -692,6 +708,31 @@ inline void evalSpring3D(
         dLocMat[6] = dTau_dEps[1] * areaOverL;
         dLocMat[7] = dTau_dGam[2] * areaOverL;
         dLocMat[8] = dTau_dGam[3] * areaOverL;
+      } else if (cutCompBarrierRatio > 0.0 && eps < 0.0) {
+        // Mode-F continuous solid-body compression barrier on cut springs while
+        // the parent interface is still bonded (zero upward force jump on cut).
+        const double epsOnset = (sp.trial.eps_max_c > 0.0)
+            ? std::min(sp.trial.eps_max_c, 2.5 * mat.eps_cu)
+            : 0.0;
+        const double eOver = (-eps) - epsOnset;
+        if (eOver > 0.0) {
+          const double eBar = cutCompBarrierRatio * mat.E;
+          const double sig = -eBar * eOver;
+          sp.trial.sig_c = sig;
+          sp.trial.tau1_c = 0.0;
+          sp.trial.tau2_c = 0.0;
+          fLoc[0] = sig * sp.area;
+          fLoc[1] = 0.0;
+          fLoc[2] = 0.0;
+          dLocMat[0] = eBar * areaOverL;
+        } else {
+          sp.trial.sig_c = 0.0;
+          sp.trial.tau1_c = 0.0;
+          sp.trial.tau2_c = 0.0;
+          fLoc[0] = 0.0;
+          fLoc[1] = 0.0;
+          fLoc[2] = 0.0;
+        }
       } else {
         sp.trial.sig_c = 0.0;
         sp.trial.tau1_c = 0.0;
@@ -711,6 +752,9 @@ inline void evalSpring3D(
         ? (mixedSepDisp >= wSepEff)
         : ((mixedSepDisp * invL) >= mat.eps_sep);
     if (sepReached || (-eps) >= 2.5 * mat.eps_cu) {
+      if ((-eps) >= 2.5 * mat.eps_cu && sp.trial.eps_max_c < 2.5 * mat.eps_cu) {
+        sp.trial.eps_max_c = 2.5 * mat.eps_cu;
+      }
       emitCutConcrete();
       return;
     }
@@ -898,6 +942,12 @@ inline void evalSpring3D(
       fLoc[1] = 0.0;
       fLoc[2] = 0.0;
       dLocMat[0] = kn;
+    } else if (cutCompBarrierRatio > 0.0 && dn < 0.0) {
+      const double kBar = cutCompBarrierRatio * kn;
+      fLoc[0] = kBar * dn;
+      fLoc[1] = 0.0;
+      fLoc[2] = 0.0;
+      dLocMat[0] = kBar;
     } else {
       fLoc[0] = 0.0;
       fLoc[1] = 0.0;
@@ -1178,15 +1228,23 @@ inline void interfaceResidualAndTangent3D(
     const double uj[3],
     const Versor& qj,
     double fOut[12],
-    double kOut[144],
+    double* kOut,
     bool includeKg = true,
     bool symmetrizeK = false,
-    bool compressionContactAfterCut = true) {
+    bool compressionContactAfterCut = true,
+    double cutCompBarrierRatio = 0.0) {
   for (int i = 0; i < 12; ++i) {
     fOut[i] = 0.0;
   }
-  for (int i = 0; i < 144; ++i) {
-    kOut[i] = 0.0;
+  const bool wantK = (kOut != nullptr);
+  const bool doKg = wantK && includeKg;
+  if (wantK) {
+    for (int i = 0; i < 144; ++i) {
+      kOut[i] = 0.0;
+    }
+  }
+  if (iface.separated && !compressionContactAfterCut) {
+    return;
   }
 
   double Ri[9];
@@ -1242,7 +1300,7 @@ inline void interfaceResidualAndTangent3D(
   // Inverse exponential differentials for delta(w) = -T_R^{-1} dtheta_i + T_L^{-1} dtheta_j
   double dLogL[9];
   double dLogR[9];
-  if (includeKg) {
+  if (doKg) {
     dLogSO3(w, true, dLogL);
     dLogSO3(w, false, dLogR);
   }
@@ -1259,6 +1317,26 @@ inline void interfaceResidualAndTangent3D(
                               const double Dloc[9]) {
     double fg[3];
     mat3Vec(Qframe, fLoc, fg);
+
+    if (!wantK) {
+      // Forces-only explicit fast path: exact B^T fLoc without forming B or K_M/K_G.
+      //   f_ui = -fg,  f_uj = +fg
+      //   f_ti = -(r1 x fg) - Hi^T (dp x fg)
+      //   f_tj = +(r2 x fg) - Hj^T (dp x fg)
+      double r1xf[3], r2xf[3], ms[3], msi[3], msj[3];
+      cross3(r1, fg, r1xf);
+      cross3(r2, fg, r2xf);
+      cross3(dp, fg, ms);
+      mat3Vec(HiT, ms, msi);
+      mat3Vec(HjT, ms, msj);
+      for (int c = 0; c < 3; ++c) {
+        fOut[0 + c] -= fg[c];
+        fOut[3 + c] += -r1xf[c] - msi[c];
+        fOut[6 + c] += fg[c];
+        fOut[9 + c] +=  r2xf[c] - msj[c];
+      }
+      return;
+    }
 
     double Sr1[9];
     double Sr2[9];
@@ -1327,7 +1405,7 @@ inline void interfaceResidualAndTangent3D(
       }
     }
 
-    if (includeKg) {
+    if (doKg) {
       double ms[3];
       cross3(dp, fg, ms);
       mTot[0] += ms[0];
@@ -1410,7 +1488,7 @@ inline void interfaceResidualAndTangent3D(
     // --- Matrix springs ---
     for (size_t s = 0; s < iface.springs.size(); ++s) {
       Spring3D& sp = iface.springs[s];
-      if (sp.state.cut && !compressionContactAfterCut) {
+      if (sp.state.cut && !compressionContactAfterCut && !(cutCompBarrierRatio > 0.0)) {
         sp.trial = sp.state;
         continue;
       }
@@ -1432,7 +1510,8 @@ inline void interfaceResidualAndTangent3D(
 
       double fLoc[3];
       double Dloc[9];
-      evalSpring3D(iface.mat, sp, dLoc, fLoc, Dloc, compressionContactAfterCut);
+      evalSpring3D(
+          iface.mat, sp, dLoc, fLoc, Dloc, compressionContactAfterCut, cutCompBarrierRatio);
       scatterOneSpring(Qmid, r1, r2, dp, fLoc, Dloc);
     }
   }
@@ -1472,7 +1551,7 @@ inline void interfaceResidualAndTangent3D(
     }
   }
 
-  if (includeKg) {
+  if (doKg) {
     // 4) Interface-wide variation of H_a^T acting on total spring couple mTot
     double wxm[3];
     cross3(w, mTot, wxm);
@@ -1500,7 +1579,7 @@ inline void interfaceResidualAndTangent3D(
     addBlock3x3(kOut, 9, 9, dTj, -1.0);
   }
 
-  if (symmetrizeK) {
+  if (wantK && symmetrizeK) {
     for (int r = 0; r < 12; ++r) {
       for (int c = r + 1; c < 12; ++c) {
         const double avg = 0.5 * (kOut[r * 12 + c] + kOut[c * 12 + r]);

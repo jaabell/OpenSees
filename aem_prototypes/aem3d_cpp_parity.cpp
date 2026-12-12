@@ -5,6 +5,7 @@
 // tumbling, and Ibrahimbegovic §8.4 G_f mesh objectivity + snap-back guard.
 
 #include "../SRC/element/ladrunoAEM/LadrunoAEMKernel3D.h"
+#include "../SRC/domain/aem/LadrunoAEMContact3DKernel.h"
 
 #include <cmath>
 #include <cstdio>
@@ -552,10 +553,144 @@ int main() {
     }
   }
 
+  // Test 7: Phase 4c — 3D forces-only fast path & ContactEngine3D (SAT 4-pt manifold,
+  //         zero-energy separation handoff, 3D ground rebound r = 1/sqrt(n)).
+  {
+    using namespace LadrunoAEMContact3DKernel;
+
+    // 7a) Forces-only fast path (kOut == nullptr) matches full path to 1e-14
+    const double ciF[3] = {0.0, 0.0, 0.0};
+    const double cjF[3] = {0.4, 0.0, 0.0};
+    const double fcF[3] = {0.2, 0.0, 0.0};
+    const double n0F[3] = {1.0, 0.0, 0.0};
+    const double t1F[3] = {0.0, 1.0, 0.0};
+    MatrixMat3D mF;
+    mF.kind = MAT3D_ELASTIC;
+    mF.E = 25.0e9;
+    mF.G = 10.4e9;
+    Interface3DData ifF = makeRectFaceInterface3D(ciF, cjF, fcF, n0F, t1F, 0.4, 0.4, 3, 3, mF);
+    const double uiF[3] = {0.01, -0.02, 0.015};
+    const double ujF[3] = {0.03, 0.04, -0.01};
+    const double thI[3] = {0.35, -0.45, 0.60};
+    const double thJ[3] = {-0.25, 0.70, -0.50};
+    const Versor qiF = versorFromVec(thI);
+    const Versor qjF = versorFromVec(thJ);
+    double fFull[12], kFull[144], fFast[12];
+    interfaceResidualAndTangent3D(ifF, uiF, qiF, ujF, qjF, fFull, kFull, true, false, false);
+    interfaceResidualAndTangent3D(ifF, uiF, qiF, ujF, qjF, fFast, nullptr, false, false, false);
+    double maxDiff = 0.0, maxRef = 0.0;
+    for (int i = 0; i < 12; ++i) {
+      maxDiff = std::max(maxDiff, std::fabs(fFast[i] - fFull[i]));
+      maxRef = std::max(maxRef, std::fabs(fFull[i]));
+    }
+    const double relFast = maxDiff / std::max(maxRef, 1.0);
+    std::printf("[Test 7a] 3D forces-only fast path rel diff = %.3e\n", relFast);
+    if (!(relFast < 1.0e-14)) ++failed;
+
+    // 7b) Aligned 3D cube-cube face impact -> 4-pt manifold, exact kn*delta, zero torque
+    BlockProxy3D cA = makeBoxBlockProxy3D(0, 0.2, 0.2, 0.2, 0.4, 0.4, 0.4, 2400.0, 20.0e9, 8.3e9, 0.0, 4.0);
+    BlockProxy3D cB = makeBoxBlockProxy3D(1, 0.6, 0.2, 0.2, 0.4, 0.4, 0.4, 2400.0, 20.0e9, 8.3e9, 0.0, 4.0);
+    std::vector<BlockProxy3D> pair3 = {cA, cB};
+    ContactEngine3D ce3;
+    ContactParams3D cp3;
+    cp3.nf = 1.0e-2;
+    cp3.sf = 0.0;
+    cp3.hasGround = false;
+    cp3.viscRatio = 0.0;
+    if (!ce3.configure(pair3, cp3)) ++failed;
+
+    const double pen = 0.005;
+    const double uPair[6] = {pen, 0.0, 0.0, 0.0, 0.0, 0.0};
+    const Versor qPair[2] = {Versor{}, Versor{}};
+    const double vPair[6] = {1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    const double wPair[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    double fCon3[12] = {};
+    std::unordered_set<uint64_t> emptyBond;
+    const int nMan3 = ce3.computeForces(pair3, uPair, qPair, vPair, wPair, 1.0e-4, emptyBond, fCon3, true);
+    const double expFn3 = cA.E_contact * cp3.nf * cA.charLen * pen;
+    const double torqueErr = std::max({std::fabs(fCon3[3]), std::fabs(fCon3[4]), std::fabs(fCon3[5])});
+    std::printf("[Test 7b] 3D cube-cube SAT: nMan=%d, FxA=%.1f (exp -%.1f), maxM=%.2e\n",
+                nMan3, fCon3[0], expFn3, torqueErr);
+    if (nMan3 != 4 || std::fabs(fCon3[0] + expFn3) / expFn3 > 1.0e-12 ||
+        std::fabs(fCon3[6] - expFn3) / expFn3 > 1.0e-12 || torqueErr > 1.0e-9) {
+      ++failed;
+    }
+
+    // 7c) Zero-energy bonded->separated handoff in 3D
+    ContactEngine3D ceSep3;
+    ceSep3.configure(pair3, cp3);
+    ceSep3.markPairJustSeparated(packPairKey3D(0, 1));
+    double fSep0[12] = {};
+    const int nSep0 = ceSep3.computeForces(pair3, uPair, qPair, vPair, wPair, 1.0e-4, emptyBond, fSep0, true);
+    const double uPair2[6] = {pen + 0.002, 0.0, 0.0, 0.0, 0.0, 0.0};
+    double fSep1[12] = {};
+    const int nSep1 = ceSep3.computeForces(pair3, uPair2, qPair, vPair, wPair, 1.0e-4, emptyBond, fSep1, true);
+    const double expInc3 = cA.E_contact * cp3.nf * cA.charLen * 0.002;
+    std::printf("[Test 7c] 3D separation handoff: n0=%d f0=%.2e, n1=%d Fx1=%.1f (exp -%.1f)\n",
+                nSep0, fSep0[0], nSep1, fSep1[0], expInc3);
+    if (nSep0 != 0 || std::fabs(fSep0[0]) > 1.0e-12 ||
+        nSep1 != 4 || std::fabs(fSep1[0] + expInc3) / expInc3 > 1.0e-12) {
+      ++failed;
+    }
+
+    // 7d) 3D ground drop & Walton-Braun rebound r = 1/sqrt(n) on Z-up plane z=0
+    BlockProxy3D dropB = makeBoxBlockProxy3D(0, 0.0, 0.0, 0.7, 0.4, 0.4, 0.4, 2400.0, 20.0e9, 8.3e9, 0.0, 4.0);
+    std::vector<BlockProxy3D> oneB = {dropB};
+    ContactEngine3D ceG;
+    ContactParams3D cpG;
+    cpG.nf = 2.0e-3;
+    cpG.sf = 0.0;
+    cpG.hasGround = true;
+    cpG.groundAxis = 2;
+    cpG.groundCoord = 0.0;
+    cpG.groundE = 20.0e9;
+    cpG.groundMu = 0.0;
+    cpG.groundReboundN = 4.0;
+    cpG.viscRatio = 0.0;
+    ceG.configure(oneB, cpG);
+
+    double uD[3] = {0.0, 0.0, 0.0};
+    Versor qD;
+    double vD[3] = {0.0, 0.0, 0.0};
+    double wD[3] = {0.0, 0.0, 0.0};
+    double fPrev[3] = {0.0, 0.0, -9.81 * dropB.mass};
+    const double dtG = 5.0e-5;
+    const double h0 = 0.5;
+    bool hitGround = false;
+    double zPeakRebound = 0.0;
+    for (int step = 0; step < 20000; ++step) {
+      double fCon[6] = {};
+      double vHalf[3] = {
+          vD[0] + 0.5 * dtG * fPrev[0] / dropB.mass,
+          vD[1] + 0.5 * dtG * fPrev[1] / dropB.mass,
+          vD[2] + 0.5 * dtG * fPrev[2] / dropB.mass};
+      uD[0] += dtG * vHalf[0];
+      uD[1] += dtG * vHalf[1];
+      uD[2] += dtG * vHalf[2];
+      const int nc = ceG.computeForces(oneB, uD, &qD, vHalf, wD, dtG, emptyBond, fCon, true);
+      if (nc > 0) hitGround = true;
+      double fNew[3] = {fCon[0], fCon[1], fCon[2] - 9.81 * dropB.mass};
+      vD[0] = vHalf[0] + 0.5 * dtG * fNew[0] / dropB.mass;
+      vD[1] = vHalf[1] + 0.5 * dtG * fNew[1] / dropB.mass;
+      vD[2] = vHalf[2] + 0.5 * dtG * fNew[2] / dropB.mass;
+      fPrev[0] = fNew[0]; fPrev[1] = fNew[1]; fPrev[2] = fNew[2];
+      const double zBot = (dropB.centroid0[2] + uD[2]) - 0.2;
+      if (hitGround && nc == 0 && vD[2] < 0.0 && zBot > zPeakRebound) {
+        zPeakRebound = zBot;
+        break;
+      }
+      if (hitGround && zBot > zPeakRebound) zPeakRebound = zBot;
+    }
+    const double rNum = std::sqrt(std::max(zPeakRebound, 0.0) / h0);
+    std::printf("[Test 7d] 3D Z-up ground rebound (n=4): h1/h0=%.4f, r_num=%.4f (exp 0.5000)\n",
+                zPeakRebound / h0, rNum);
+    if (std::fabs(rNum - 0.5) > 0.01) ++failed;
+  }
+
   if (failed != 0) {
     std::printf("FAILED: %d test(s)\n", failed);
     return 1;
   }
-  std::printf("ALL 6 C++ 3D SE(3) KERNEL PARITY TESTS PASSED!\n");
+  std::printf("ALL 7 C++ 3D SE(3) KERNEL & CONTACT PARITY TESTS PASSED!\n");
   return 0;
 }

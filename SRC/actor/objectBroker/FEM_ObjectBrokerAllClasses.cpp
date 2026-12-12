@@ -789,6 +789,7 @@
 #include "ladrunoPorousOverlay/LadrunoPorousOverlay.h"	// N. Mora-Bowen (Ladruno) ADR 73
 #include "ladrunoMPM/LadrunoMPMPattern.h"	// Ladruno WP-232f: the MPM host (mode-A restart)
 #include "ladrunoAEM/LadrunoAEMPattern.h"	// N. Mora-Bowen (Ladruno) AEM Mode-F explicit host
+#include "ladrunoAEM/LadrunoAEMPattern3D.h"	// N. Mora-Bowen (Ladruno) AEM Mode-F 3D SE(3) explicit host
 
 #include "Parameter.h"
 #include "ElementParameter.h"
@@ -2828,6 +2829,10 @@ FEM_ObjectBrokerAllClasses::getNewLoadPattern(int classTag)
 	// N. Mora-Bowen (Ladruno): Mode-F explicit AEM engine host.
 	case PATTERN_TAG_LadrunoAEM:
 	     return new LadrunoAEMPattern();
+
+	// N. Mora-Bowen (Ladruno): Mode-F explicit 3D SE(3) AEM engine host.
+	case PATTERN_TAG_LadrunoAEM3D:
+	     return new LadrunoAEMPattern3D();
 
 	default:
 	     opserr << "FEM_ObjectBrokerAllClasses::getPtrLoadPattern - ";

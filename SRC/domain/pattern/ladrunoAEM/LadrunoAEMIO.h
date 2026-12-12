@@ -34,6 +34,7 @@
 #include <vector>
 
 class LadrunoAEMPattern;
+class LadrunoAEMPattern3D;
 
 namespace ladruno_aem_io {
 
@@ -111,9 +112,11 @@ public:
     bool isConfigured(void) const;
     bool isOpen(void) const;
     int openStage(const LadrunoAEMPattern& pat, int step, double time, std::string& err);
+    int openStage3D(const LadrunoAEMPattern3D& pat, int step, double time, std::string& err);
     bool stageOpen(void) const;
     void closeStage(void);
     int writeOutput(int step, double time, const LadrunoAEMPattern& pat, std::string& err);
+    int writeOutput3D(int step, double time, const LadrunoAEMPattern3D& pat, std::string& err);
     int numOutputs(void) const;
     void flush(void);
     void flushIfDue(void);

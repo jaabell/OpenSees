@@ -24,6 +24,7 @@
 
 #include "LadrunoAEMIO.h"
 #include "LadrunoAEMPattern.h"
+#include "LadrunoAEMPattern3D.h"
 
 #include <algorithm>
 #include <chrono>
@@ -1039,6 +1040,230 @@ int AEMWriter::writeOutput(int step, double time, const LadrunoAEMPattern& pat, 
     return 0;
 }
 
+int AEMWriter::openStage3D(const LadrunoAEMPattern3D& pat, int step, double time, std::string& err)
+{
+    if (!impl_->configured) { err = "no output configured"; return -1; }
+    if (impl_->file < 0) {
+        if (!impl_->created) {
+            if (createAEMFile(impl_, err) < 0) return -1;
+        } else if (reopenAEMFile(impl_, err) < 0) {
+            return -1;
+        }
+    }
+    impl_->closeStage();
+    if (impl_->swmr) {
+        H5Fflush(impl_->file, H5F_SCOPE_GLOBAL);
+        H5Fclose(impl_->file);
+        impl_->file = -1;
+        impl_->swmr = false;
+        if (reopenAEMFile(impl_, err) < 0) return -1;
+    }
+
+    const auto& blks = pat.blocks();
+    const auto& ifcs = pat.interfaces();
+    impl_->nb = static_cast<hsize_t>(blks.size());
+    impl_->ni = static_cast<hsize_t>(ifcs.size());
+    const int cmp = impl_->cfg.compress;
+
+    std::stringstream ss;
+    ss << "MODEL_STAGE[" << impl_->nextStage << "]";
+    const std::string sname = ss.str();
+    hid_t st = H5Gcreate2(impl_->file, sname.c_str(), H5P_DEFAULT, impl_->gplist, H5P_DEFAULT);
+    if (st < 0) { err = "cannot create " + sname; return -1; }
+    impl_->nextStage++;
+
+    h5w::attribute::write(st, "STEP", step);
+    h5w::attribute::write(st, "TIME", time);
+    h5w::attribute::write(st, "KIND", std::string("transient"));
+    h5w::attribute::write(st, "EMPTY_PARTITION", 1);
+
+    hid_t model = H5Gcreate2(st, "MODEL", H5P_DEFAULT, impl_->gplist, H5P_DEFAULT);
+    hid_t res = H5Gcreate2(st, "RESULTS", H5P_DEFAULT, impl_->gplist, H5P_DEFAULT);
+    for (const char* g : {"ON_NODES", "ON_ELEMENTS", "ON_DOMAIN", "ON_REGIONS"}) {
+        H5Gclose(H5Gcreate2(res, g, H5P_DEFAULT, impl_->gplist, H5P_DEFAULT));
+    }
+    hid_t nodes = H5Gcreate2(model, "NODES", H5P_DEFAULT, impl_->gplist, H5P_DEFAULT);
+    const hsize_t dId[2] = {0, 1}, dCrd[2] = {0, 3};
+    H5Dclose(h5w::dataset::createEmpty(nodes, "ID", H5T_STD_I32LE, 2, dId));
+    H5Dclose(h5w::dataset::createEmpty(nodes, "COORDINATES", H5T_IEEE_F64LE, 2, dCrd));
+    H5Gclose(nodes);
+    H5Gclose(H5Gcreate2(model, "ELEMENTS", H5P_DEFAULT, impl_->gplist, H5P_DEFAULT));
+
+    // ---- MODEL/AEM_BLOCKS (3D) ---------------------------------------------
+    hid_t mb = H5Gcreate2(model, "AEM_BLOCKS", H5P_DEFAULT, impl_->gplist, H5P_DEFAULT);
+    std::vector<long long> bIds(blks.size()), vOffs(blks.size() + 1, 0);
+    std::vector<double> bCent(blks.size() * 3), bMass(blks.size()), bInert(blks.size() * 3);
+    std::vector<double> lVerts;
+    for (size_t i = 0; i < blks.size(); ++i) {
+        bIds[i] = blks[i].bid;
+        bCent[3 * i + 0] = blks[i].centroid0[0];
+        bCent[3 * i + 1] = blks[i].centroid0[1];
+        bCent[3 * i + 2] = blks[i].centroid0[2];
+        bMass[i] = blks[i].mass;
+        bInert[3 * i + 0] = blks[i].J0[0];
+        bInert[3 * i + 1] = blks[i].J0[1];
+        bInert[3 * i + 2] = blks[i].J0[2];
+        lVerts.insert(lVerts.end(), blks[i].localVerts.begin(), blks[i].localVerts.end());
+        vOffs[i + 1] = static_cast<long long>(lVerts.size() / 3);
+    }
+    bool ok = true;
+    const hsize_t dNb[1] = {impl_->nb};
+    const hsize_t dNb3[2] = {impl_->nb, 3};
+    const hsize_t dOff[1] = {impl_->nb + 1};
+    const hsize_t dLv[2] = {static_cast<hsize_t>(lVerts.size() / 3), 3};
+    ok = ok && writeStaticDS(mb, "ID", H5T_STD_I64LE, H5T_NATIVE_LLONG, 1, dNb, bIds.data(), cmp);
+    ok = ok && writeStaticDS(mb, "CENTROID0", H5T_IEEE_F64LE, H5T_NATIVE_DOUBLE, 2, dNb3, bCent.data(), cmp);
+    ok = ok && writeStaticDS(mb, "MASS", H5T_IEEE_F64LE, H5T_NATIVE_DOUBLE, 1, dNb, bMass.data(), cmp);
+    ok = ok && writeStaticDS(mb, "INERTIA", H5T_IEEE_F64LE, H5T_NATIVE_DOUBLE, 2, dNb3, bInert.data(), cmp);
+    ok = ok && writeStaticDS(mb, "VERTEX_OFFSETS", H5T_STD_I64LE, H5T_NATIVE_LLONG, 1, dOff, vOffs.data(), cmp);
+    ok = ok && writeStaticDS(mb, "LOCAL_VERTICES", H5T_IEEE_F64LE, H5T_NATIVE_DOUBLE, 2, dLv, lVerts.data(), cmp);
+    H5Gclose(mb);
+
+    // ---- MODEL/AEM_INTERFACES (3D, optional when ni == 0) ------------------
+    const hsize_t chunkB = 1;
+    if (impl_->ni > 0) {
+        hid_t mi = H5Gcreate2(model, "AEM_INTERFACES", H5P_DEFAULT, impl_->gplist, H5P_DEFAULT);
+        std::vector<long long> iIds(ifcs.size()), iPairs(ifcs.size() * 2);
+        std::vector<double> iQuads(ifcs.size() * 12);
+        std::vector<int> iNsp(ifcs.size());
+        for (size_t i = 0; i < ifcs.size(); ++i) {
+            iIds[i] = static_cast<long long>(i);
+            iPairs[2 * i + 0] = ifcs[i].bi;
+            iPairs[2 * i + 1] = ifcs[i].bj;
+            iNsp[i] = static_cast<int>(ifcs[i].springs.size());
+            for (int c = 0; c < 12; ++c) {
+                iQuads[12 * i + static_cast<size_t>(c)] = ifcs[i].faceQuad0[c];
+            }
+        }
+        const hsize_t dNi[1] = {impl_->ni};
+        const hsize_t dNi2[2] = {impl_->ni, 2};
+        const hsize_t dNi12[2] = {impl_->ni, 12};
+        ok = ok && writeStaticDS(mi, "ID", H5T_STD_I64LE, H5T_NATIVE_LLONG, 1, dNi, iIds.data(), cmp);
+        ok = ok && writeStaticDS(mi, "BLOCK_PAIRS", H5T_STD_I64LE, H5T_NATIVE_LLONG, 2, dNi2, iPairs.data(), cmp);
+        ok = ok && writeStaticDS(mi, "FACE_QUADS", H5T_IEEE_F64LE, H5T_NATIVE_DOUBLE, 2, dNi12, iQuads.data(), cmp);
+        ok = ok && writeStaticDS(mi, "NUM_SPRINGS", H5T_STD_I32LE, H5T_NATIVE_INT, 1, dNi, iNsp.data(), cmp);
+        H5Gclose(mi);
+    }
+
+    // ---- RESULTS/ON_AEM_BLOCKS (3D) ----------------------------------------
+    hid_t rb = H5Gcreate2(res, "ON_AEM_BLOCKS", H5P_DEFAULT, impl_->gplist, H5P_DEFAULT);
+    h5w::attribute::write(rb, "PARTITION_REDUCTION", std::string("NONE"));
+    const hsize_t tailDisp[2] = {impl_->nb, 6};
+    const hsize_t tailEnergy[1] = {4};
+    impl_->dsBStep = createExtensibleDS(rb, "STEP", H5T_STD_I32LE, 1, NULL, 256, 0);
+    impl_->dsBTime = createExtensibleDS(rb, "TIME", H5T_IEEE_F64LE, 1, NULL, 256, 0);
+    impl_->dsDisp = createExtensibleDS(rb, "DISPLACEMENT", H5T_IEEE_F64LE, 3, tailDisp, chunkB, cmp);
+    impl_->dsVel = createExtensibleDS(rb, "VELOCITY", H5T_IEEE_F64LE, 3, tailDisp, chunkB, cmp);
+    impl_->dsEnergy = createExtensibleDS(rb, "ENERGY", H5T_IEEE_F64LE, 2, tailEnergy, 256, cmp);
+    impl_->dsActCon = createExtensibleDS(rb, "ACTIVE_CONTACTS", H5T_STD_I32LE, 1, NULL, 256, 0);
+    if (impl_->dsDisp >= 0) h5w::attribute::write(impl_->dsDisp, "COMPONENTS", std::string("ux,uy,uz,rx,ry,rz"));
+    if (impl_->dsVel >= 0) h5w::attribute::write(impl_->dsVel, "COMPONENTS", std::string("vx,vy,vz,wx,wy,wz"));
+    if (impl_->dsEnergy >= 0) h5w::attribute::write(impl_->dsEnergy, "COMPONENTS", std::string("kinetic,internal,gravityWork,contactWork"));
+    H5Gclose(rb);
+
+    // ---- RESULTS/ON_AEM_INTERFACES (3D, optional when ni == 0) -------------
+    if (impl_->ni > 0) {
+        hid_t ri = H5Gcreate2(res, "ON_AEM_INTERFACES", H5P_DEFAULT, impl_->gplist, H5P_DEFAULT);
+        h5w::attribute::write(ri, "PARTITION_REDUCTION", std::string("NONE"));
+        const hsize_t tailI[1] = {impl_->ni};
+        impl_->dsIStep = createExtensibleDS(ri, "STEP", H5T_STD_I32LE, 1, NULL, 256, 0);
+        impl_->dsITime = createExtensibleDS(ri, "TIME", H5T_IEEE_F64LE, 1, NULL, 256, 0);
+        impl_->dsDamage = createExtensibleDS(ri, "DAMAGE", H5T_IEEE_F64LE, 2, tailI, chunkB, cmp);
+        impl_->dsSep = createExtensibleDS(ri, "SEPARATED", H5T_STD_U8LE, 2, tailI, chunkB, cmp);
+        H5Gclose(ri);
+    }
+
+    H5Gclose(res);
+    H5Gclose(model);
+    H5Gclose(st);
+
+    const bool ifaceOk = (impl_->ni == 0) || (impl_->dsDamage >= 0 && impl_->dsSep >= 0);
+    if (!ok || impl_->dsBStep < 0 || impl_->dsDisp < 0 || !ifaceOk) {
+        err = "cannot create 3D AEM datasets in " + sname;
+        impl_->closeStage();
+        return -1;
+    }
+
+    if (H5Fflush(impl_->file, H5F_SCOPE_GLOBAL) < 0 || H5Fstart_swmr_write(impl_->file) < 0) {
+        err = "cannot start SWMR writing on '" + impl_->cfg.path + "'";
+        impl_->closeStage();
+        return -1;
+    }
+    impl_->swmr = true;
+    impl_->lastFlush = std::chrono::steady_clock::now();
+    impl_->stage = true;
+    impl_->T = 0;
+    return 0;
+}
+
+int AEMWriter::writeOutput3D(int step, double time, const LadrunoAEMPattern3D& pat, std::string& err)
+{
+    if (!impl_->stage) { err = "no stage open"; return -1; }
+    const hsize_t t = impl_->T;
+    const hsize_t tailDisp[2] = {impl_->nb, 6};
+    const hsize_t tailEnergy[1] = {4};
+
+    std::vector<double> disp6, vel6;
+    if (pat.getBlockData("disp", -1, disp6) < 0 || pat.getBlockData("vel", -1, vel6) < 0) {
+        err = "failed to query 3D block disp/vel";
+        return -1;
+    }
+
+    const double energyRow[4] = {
+        pat.kineticEnergy(),
+        pat.internalEnergy(),
+        pat.gravityWork(),
+        pat.contactWork()
+    };
+    const int nCon = pat.lastContacts();
+
+    if (appendSlab(impl_->dsDisp, H5T_NATIVE_DOUBLE, 3, tailDisp, t, disp6.data()) < 0 ||
+        appendSlab(impl_->dsVel, H5T_NATIVE_DOUBLE, 3, tailDisp, t, vel6.data()) < 0 ||
+        appendSlab(impl_->dsEnergy, H5T_NATIVE_DOUBLE, 2, tailEnergy, t, energyRow) < 0 ||
+        appendSlab(impl_->dsActCon, H5T_NATIVE_INT, 1, NULL, t, &nCon) < 0) {
+        err = "failed to append 3D AEM block payload slabs";
+        return -1;
+    }
+
+    if (impl_->ni > 0) {
+        const hsize_t tailI[1] = {impl_->ni};
+        const auto& ifcs = pat.interfaces();
+        std::vector<double> dmg(ifcs.size(), 0.0);
+        std::vector<uint8_t> sep(ifcs.size(), 0);
+        for (size_t i = 0; i < ifcs.size(); ++i) {
+            dmg[i] = LadrunoAEMKernel3D::interfaceDamageRatio3D(ifcs[i]);
+            sep[i] = ifcs[i].separated ? 1 : 0;
+        }
+        if (appendSlab(impl_->dsDamage, H5T_NATIVE_DOUBLE, 2, tailI, t, dmg.data()) < 0 ||
+            appendSlab(impl_->dsSep, H5T_NATIVE_UINT8, 2, tailI, t, sep.data()) < 0) {
+            err = "failed to append 3D AEM interface payload slabs";
+            return -1;
+        }
+    }
+
+    if (H5Fflush(impl_->file, H5F_SCOPE_GLOBAL) < 0) {
+        err = "failed to flush before 3D STEP/TIME commit";
+        return -1;
+    }
+
+    if (appendSlab(impl_->dsBStep, H5T_NATIVE_INT, 1, NULL, t, &step) < 0 ||
+        appendSlab(impl_->dsBTime, H5T_NATIVE_DOUBLE, 1, NULL, t, &time) < 0) {
+        err = "failed to append 3D AEM block STEP/TIME axes";
+        return -1;
+    }
+    if (impl_->ni > 0) {
+        if (appendSlab(impl_->dsIStep, H5T_NATIVE_INT, 1, NULL, t, &step) < 0 ||
+            appendSlab(impl_->dsITime, H5T_NATIVE_DOUBLE, 1, NULL, t, &time) < 0) {
+            err = "failed to append 3D AEM interface STEP/TIME axes";
+            return -1;
+        }
+    }
+
+    impl_->T++;
+    flushIfDue();
+    return 0;
+}
+
 void AEMWriter::flush(void)
 {
     if (impl_->file >= 0) H5Fflush(impl_->file, H5F_SCOPE_GLOBAL);
@@ -1093,7 +1318,9 @@ int AEMWriter::numOutputs(void) const { return 0; }
 const WriterConfig& AEMWriter::config(void) const { return impl_->cfg; }
 int AEMWriter::open(const WriterConfig&, int, std::string& err) { err = "no HDF5 (_HDF5)"; return -1; }
 int AEMWriter::openStage(const LadrunoAEMPattern&, int, double, std::string& err) { err = "no HDF5"; return -1; }
+int AEMWriter::openStage3D(const LadrunoAEMPattern3D&, int, double, std::string& err) { err = "no HDF5"; return -1; }
 int AEMWriter::writeOutput(int, double, const LadrunoAEMPattern&, std::string& err) { err = "no HDF5"; return -1; }
+int AEMWriter::writeOutput3D(int, double, const LadrunoAEMPattern3D&, std::string& err) { err = "no HDF5"; return -1; }
 void AEMWriter::flush(void) {}
 void AEMWriter::flushIfDue(void) {}
 void AEMWriter::close(void) {}
