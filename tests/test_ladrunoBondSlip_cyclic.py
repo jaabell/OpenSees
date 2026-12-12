@@ -103,6 +103,62 @@ def test_default_model_unchanged_and_cyclic_differs():
     assert any(abs(a[0] - b[0]) > 1.0 for a, b in zip(default, cyc))
 
 
+def test_cyclic_monotonic_pull_is_the_backbone_at_any_step():
+    # the damage grows only with energy dissipated off the virgin envelope: a monotonic pull with -cyclic
+    # follows the MC2010 backbone (it used to be damaged by its own dissipation, step-size dependent)
+    for ds in (0.5, 0.05):
+        path = ramp([7.0], ds)
+        ref, cyc = drive([], path), drive(["-cyclic"], path)
+        assert max(abs(a[0] - b[0]) for a, b in zip(ref, cyc)) < 1e-12 * TAU_MAX
+    assert max(t for t, _ in drive(["-cyclic"], ramp([7.0], 0.5))) == pytest.approx(TAU_MAX, rel=1e-12)
+
+
+def test_cyclic_committed_state_is_in_equilibrium():
+    # the damage is solved with the trial state: re-evaluating the committed slip gives the committed stress
+    # (with the damage of the last committed step, the stress dropped at commit)
+    ops.wipe()
+    ops.uniaxialMaterial("LadrunoBondSlip", 1, *BASE, "-cyclic")
+    ops.testUniaxialMaterial(1)
+    worst = 0.0
+    for s in ramp(CYCLES, 0.1):
+        ops.setStrain(float(s))
+        t = ops.getStress()
+        ops.setTrialStrain(float(s))
+        worst = max(worst, abs(ops.getStress() - t))
+    assert worst < 1e-10 * TAU_MAX, worst
+
+
+def test_cyclic_path_does_not_depend_on_the_step_size():
+    targets = [1.0, -1.0, 2.0, -2.0, 4.0, -4.0, 1.0]
+    a = drive(["-cyclic"], ramp(targets, 0.1))
+    b = drive(["-cyclic"], ramp(targets, 0.01))
+    assert a[-1][0] == pytest.approx(b[-1][0], rel=1e-2)
+
+
+def test_cyclic_tangent_includes_the_damage_rate():
+    # consistent tangent (finite differences at trial points off the committed state); -capTangent ~0 so the
+    # flat-cap pivot does not mask the exact (zero) slope there
+    ops.wipe()
+    ops.uniaxialMaterial("LadrunoBondSlip", 1, *BASE, "-cyclic", "-capTangent", 1e-14)
+    ops.testUniaxialMaterial(1)
+
+    def at(s):
+        ops.setTrialStrain(s)
+        return ops.getStress(), ops.getTangent()
+
+    worst, damaged = 0.0, 0
+    for s in ramp([3.0, -3.0, 4.0], 0.25):
+        for ds in (0.13, -0.07):
+            t, h = s + ds, 1e-6
+            fd = (at(t + h)[0] - at(t - h)[0]) / (2 * h)
+            kt = at(t)[1]
+            worst = max(worst, abs(fd - kt) / max(1.0, abs(fd)))
+            damaged += (abs(kt) > 1e-9 and abs(kt) < 0.5)   # friction sliding while the damage grows
+        ops.setStrain(float(s))
+    assert worst < 1e-6, worst
+    assert damaged > 0
+
+
 def test_implex_in_hardening_range_is_the_default_model():
     path = ramp([0.5, -0.8, 1.5, -1.5, 1.9], 0.05)   # peaks stay below s2
     assert drive(["-implex"], path) == drive([], path)

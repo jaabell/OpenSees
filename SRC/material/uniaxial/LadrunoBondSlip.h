@@ -166,8 +166,11 @@ class LadrunoBondSlip : public UniaxialMaterial
   //   peak slip the cap is max(tau_fr, (1-d) tau(peak) + k0 (s - peak)): a
   //   friction plateau, then a stiff reload into the previous peak (pinching).
   //   Beyond the peak it is the damaged envelope (1-d) tau(s). The damage
-  //   d = 1 - exp(-1.2 (E/E0)^1.1) grows with the dissipated bond energy E
-  //   (EPB eq. 7), E0 = area under the backbone up to s3 unless given.
+  //   d = 1 - exp(-1.2 (E/E0)^1.1) grows with the bond energy E dissipated off
+  //   the virgin envelope (friction, reloading; EPB eq. 7), so a monotonic pull
+  //   follows the undamaged backbone; E0 = area under the backbone up to s3
+  //   unless given. d is solved with the trial state (implicit, consistent
+  //   tangent); with -implex it is that of the last committed step.
   //   tau_fr = (1-d) fric tau_f min(1, tau(min(peak, s1))/tau_max).
   // -implex: once a peak slip is in the softening range (> s2), the step uses
   //   the peak extrapolated from the last two steps, with the cap held fixed
@@ -179,20 +182,28 @@ class LadrunoBondSlip : public UniaxialMaterial
   double cycFric, cycE0_u, E0, capTan;
   double CspP, CspN, CspPprev, CspNprev, Cdt, Cdiss;   // committed
   double TspP, TspN, Tdt, Tdiss;                       // trial
+  double Cdam, Tdam;         // dissipation that drives the damage (off the virgin envelope)
   bool   ddmModeWarned;
   bool   extended(void) const { return cyclic || implex; }
   double damageOf(double diss) const;
   void   computeE0(void);
   // cap on the side of the slip direction: a = slip in that direction, peak =
   // the peak used this step, om = 1-d, tfr = friction stress
-  double capValue(double a, double peak, double om, double tfr, double& tan, bool& virgin) const;
+  // tfr0 = friction stress per unit om; dom = d(cap)/d(om); env = on the virgin envelope
+  double capValue(double a, double peak, double om, double tfr0, double& tan, bool& virgin,
+                  double& dom, bool& env) const;
   void   trialExtended(double slip);
+  // one evaluation of the trial branch at a given om (= 1 - d)
+  struct Branch { double tau, Ts, Tom, spP, spN; bool env; };
+  void   branchAt(double slip, double om, double pP, double pN, double tfr0, Branch& b) const;
+  double damageSlope(double diss) const;   // dd/dE
 
   // ladrunoSnapshot (ladrunoSaveState / ladrunoRestoreState / ladrunoClearState [slot])
   struct SnapSaved {
     double Cslip, Cstress, CslipMaxAbs, Cwork;
     double CspP, CspN, CspPprev, CspNprev, Cdt, Cdiss;
     double Tslip, Tstress, Ttangent, TslipMaxAbs, Twork, TspP, TspN, Tdt, Tdiss;
+    double Cdam, Tdam;
   };
   LadrunoStateSlots<SnapSaved>* snap;   // null until a snapshot is taken
 };
