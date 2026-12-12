@@ -1,0 +1,1054 @@
+/* ****************************************************************** **
+**    OpenSees - Open System for Earthquake Engineering Simulation    **
+**          Pacific Earthquake Engineering Research Center            **
+** ****************************************************************** */
+
+// LADRUNO-HEADER-START
+// ==========================================================================
+//
+//   ▄█          ▄████████ ████████▄     ▄████████ ███    █▄  ███▄▄▄▄    ▄██████▄
+//  ███         ███    ███ ███   ▀███   ███    ███ ███    ███ ███▀▀▀██▄ ███    ███
+//  ███         ███    ███ ███    ███   ███    ███ ███    ███ ███   ███ ███    ███
+//  ███         ███    ███ ███    ███  ▄███▄▄▄▄██▀ ███    ███ ███   ███ ███    ███
+//  ███       ▀███████████ ███    ███ ▀▀███▀▀▀▀▀   ███    ███ ███   ███ ███    ███
+//  ███         ███    ███ ███    ███ ▀███████████ ███    ███ ███   ███ ███    ███
+//  ███▌    ▄   ███    ███ ███   ▄███   ███    ███ ███    ███ ███   ███ ███    ███
+//  █████▄▄██   ███    █▀  ████████▀    ███    ███ ████████▀   ▀█   █▀   ▀██████▀
+//  ▀                                   ███    ███
+//
+//  Ladruno — a research fork of OpenSees
+//  Created by:  Nicolas Mora Bowen  ·  Patricio Palacios  ·  José Abell  ·  Guppi
+//
+// Header auto-stamped by Ladruno_scripts/stamp_headers.py (art: banner_ASCII.txt).
+// Do not hand-edit between the markers; edit the script/art and re-run instead.
+// ==========================================================================
+// LADRUNO-HEADER-END
+
+// Ladruno: opensees-NeDO Phase 1 (ADR-0001 Tier 1) — Matrix-free implicit MPM
+// core (`Engine::advanceMatrixFree`). Included by LadrunoMPMCore.h only; pure
+// C++17 with ZERO OpenSees Domain / LinearSOE dependency, standalone-testable
+// with `g++ -O3 -fopenmp -std=c++17`.
+//
+// Solves the exact Mode-A single-phase implicit MPM equations on the frozen
+// step-start active grid without assembling 81x81 (bspline2) or 192x192
+// (bspline3) particle tangent matrices or factoring a 3D sparse LU graph:
+//   - P2G mass, unconditioned vHat/aHat (FLIP reference), conditioned v0/a0,
+//     body forces + pforce, and O(P) elastic nodal diagonal D_a (eliminating
+//     the 10^4-10^6x B-spline cut-cell fringe stiffness spread).
+//   - Stateless residual g(u) with LadrunoHypoKernel (or smallKin), optional
+//     cell-centre F-bar anti-locking (J1-J12, C1), ghost springs (D2.3),
+//     Newmark(gamma, beta) inertia + Rayleigh alphaM, or quasi-static (dt -> inf).
+//   - Matrix-free Inexact Newton (Eisenstat-Walker forcing) + right-preconditioned
+//     restarted GMRES(m) with 2-pass MGS reorthogonalization and Armijo line search.
+//   - Final clean evalResidual(u_sol) before commit so every NDMaterial commits
+//     the exact converged state (never a JVP perturbation!), then batched Mode-A G2P.
+
+#ifndef LadrunoMPMMatrixFree_h
+#define LadrunoMPMMatrixFree_h
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#ifdef _OPENMP
+#  include <omp.h>
+#endif
+
+namespace ladruno_mpm {
+
+// Solver & integrator configuration for one matrix-free implicit MPM step.
+struct MFConfig {
+  bool   quasiStatic = false;
+  double newmarkGamma = 0.5;
+  double newmarkBeta  = 0.25;
+  bool   newmarkExplicit = false; // true if user passed -newmark explicitly via `mpm solver`
+  double rayAlphaM    = 0.0;
+  // Empty-node handling (matches LadrunoMPMPattern):
+  //   -2.0 = EMPTY_RENORMALIZE, -1.0 = EMPTY_EXCLUDE, >= 0.0 = ghost spring gamma
+  double ghostGamma   = -2.0;
+  double massCutoff   = 5.0e-2;   // Mode-A default (caller overrides if user set massCutoff)
+
+  double tol          = 1.0e-9;   // relative residual tolerance ||g|| / max(||g0||, 1)
+  double absTol       = 1.0e-12;  // absolute residual floor
+  int    maxNewton    = 25;
+  int    gmresRestart = 40;       // Krylov subspace dimension m per restart
+  int    maxRestarts  = 4;        // max GMRES restarts per Newton step
+  double linTol       = 1.0e-2;   // Eisenstat-Walker forcing ceiling
+  bool   useOpenMP    = false;    // parallel particle loop (only when mats.threadSafe())
+};
+
+// One prescribed nodal DOF condition (from `fix` faces or `gridvel` boxes).
+struct MFPrescribedDOF {
+  long   extNode  = 0;
+  int    comp     = 0;
+  double dispVal  = 0.0;          // prescribed step displacement u(t + dt)
+  double velVal   = 0.0;          // prescribed nodal velocity (0 in quasi-static)
+};
+
+// Per-step inputs supplied by the host (or standalone test harness).
+struct MFStepInput {
+  std::vector<MFPrescribedDOF> prescribed;
+  // Optional per-particle point force (ndm entries per particle, UNSCALED by lambda,
+  // matching Mode A's `pforce` which is scaled by lambda at runtime). Empty = none.
+  std::vector<double> pforce;
+};
+
+// Diagnostics & reactions reported after an accepted (or failed) step.
+struct MFStats {
+  int    nActiveNodes = 0;
+  int    newtonIters      = 0;
+  int    krylovIters      = 0;
+  int    resEvals         = 0;
+  int    nonMonotoneSteps = 0;    // count of fallback steps where line search accepted > rCur
+  double initRes          = 0.0;
+  double finalRes         = 0.0;
+  double relRes           = 0.0;
+  double wallP2GS         = 0.0;
+  double wallSolveS       = 0.0;
+  double wallTotalS       = 0.0;
+  // Converged pure internal stress force (f_int, matching LadrunoMPMPoint::internalForceAt)
+  // on every active node, keyed by extNode (ndm doubles per node) for host `condForce` queries.
+  std::unordered_map<long, std::vector<double>> staticResisting;
+};
+
+namespace mf_detail {
+
+inline void voigtToTensor3x3(int nd, const double *sv, double sg[9])
+{
+  for (int k = 0; k < 9; k++) sg[k] = 0.0;
+  if (nd == 3) {
+    sg[0] = sv[0]; sg[4] = sv[1]; sg[8] = sv[2];
+    sg[1] = sg[3] = sv[3];
+    sg[5] = sg[7] = sv[4];
+    sg[2] = sg[6] = sv[5];
+  } else {
+    sg[0] = sv[0]; sg[4] = sv[1];
+    sg[1] = sg[3] = sv[2];
+  }
+}
+
+inline double vecDot(const std::vector<double> &a, const std::vector<double> &b)
+{
+  double s = 0.0;
+  const size_t n = a.size();
+  for (size_t i = 0; i < n; i++) s += a[i] * b[i];
+  return s;
+}
+
+inline double vecNorm(const std::vector<double> &a)
+{
+  return std::sqrt(vecDot(a, a));
+}
+
+// Solve upper-triangular (m x m) R y = rhs in place via back-substitution.
+inline bool solveUpperTri(int m, const std::vector<double> &R, const std::vector<double> &rhs,
+                          std::vector<double> &y)
+{
+  y.assign(m, 0.0);
+  for (int i = m - 1; i >= 0; i--) {
+    double s = rhs[i];
+    for (int j = i + 1; j < m; j++) s -= R[i * m + j] * y[j];
+    const double d = R[i * m + i];
+    if (!(std::fabs(d) > 1e-30)) return false;
+    y[i] = s / d;
+  }
+  return true;
+}
+
+}  // namespace mf_detail
+
+// --------------------------------------------------------------------------- //
+//  Engine::advanceMatrixFree — one implicit MPM step via JFNK-GMRES(diag)      //
+// --------------------------------------------------------------------------- //
+// Returns:
+//   0  on convergence + commit + G2P
+//  -1  if the step failed BEFORE any commit (nothing changed; caller may cut dt)
+//  -2  if a material refused at commit (W17: caller must abort the run)
+inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &mats,
+                                     const MFConfig &cfg, const MFStepInput &in,
+                                     MFStats &stats, std::string &err)
+{
+  using Clock = std::chrono::steady_clock;
+  const auto tStart = Clock::now();
+  stats = MFStats{};
+
+  const int N = P.size(), nd = grid.ndm, nvv = nv(), nn = nd * nd;
+  if (N == 0) return 0;
+  if (!cfg.quasiStatic && !(dt > 0.0)) {
+    err = "matrix-free transient step needs dt > 0";
+    return -1;
+  }
+  if (!bodyForce.empty() && (long)bodyForce.size() != (long)nd * N) {
+    err = "particle bodyForce size mismatch; step refused";
+    return -1;
+  }
+  if (!in.pforce.empty() && (long)in.pforce.size() != (long)nd * N) {
+    err = "particle pforce size mismatch; step refused";
+    return -1;
+  }
+
+  // ---- 1. Frozen step-start supports, active nodes, P2G & O(P) diagonal D_a ---
+  const bool bspl = isBSpline(par.basis);
+  const bool ghostOn = cfg.ghostGamma >= 0.0;
+  const bool renormOn = (cfg.ghostGamma <= -1.5);   // EMPTY_RENORMALIZE = -2.0
+
+  std::vector<long> supStart(1, 0), rawNode;
+  std::vector<double> rawW, rawdW, rawSc, rawdSc;
+  std::vector<char> oddP(N, 0);
+  rawNode.reserve((size_t)N * (nd == 3 ? 27 : 9));
+  rawW.reserve(rawNode.capacity());
+  rawdW.reserve(rawNode.capacity() * nd);
+  if (bspl) {
+    rawSc.reserve(rawNode.capacity() * nd);
+    rawdSc.reserve(rawNode.capacity() * nd * nd);
+  }
+
+  for (int p = 0; p < N; p++) {
+    if (bspl) {
+      oddP[p] = foldedSupport(grid, par.basis, fc, &P.x[nd * p], &P.lp[nd * p],
+                              rawNode, rawW, rawdW, rawSc, rawdSc) ? 1 : 0;
+    } else {
+      particleSupport(grid, par.basis, &P.x[nd * p], &P.lp[nd * p], rawNode, rawW, rawdW);
+    }
+    supStart.push_back((long)rawNode.size());
+  }
+
+  // Nodal mass & active-node filter (matches Mode A prepareStep bit for bit)
+  std::map<long, double> massMap;
+  double mmax = 0.0;
+  for (int p = 0; p < N; p++) {
+    if (P.m[p] > mmax) mmax = P.m[p];
+    for (long k = supStart[p]; k < supStart[p + 1]; k++)
+      massMap[rawNode[k]] += rawW[k] * P.m[p];
+  }
+  const double mcut = cfg.massCutoff * mmax;
+
+  std::vector<char> keep(rawNode.size(), 0), inact(rawNode.size(), 0);
+  std::set<long> activeSet;
+  for (int p = 0; p < N; p++) {
+    int nk = 0;
+    for (long k = supStart[p]; k < supStart[p + 1]; k++) {
+      const bool act = imageCutoffMass(grid, par.basis, fc, rawNode[k], massMap[rawNode[k]]) > mcut;
+      if (act || ghostOn) {
+        keep[k] = 1;
+        inact[k] = act ? 0 : 1;
+        activeSet.insert(rawNode[k]);
+        nk++;
+      }
+    }
+    if (nk == 0) {
+      err = "particle " + std::to_string((long long)P.id[p]) +
+            " has no active support node (mass below cutoff everywhere)";
+      return -1;
+    }
+    if (renormOn) {
+      double sum = 0.0, gsum[3] = {0.0, 0.0, 0.0};
+      for (long k = supStart[p]; k < supStart[p + 1]; k++)
+        if (keep[k]) {
+          sum += rawW[k];
+          for (int a = 0; a < nd; a++) gsum[a] += rawdW[nd * k + a];
+        }
+      if (sum > 0.0) {
+        for (long k = supStart[p]; k < supStart[p + 1]; k++)
+          if (keep[k]) {
+            rawW[k] /= sum;
+            for (int a = 0; a < nd; a++)
+              rawdW[nd * k + a] = (rawdW[nd * k + a] - rawW[k] * gsum[a]) / sum;
+            if (bspl) {
+              for (int c = 0; c < nd; c++) {
+                double &sc = rawSc[nd * k + c];
+                sc /= sum;
+                for (int a = 0; a < nd; a++)
+                  rawdSc[(nd * k + c) * nd + a] =
+                      (rawdSc[(nd * k + c) * nd + a] - sc * gsum[a]) / sum;
+              }
+            }
+          }
+      }
+    }
+  }
+
+  // Compact active-node indexing 0..nAct-1
+  const int nAct = (int)activeSet.size();
+  const int nDof = nAct * nd;
+  stats.nActiveNodes = nAct;
+  std::vector<long> actExt(nAct);
+  std::unordered_map<long, int> extToLoc;
+  extToLoc.reserve((size_t)nAct * 2);
+  {
+    int idx = 0;
+    for (long ext : activeSet) {
+      actExt[idx] = ext;
+      extToLoc[ext] = idx;
+      idx++;
+    }
+  }
+
+  // Build compact CSR particle support table + optional F-bar corner slots
+  std::vector<int> pOff(N + 1, 0);
+  std::vector<int> pLoc;
+  std::vector<double> pW, pdW, pSc, pdSc, pGhostK;
+  std::vector<char> pOdd(N, 0);
+  std::vector<int> pCornerOff(N + 1, 0);
+  std::vector<int> pCorners;              // local node indices of cell corners (2^nd per averaged p)
+  std::vector<double> pCornerGN;          // Q1 cell-centre gradients (2^nd * nd per averaged p)
+  std::vector<unsigned char> alPend(par.antiLocking ? N : 0, 0);
+
+  pLoc.reserve(rawNode.size());
+  pW.reserve(rawNode.size());
+  pdW.reserve(rawNode.size() * nd);
+  pGhostK.reserve(rawNode.size());
+
+  // Per-particle ghost spring = ghostGamma * M_p * V / h^2 (matches LadrunoMPMPattern::mpmGhostSpring)
+  std::vector<double> pGhostVal(N, 0.0);
+  if (ghostOn) {
+    const double invH2 = 1.0 / (grid.h * grid.h);
+    for (int p = 0; p < N; p++) {
+      const double Mp = mats.normalModulus(p);
+      pGhostVal[p] = cfg.ghostGamma * Mp * P.V[p] * invH2;
+    }
+  }
+
+  for (int p = 0; p < N; p++) {
+    const bool useOdd = bspl && oddP[p];
+    pOdd[p] = useOdd ? 1 : 0;
+    const int k0 = (int)pLoc.size();
+    for (long k = supStart[p]; k < supStart[p + 1]; k++) {
+      if (!keep[k]) continue;
+      pLoc.push_back(extToLoc[rawNode[k]]);
+      pW.push_back(rawW[k]);
+      for (int a = 0; a < nd; a++) pdW.push_back(rawdW[nd * k + a]);
+      pGhostK.push_back(inact[k] ? pGhostVal[p] : 0.0);
+      if (bspl) {
+        for (int c = 0; c < nd; c++) pSc.push_back(rawSc[nd * k + c]);
+        for (int c = 0; c < nd * nd; c++) pdSc.push_back(rawdSc[nd * nd * k + c]);
+      }
+    }
+    pOff[p + 1] = (int)pLoc.size();
+
+    if (par.antiLocking) {
+      long ce[8];
+      double gN[8][3];
+      const int nc = cellCorners(grid, &P.x[nd * p], ce, gN);
+      bool allOk = true;
+      int locC[8];
+      for (int c = 0; c < nc; c++) {
+        auto it = extToLoc.find(ce[c]);
+        if (it == extToLoc.end()) { allOk = false; break; }
+        // Verify corner is active (matches Mode A J5)
+        if (!(imageCutoffMass(grid, par.basis, fc, ce[c], massMap[ce[c]]) > mcut)) {
+          allOk = false; break;
+        }
+        locC[c] = it->second;
+      }
+      if (allOk) {
+        alPend[p] = 1;
+        for (int c = 0; c < nc; c++) {
+          pCorners.push_back(locC[c]);
+          for (int a = 0; a < nd; a++) pCornerGN.push_back(gN[c][a]);
+        }
+      } else {
+        alPend[p] = 2;
+      }
+      pCornerOff[p + 1] = (int)pCorners.size();
+    }
+    (void)k0;
+  }
+
+  // Prescribed / fixed DOF mask & values
+  std::vector<char> isFixed(nDof, 0);
+  std::vector<double> uPresc(nDof, 0.0), vPresc(nDof, 0.0);
+
+  // Face `fix` conditions (u = 0, v = 0)
+  for (int i = 0; i < nAct; i++) {
+    int ijk[3];
+    grid.extIJK(actExt[i], ijk);
+    for (int f = 0; f < 2 * nd; f++) {
+      const int d = f / 2;
+      const bool on = (f % 2 == 0) ? (ijk[d] <= 0) : (ijk[d] >= grid.n[d]);
+      if (!on || fc.fixMask[f] == 0u) continue;
+      for (int a = 0; a < nd; a++) {
+        if (fc.fixMask[f] & (1u << a)) {
+          isFixed[nd * i + a] = 1;
+          uPresc[nd * i + a] = 0.0;
+          vPresc[nd * i + a] = 0.0;
+        }
+      }
+    }
+  }
+  // Host-supplied prescribed DOFs (e.g. gridvel), with Mode-A fix/gridvel conflict check
+  for (const MFPrescribedDOF &pd : in.prescribed) {
+    auto it = extToLoc.find(pd.extNode);
+    if (it == extToLoc.end() || pd.comp < 0 || pd.comp >= nd) continue;
+    const int dof = nd * it->second + pd.comp;
+    const double vWant = cfg.quasiStatic ? 0.0 : pd.velVal;
+    if (isFixed[dof]) {
+      if (std::fabs(uPresc[dof] - pd.dispVal) > 1e-12 ||
+          std::fabs(vPresc[dof] - vWant) > 1e-12) {
+        err = "gridvel and another condition (fix face or gridvel) prescribe different values on one active node component";
+        return -3;
+      }
+      continue;
+    }
+    isFixed[dof] = 1;
+    uPresc[dof] = pd.dispVal;
+    vPresc[dof] = vWant;
+  }
+
+  // P2G: lumped nodal mass, ghost spring sum, unconditioned vHat/aHat (FLIP ref), f_ext, and O(P) diagonal D_a
+  std::vector<double> mNode(nAct, 0.0);
+  std::vector<double> ghostNode(nAct, 0.0);
+  std::vector<double> vHat(nDof, 0.0), aHat(nDof, 0.0);
+  std::vector<double> fExt(nDof, 0.0);
+  std::vector<double> diagK(nDof, 0.0);
+
+  double gravL[3] = {lambda * par.gravity[0], lambda * par.gravity[1], lambda * par.gravity[2]};
+  for (int p = 0; p < N; p++) {
+    const double mp = P.m[p], Vp = P.V[p];
+    double Cdiag[6] = {0, 0, 0, 0, 0, 0};
+    mats.elasticDiagonalModuli(p, Cdiag);
+    double bf[3] = {0.0, 0.0, 0.0};
+    for (int a = 0; a < nd; a++) {
+      bf[a] = mp * (bodyForce.empty() ? gravL[a] : gravL[a] + bodyForce[nd * p + a]);
+      if (!in.pforce.empty()) bf[a] += lambda * in.pforce[nd * p + a];
+    }
+    const bool useOdd = (pOdd[p] != 0);
+    for (int k = pOff[p]; k < pOff[p + 1]; k++) {
+      const int loc = pLoc[k];
+      const double W = pW[k];
+      mNode[loc] += W * mp;
+      ghostNode[loc] += pGhostK[k];
+      for (int a = 0; a < nd; a++) {
+        const double Wa = useOdd ? pSc[nd * k + a] : W;
+        if (!cfg.quasiStatic) {
+          vHat[nd * loc + a] += Wa * mp * P.v[nd * p + a];
+          aHat[nd * loc + a] += Wa * mp * P.a[nd * p + a];
+        }
+        fExt[nd * loc + a] += Wa * bf[a];
+
+        // Exact O(P) elastic nodal diagonal contribution for component a
+        const double *g = useOdd ? &pdSc[(nd * k + a) * nd] : &pdW[nd * k];
+        double dElem = 0.0;
+        if (nd == 2) {
+          if (a == 0) dElem = Cdiag[0] * g[0] * g[0] + Cdiag[2] * g[1] * g[1];
+          else        dElem = Cdiag[2] * g[0] * g[0] + Cdiag[1] * g[1] * g[1];
+        } else {
+          if (a == 0)      dElem = Cdiag[0] * g[0] * g[0] + Cdiag[3] * g[1] * g[1] + Cdiag[5] * g[2] * g[2];
+          else if (a == 1) dElem = Cdiag[3] * g[0] * g[0] + Cdiag[1] * g[1] * g[1] + Cdiag[4] * g[2] * g[2];
+          else             dElem = Cdiag[5] * g[0] * g[0] + Cdiag[4] * g[1] * g[1] + Cdiag[2] * g[2] * g[2];
+        }
+        diagK[nd * loc + a] += Vp * dElem + pGhostK[k];
+      }
+    }
+  }
+
+  for (int i = 0; i < nAct; i++) {
+    const double mi = mNode[i];
+    if (mi > 0.0 && !cfg.quasiStatic) {
+      for (int a = 0; a < nd; a++) {
+        vHat[nd * i + a] /= mi;
+        aHat[nd * i + a] /= mi;
+      }
+    }
+  }
+  // WP-232i B6: on a B-spline grid, fix-face nodes project fixed components to 0
+  if (bspl && !cfg.quasiStatic) {
+    for (int i = 0; i < nAct; i++) {
+      int ijk[3];
+      grid.extIJK(actExt[i], ijk);
+      for (int d = 0; d < nd; d++) {
+        unsigned m = 0u;
+        if (ijk[d] == 0) m |= fc.fixMask[2 * d];
+        if (ijk[d] == grid.n[d]) m |= fc.fixMask[2 * d + 1];
+        for (int a = 0; a < nd; a++)
+          if (m & (1u << a)) { vHat[nd * i + a] = 0.0; aHat[nd * i + a] = 0.0; }
+      }
+    }
+  }
+
+  // Conditioned step-start nodal v0, a0 (matching Mode A prepareStep lines 964-981)
+  std::vector<double> v0 = vHat, a0 = aHat;
+  for (int dof = 0; dof < nDof; dof++) {
+    if (isFixed[dof]) {
+      v0[dof] = vPresc[dof];
+      a0[dof] = 0.0;
+    }
+  }
+
+  // Newmark coefficients (exact OpenSees Newmark formulas for u_n = 0)
+  const double c1 = cfg.quasiStatic ? 0.0 : 1.0 / (cfg.newmarkBeta * dt * dt);
+  const double c2 = cfg.quasiStatic ? 0.0 : 1.0 / (cfg.newmarkBeta * dt);
+  const double c3 = cfg.quasiStatic ? 0.0 : (0.5 / cfg.newmarkBeta - 1.0);
+  const double d1 = cfg.quasiStatic ? 0.0 : cfg.newmarkGamma / (cfg.newmarkBeta * dt);
+  const double d2 = cfg.quasiStatic ? 0.0 : (1.0 - cfg.newmarkGamma / cfg.newmarkBeta);
+  const double d3 = cfg.quasiStatic ? 0.0 : dt * (1.0 - 0.5 * cfg.newmarkGamma / cfg.newmarkBeta);
+
+  // Add inertial + Rayleigh alphaM diagonal to D_a & build D^{-1} preconditioner
+  std::vector<double> diagInv(nDof, 0.0);
+  const double inertDiagFac = cfg.quasiStatic ? 0.0 : (c1 + cfg.rayAlphaM * d1);
+  for (int i = 0; i < nAct; i++) {
+    for (int a = 0; a < nd; a++) {
+      const int dof = nd * i + a;
+      diagK[dof] += mNode[i] * inertDiagFac;
+      if (!isFixed[dof]) {
+        diagInv[dof] = (diagK[dof] > 1e-18) ? (1.0 / diagK[dof]) : 1.0;
+      }
+    }
+  }
+
+  const auto tP2G = Clock::now();
+  stats.wallP2GS = std::chrono::duration<double>(tP2G - tStart).count();
+
+  // Committed-trial scratch saved ONLY on the final converged pass before commit
+  std::vector<double> trF, trR, trV, trEps, trSigHat, trSig;
+  std::vector<double> fStaticLast(nDof, 0.0);
+
+  const bool doOMP = cfg.useOpenMP && mats.threadSafe();
+
+  // ---- 2. Stateless residual evaluator g(u) (exact Mode-A physics) -----------
+  // Returns 0 on success, < 0 on trial refusal (det <= 0, grid exit, material refusal).
+  auto evalResidual = [&](const std::vector<double> &uIn, std::vector<double> &gOut,
+                          bool saveTrial) -> int {
+    stats.resEvals++;
+    std::vector<double> u(nDof);
+    for (int dof = 0; dof < nDof; dof++) u[dof] = isFixed[dof] ? uPresc[dof] : uIn[dof];
+
+    if (saveTrial) {
+      trF.resize((size_t)N * nn);
+      trR.resize((size_t)N * nn);
+      trV.resize(N);
+      trEps.resize((size_t)N * nvv);
+      trSigHat.resize((size_t)N * nvv);
+      trSig.resize((size_t)N * nvv);
+    }
+
+    std::vector<double> fInt(nDof, 0.0);
+    std::atomic<int> failCode{0};
+
+    auto evalOneParticle = [&](int p, std::vector<double> &fLocal) -> int {
+      const int k0 = pOff[p], k1 = pOff[p + 1];
+      const bool useOdd = (pOdd[p] != 0);
+
+      // F_rel = I + sum u_a (x) grad S_a
+      double Frel[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+      for (int a = 0; a < nd; a++)
+        for (int c = 0; c < nd; c++) {
+          double s = (a == c) ? 1.0 : 0.0;
+          if (!useOdd) {
+            for (int k = k0; k < k1; k++)
+              s += u[nd * pLoc[k] + a] * pdW[nd * k + c];
+          } else {
+            for (int k = k0; k < k1; k++)
+              s += u[nd * pLoc[k] + a] * pdSc[(nd * k + a) * nd + c];
+          }
+          Frel[nd * a + c] = s;
+        }
+
+      double Fuse[9];
+      for (int i = 0; i < nn; i++) Fuse[i] = Frel[i];
+
+      // Optional F-bar anti-locking (J1, J9, C1)
+      const bool avg = par.antiLocking && alPend[p] == 1;
+      double gHat[24];   // max 8 corners * 3
+      const int nc = 1 << nd;
+      const int c0 = avg ? pCornerOff[p] : 0;
+      if (avg) {
+        double Fc[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+        for (int a = 0; a < nd; a++)
+          for (int c = 0; c < nd; c++) {
+            double s = (a == c) ? 1.0 : 0.0;
+            for (int q = 0; q < nc; q++)
+              s += u[nd * pCorners[c0 + q] + a] * pCornerGN[(c0 + q) * nd + c];
+            Fc[nd * a + c] = s;
+          }
+        if (fbarIncrement(nd, Frel, Fc, Fuse) != 0) return -2;
+        double Fci[9];
+        if (nd == 3) {
+          if (!(ladruno_hypo::inv3(Fc, Fci) > 0.0)) return -2;
+        } else {
+          const double Jc = Fc[0] * Fc[3] - Fc[1] * Fc[2];
+          if (!(Jc > 0.0)) return -2;
+          Fci[0] = Fc[3] / Jc;  Fci[1] = -Fc[1] / Jc;
+          Fci[2] = -Fc[2] / Jc; Fci[3] = Fc[0] / Jc;
+        }
+        for (int q = 0; q < nc; q++)
+          for (int j = 0; j < nd; j++) {
+            double s = 0.0;
+            for (int L = 0; L < nd; L++) s += pCornerGN[(c0 + q) * nd + L] * Fci[nd * L + j];
+            gHat[nd * q + j] = s;
+          }
+      }
+
+      const double *Fn = &P.F[nn * p];
+      double F1[9], R1[9], deps[6], J = 1.0;
+      for (int a = 0; a < nd; a++)
+        for (int c = 0; c < nd; c++) {
+          double s = 0.0;
+          for (int e = 0; e < nd; e++) s += Fuse[nd * a + e] * Fn[nd * e + c];
+          F1[nd * a + c] = s;
+        }
+
+      int kst = 0;
+      if (par.smallKin) {
+        kst = smallIncrement(nd, Fuse, deps, R1) ? 0 : -1;
+        J = 1.0;
+      } else {
+        kst = (nd == 3) ? ladruno_hypo::hypoIncrementFromF(Fn, F1, deps, R1, &J)
+                        : ladruno_hypo::hypoIncrementFromFPlaneStrain(Fn, F1, deps, R1, &J);
+      }
+      if (kst != 0) return -2;
+
+      // Trial centre admissibility (A7)
+      double xT[3] = {0.0, 0.0, 0.0};
+      for (int a = 0; a < nd; a++) {
+        double s = P.x[nd * p + a];
+        for (int k = k0; k < k1; k++) {
+          const double Sk = useOdd ? pSc[nd * k + a] : pW[k];
+          s += Sk * u[nd * pLoc[k] + a];
+        }
+        xT[a] = s;
+        if (!admissibleAxis(grid, par.basis, a, xT[a], P.lp[nd * p + a])) return -3;
+      }
+
+      double epsT[6], sigMat[6], sigHatT[6], sigT[6];
+      for (int i = 0; i < nvv; i++) epsT[i] = P.eps[nvv * p + i] + deps[i];
+      if (mats.setTrialStrain(p, epsT, sigMat) < 0) return -4;
+      for (int i = 0; i < nvv; i++) sigHatT[i] = P.sig0[nvv * p + i] + sigMat[i];
+      if (par.smallKin) {
+        for (int i = 0; i < nvv; i++) sigT[i] = sigHatT[i];
+      } else if (nd == 3) {
+        ladruno_hypo::pushStress6(R1, sigHatT, sigT);
+      } else {
+        ladruno_hypo::pushStressPlaneStrain(R1, sigHatT, sigT);
+      }
+
+      const double vol = J * P.V0[p];
+      if (saveTrial) {
+        for (int i = 0; i < nn; i++) { trF[nn * p + i] = F1[i]; trR[nn * p + i] = R1[i]; }
+        trV[p] = vol;
+        for (int i = 0; i < nvv; i++) {
+          trEps[nvv * p + i] = epsT[i];
+          trSigHat[nvv * p + i] = sigHatT[i];
+          trSig[nvv * p + i] = sigT[i];
+        }
+      }
+
+      // Spatial gradients g_a = grad S_a . F_rel^{-1}
+      double Fi[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+      if (par.smallKin) {
+        for (int a = 0; a < nd; a++) Fi[nd * a + a] = 1.0;
+      } else if (nd == 3) {
+        if (!(ladruno_hypo::inv3(Frel, Fi) > 0.0)) return -2;
+      } else {
+        const double det = Frel[0] * Frel[3] - Frel[1] * Frel[2];
+        if (!(det > 0.0)) return -2;
+        Fi[0] = Frel[3] / det;  Fi[1] = -Frel[1] / det;
+        Fi[2] = -Frel[2] / det; Fi[3] = Frel[0] / det;
+      }
+
+      double sg[9];
+      mf_detail::voigtToTensor3x3(nd, sigT, sg);
+      double pbar = 0.0;
+      if (avg) {
+        for (int i = 0; i < nd; i++) pbar += sg[3 * i + i];
+        pbar /= nd;
+      }
+
+      for (int k = k0; k < k1; k++) {
+        const int loc = pLoc[k];
+        if (!useOdd) {
+          double ga[3];
+          for (int j = 0; j < nd; j++) {
+            double s = 0.0;
+            for (int K = 0; K < nd; K++) s += pdW[nd * k + K] * Fi[nd * K + j];
+            ga[j] = s;
+          }
+          for (int i = 0; i < nd; i++) {
+            double s = 0.0;
+            for (int j = 0; j < nd; j++) s += sg[3 * i + j] * ga[j];
+            if (avg) s -= pbar * ga[i];
+            const double fi = (LADRUNO_MUTATE_MPM == MUT_ZERO) ? 0.0 : vol * s;
+            fLocal[nd * loc + i] += fi;
+          }
+        } else {
+          for (int i = 0; i < nd; i++) {
+            const double *dsi = &pdSc[(nd * k + i) * nd];
+            double gi[3];
+            for (int j = 0; j < nd; j++) {
+              double s = 0.0;
+              for (int K = 0; K < nd; K++) s += dsi[K] * Fi[nd * K + j];
+              gi[j] = s;
+            }
+            double s = 0.0;
+            for (int j = 0; j < nd; j++) s += sg[3 * i + j] * gi[j];
+            if (avg) s -= pbar * gi[i];
+            const double fi = (LADRUNO_MUTATE_MPM == MUT_ZERO) ? 0.0 : vol * s;
+            fLocal[nd * loc + i] += fi;
+          }
+        }
+      }
+      if (avg && LADRUNO_MUTATE_MPM != MUT_ZERO) {
+        for (int q = 0; q < nc; q++) {
+          const int loc = pCorners[c0 + q];
+          for (int i = 0; i < nd; i++)
+            fLocal[nd * loc + i] += vol * pbar * gHat[nd * q + i];
+        }
+      }
+      return 0;
+    };
+
+#ifdef _OPENMP
+    if (doOMP && N >= 64) {
+      int nThreads = omp_get_max_threads();
+      std::vector<std::vector<double>> fTls(nThreads, std::vector<double>(nDof, 0.0));
+      #pragma omp parallel
+      {
+        const int tid = omp_get_thread_num();
+        auto &fl = fTls[tid];
+        #pragma omp for schedule(static)
+        for (int p = 0; p < N; p++) {
+          if (failCode.load(std::memory_order_relaxed) != 0) continue;
+          const int rc = evalOneParticle(p, fl);
+          if (rc != 0) {
+            int expected = 0;
+            failCode.compare_exchange_strong(expected, rc, std::memory_order_relaxed);
+          }
+        }
+      }
+      if (failCode.load(std::memory_order_relaxed) == 0) {
+        for (int t = 0; t < nThreads; t++)
+          for (int dof = 0; dof < nDof; dof++) fInt[dof] += fTls[t][dof];
+      }
+    } else
+#endif
+    {
+      for (int p = 0; p < N; p++) {
+        const int rc = evalOneParticle(p, fInt);
+        if (rc != 0) { failCode.store(rc, std::memory_order_relaxed); break; }
+      }
+    }
+
+    const int failVal = failCode.load(std::memory_order_relaxed);
+    if (failVal != 0) return failVal;
+
+    // Combine fInt + ghost - fExt + inertia + Rayleigh alphaM; save pure internal stress force (for condForce)
+    gOut.resize(nDof);
+    for (int i = 0; i < nAct; i++) {
+      const double mi = mNode[i];
+      const double gi = ghostNode[i];
+      for (int a = 0; a < nd; a++) {
+        const int dof = nd * i + a;
+        const double fStat = fInt[dof] + gi * u[dof] - fExt[dof];
+        if (saveTrial) fStaticLast[dof] = fInt[dof];
+        double fInert = 0.0;
+        if (!cfg.quasiStatic) {
+          const double acc = c1 * u[dof] - c2 * v0[dof] - c3 * a0[dof];
+          const double vel = d1 * u[dof] + d2 * v0[dof] + d3 * a0[dof];
+          fInert = mi * (acc + cfg.rayAlphaM * vel);
+        }
+        gOut[dof] = isFixed[dof] ? 0.0 : (fStat + fInert);
+      }
+    }
+    return 0;
+  };
+
+  // ---- 3. Matrix-Free Inexact Newton + Restarted Right-Preconditioned GMRES ---
+  std::vector<double> u(nDof, 0.0);
+  for (int dof = 0; dof < nDof; dof++)
+    if (isFixed[dof]) u[dof] = uPresc[dof];
+
+  std::vector<double> g(nDof, 0.0);
+  if (evalResidual(u, g, false) != 0) {
+    for (int p = 0; p < N; p++) mats.revertToLastCommit(p);
+    err = "matrix-free initial trial evaluation refused (det<=0, grid exit, or material refusal)";
+    return -1;
+  }
+
+  const double r0 = mf_detail::vecNorm(g);
+  double rCur = r0;
+  stats.initRes = r0;
+  // Unit-invariant force scale from initial residual and external nodal forces
+  const double fExtNorm = mf_detail::vecNorm(fExt);
+  const double fScale = std::max(r0, std::max(fExtNorm, 1e-12));
+  const double targetRes = std::max(cfg.tol * fScale, cfg.absTol);
+
+  bool converged = (rCur <= targetRes);
+  std::vector<double> uPert(nDof), gPert(nDof), du(nDof), uTry(nDof), gTry(nDof);
+
+  for (int outer = 0; outer < cfg.maxNewton && !converged; outer++) {
+    stats.newtonIters++;
+    const double uNorm = mf_detail::vecNorm(u);
+
+    // Matrix-free JVP at current u: J(u) v ≈ (g(u + eps*v) - g(u)) / eps
+    auto jvp = [&](const std::vector<double> &v, std::vector<double> &Jv) -> bool {
+      const double vn = mf_detail::vecNorm(v);
+      if (!(vn > 1e-30)) { Jv.assign(nDof, 0.0); return true; }
+      double eps = 1e-7 * (1.0 + uNorm) / vn;
+      for (int tries = 0; tries < 5; tries++) {
+        for (int dof = 0; dof < nDof; dof++)
+          uPert[dof] = isFixed[dof] ? uPresc[dof] : (u[dof] + eps * v[dof]);
+        if (evalResidual(uPert, gPert, false) == 0) {
+          Jv.resize(nDof);
+          const double invE = 1.0 / eps;
+          for (int dof = 0; dof < nDof; dof++)
+            Jv[dof] = isFixed[dof] ? 0.0 : (gPert[dof] - g[dof]) * invE;
+          return true;
+        }
+        eps *= 0.2;
+      }
+      return false;
+    };
+
+    // Eisenstat-Walker forcing term
+    const double relCur = rCur / std::max(r0, 1e-30);
+    double eta = std::min(cfg.linTol, 0.5 * relCur);
+    eta = std::max(eta, 0.2 * (targetRes / std::max(rCur, 1e-30)));
+    eta = std::min(eta, 0.5);
+    const double targetLin = eta * rCur;
+
+    // Solve J(u) du = -g via right-preconditioned restarted GMRES(m) with z = D^{-1} v
+    du.assign(nDof, 0.0);
+    std::vector<double> rLin(nDof);
+    for (int dof = 0; dof < nDof; dof++) rLin[dof] = -g[dof];
+    double linNorm = rCur;
+    bool jvpFailed = false;
+
+    const int mMax = std::max(1, std::min(cfg.gmresRestart, nDof));
+    for (int rst = 0; rst < cfg.maxRestarts && linNorm > targetLin && !jvpFailed; rst++) {
+      std::vector<std::vector<double>> V(mMax + 1, std::vector<double>(nDof, 0.0));
+      std::vector<std::vector<double>> Z(mMax, std::vector<double>(nDof, 0.0));
+      std::vector<double> H((size_t)(mMax + 1) * mMax, 0.0);
+      std::vector<double> cs(mMax, 0.0), sn(mMax, 0.0), e1(mMax + 1, 0.0);
+
+      for (int dof = 0; dof < nDof; dof++) V[0][dof] = rLin[dof] / linNorm;
+      e1[0] = linNorm;
+
+      int mUsed = 0;
+      std::vector<double> w(nDof);
+      for (int j = 0; j < mMax; j++) {
+        // Right preconditioner z_j = D^{-1} v_j
+        for (int dof = 0; dof < nDof; dof++) Z[j][dof] = diagInv[dof] * V[j][dof];
+        if (!jvp(Z[j], w)) { jvpFailed = true; break; }
+        stats.krylovIters++;
+
+        // 2-pass Modified Gram-Schmidt for tight numerical orthogonality
+        for (int pass = 0; pass < 2; pass++) {
+          for (int i = 0; i <= j; i++) {
+            const double hij = mf_detail::vecDot(w, V[i]);
+            H[(size_t)i * mMax + j] += hij;
+            for (int dof = 0; dof < nDof; dof++) w[dof] -= hij * V[i][dof];
+          }
+        }
+        const double hNext = mf_detail::vecNorm(w);
+        H[(size_t)(j + 1) * mMax + j] = hNext;
+        if (hNext > 1e-30) {
+          const double invH = 1.0 / hNext;
+          for (int dof = 0; dof < nDof; dof++) V[j + 1][dof] = w[dof] * invH;
+        }
+
+        // Apply previous Givens rotations to column j
+        for (int i = 0; i < j; i++) {
+          const double h1 = H[(size_t)i * mMax + j];
+          const double h2 = H[(size_t)(i + 1) * mMax + j];
+          H[(size_t)i * mMax + j]       =  cs[i] * h1 + sn[i] * h2;
+          H[(size_t)(i + 1) * mMax + j] = -sn[i] * h1 + cs[i] * h2;
+        }
+        // Compute new Givens rotation to zero H(j+1, j)
+        const double hjj = H[(size_t)j * mMax + j];
+        const double hj1 = H[(size_t)(j + 1) * mMax + j];
+        const double denom = std::hypot(hjj, hj1);
+        if (denom > 1e-30) {
+          cs[j] = hjj / denom;
+          sn[j] = hj1 / denom;
+        } else {
+          cs[j] = 1.0; sn[j] = 0.0;
+        }
+        H[(size_t)j * mMax + j]       = cs[j] * hjj + sn[j] * hj1;
+        H[(size_t)(j + 1) * mMax + j] = 0.0;
+        const double g1 = e1[j];
+        e1[j]     =  cs[j] * g1;
+        e1[j + 1] = -sn[j] * g1;
+
+        mUsed = j + 1;
+        linNorm = std::fabs(e1[j + 1]);
+        if (linNorm <= targetLin || hNext <= 1e-15 * rCur) break;
+      }
+
+      if (mUsed == 0) break;
+      // Extract compact mUsed x mUsed upper triangular R
+      std::vector<double> R((size_t)mUsed * mUsed, 0.0), y;
+      for (int i = 0; i < mUsed; i++)
+        for (int j = i; j < mUsed; j++) R[(size_t)i * mUsed + j] = H[(size_t)i * mMax + j];
+      if (!mf_detail::solveUpperTri(mUsed, R, e1, y)) break;
+      for (int j = 0; j < mUsed; j++)
+        for (int dof = 0; dof < nDof; dof++) du[dof] += y[j] * Z[j][dof];
+
+      if (linNorm <= targetLin || rst + 1 >= cfg.maxRestarts) break;
+      // Recompute true linear residual rLin = -g - J*du for clean restart
+      std::vector<double> Jdu;
+      if (!jvp(du, Jdu)) { jvpFailed = true; break; }
+      for (int dof = 0; dof < nDof; dof++) rLin[dof] = -g[dof] - Jdu[dof];
+      linNorm = mf_detail::vecNorm(rLin);
+    }
+
+    if (jvpFailed || !(mf_detail::vecNorm(du) > 0.0)) {
+      for (int p = 0; p < N; p++) mats.revertToLastCommit(p);
+      err = "matrix-free JFNK-GMRES linear solve failed";
+      return -1;
+    }
+
+    // Backtracking line search on nonlinear residual norm (halving on trial refusal too)
+    double alpha = 1.0;
+    bool accepted = false;
+    for (int ls = 0; ls < 12; ls++) {
+      for (int dof = 0; dof < nDof; dof++)
+        uTry[dof] = isFixed[dof] ? uPresc[dof] : (u[dof] + alpha * du[dof]);
+      if (evalResidual(uTry, gTry, false) == 0) {
+        const double rTry = mf_detail::vecNorm(gTry);
+        if (std::isfinite(rTry) && (rTry < (1.0 - 1e-4 * alpha) * rCur || rTry <= targetRes)) {
+          u.swap(uTry);
+          g.swap(gTry);
+          rCur = rTry;
+          accepted = true;
+          break;
+        }
+      }
+      alpha *= 0.5;
+    }
+    if (!accepted) {
+      // Allow a mild non-monotone Newton step (handles large-rotation arc swing) if trial is valid
+      double aSmall = 0.25;
+      for (int ls = 0; ls < 5 && !accepted; ls++) {
+        for (int dof = 0; dof < nDof; dof++)
+          uTry[dof] = isFixed[dof] ? uPresc[dof] : (u[dof] + aSmall * du[dof]);
+        if (evalResidual(uTry, gTry, false) == 0) {
+          const double rTry = mf_detail::vecNorm(gTry);
+          if (std::isfinite(rTry) && rTry < 5.0 * rCur) {
+            u.swap(uTry); g.swap(gTry); rCur = rTry; accepted = true;
+            stats.nonMonotoneSteps++;
+          }
+        }
+        aSmall *= 0.5;
+      }
+    }
+    if (!accepted) {
+      for (int p = 0; p < N; p++) mats.revertToLastCommit(p);
+      err = "matrix-free line search failed (trial refused or non-decreasing residual)";
+      return -1;
+    }
+
+    if (rCur <= targetRes) converged = true;
+  }
+
+  stats.finalRes = rCur;
+  stats.relRes = rCur / std::max(r0, 1e-30);
+  const auto tSolve = Clock::now();
+  stats.wallSolveS = std::chrono::duration<double>(tSolve - tP2G).count();
+
+  if (!converged) {
+    for (int p = 0; p < N; p++) mats.revertToLastCommit(p);
+    err = "matrix-free JFNK-GMRES did not converge in " + std::to_string(cfg.maxNewton) +
+          " Newton iters (relRes=" + std::to_string(stats.relRes) + ")";
+    return -1;
+  }
+
+  // ---- 4. Clean final trial pass at converged u (never commit a JVP state!) ---
+  if (evalResidual(u, g, /*saveTrial=*/true) != 0) {
+    for (int p = 0; p < N; p++) mats.revertToLastCommit(p);
+    err = "internal: final trial evaluation at converged u failed";
+    return -1;
+  }
+
+  // Commit particle materials (W17: refusal at commit aborts the run)
+  mats.clearRefusals();
+  for (int p = 0; p < N; p++) {
+    if (mats.commitState(p) < 0) {
+      err = "material commit failed on particle " + std::to_string((long long)P.id[p]);
+      return -2;
+    }
+  }
+  if (mats.pendingRefusals() > 0) {
+    err = "material declared a commit refusal (W17)";
+    return -2;
+  }
+
+  // ---- 5. Batched G2P (exact Mode-A LadrunoMPMPoint::g2p parity) --------------
+  std::vector<double> vNew(nDof, 0.0), aNew(nDof, 0.0);
+  if (!cfg.quasiStatic) {
+    for (int dof = 0; dof < nDof; dof++) {
+      if (isFixed[dof]) {
+        vNew[dof] = vPresc[dof];
+        aNew[dof] = 0.0;
+      } else {
+        aNew[dof] = c1 * u[dof] - c2 * v0[dof] - c3 * a0[dof];
+        vNew[dof] = d1 * u[dof] + d2 * v0[dof] + d3 * a0[dof];
+      }
+    }
+  }
+  if ((int)P.a.size() != N * nd) P.a.assign((size_t)N * nd, 0.0);
+
+  const double flip = par.flip;
+  for (int p = 0; p < N; p++) {
+    const int k0 = pOff[p], k1 = pOff[p + 1];
+    const bool useOdd = (pOdd[p] != 0);
+    for (int a = 0; a < nd; a++) {
+      double dx = 0.0;
+      for (int k = k0; k < k1; k++) {
+        const double Sk = useOdd ? pSc[nd * k + a] : pW[k];
+        dx += Sk * u[nd * pLoc[k] + a];
+      }
+      if (LADRUNO_MUTATE_MPM == MUT_SCALE) dx *= MUT_SCALE_FACTOR;
+      P.x[nd * p + a] += dx;
+    }
+    for (int i = 0; i < nn; i++) {
+      P.F[nn * p + i] = trF[nn * p + i];
+      P.R[nn * p + i] = trR[nn * p + i];
+    }
+    P.V[p] = trV[p];
+    for (int i = 0; i < nvv; i++) {
+      P.eps[nvv * p + i]    = trEps[nvv * p + i];
+      P.sigHat[nvv * p + i] = trSigHat[nvv * p + i];
+      P.sig[nvv * p + i]    = trSig[nvv * p + i];
+    }
+    if (!cfg.quasiStatic) {
+      for (int a = 0; a < nd; a++) {
+        double dv = 0.0, vpic = 0.0, da = 0.0, apic = 0.0;
+        for (int k = k0; k < k1; k++) {
+          const int dof = nd * pLoc[k] + a;
+          const double Sk = useOdd ? pSc[nd * k + a] : pW[k];
+          dv   += Sk * (vNew[dof] - vHat[dof]);
+          vpic += Sk * vNew[dof];
+          da   += Sk * (aNew[dof] - aHat[dof]);
+          apic += Sk * aNew[dof];
+        }
+        double &vp = P.v[nd * p + a];
+        double &ap = P.a[nd * p + a];
+        vp = flip * (vp + dv) + (1.0 - flip) * vpic;
+        ap = flip * (ap + da) + (1.0 - flip) * apic;
+      }
+    }
+  }
+  if (par.antiLocking) countAntiLocking(alPend);
+
+  // Store converged static resisting force per active node (for host `condForce`)
+  stats.staticResisting.reserve((size_t)nAct * 2);
+  for (int i = 0; i < nAct; i++) {
+    std::vector<double> f(nd);
+    for (int a = 0; a < nd; a++) f[a] = fStaticLast[nd * i + a];
+    stats.staticResisting[actExt[i]] = std::move(f);
+  }
+
+  stats.wallTotalS = std::chrono::duration<double>(Clock::now() - tStart).count();
+  return 0;
+}
+
+}  // namespace ladruno_mpm
+
+#endif  // LadrunoMPMMatrixFree_h

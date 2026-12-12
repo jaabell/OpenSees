@@ -50,6 +50,9 @@
 #include <OPS_Stream.h>
 #include <Ladruno_mutation.h>
 #include <LadrunoMaterialStatus.h>
+#include <DirectIntegrationAnalysis.h>
+#include <TransientIntegrator.h>
+#include <Newmark.h>
 #include <profiler/ProfilerMacros.h>
 
 #include <algorithm>
@@ -126,6 +129,13 @@ class LadrunoMPMPattern::Mats : public ladruno_mpm::MaterialPoints
     double M = 0.0;
     for (int i = 0; i < nNormal; i++) M = std::max(M, D(i, i));
     return M;
+  }
+  // Ladruno (opensees-NeDO Phase 1): exact diagonal entries of initial elastic tangent
+  void elasticDiagonalModuli(int p, double Cdiag[6]) override
+  {
+    const Matrix &D = mats[p]->getInitialTangent();
+    const int nr = D.noRows();
+    for (int i = 0; i < 6; i++) Cdiag[i] = (i < nr) ? std::max(0.0, D(i, i)) : 0.0;
   }
 
  private:
@@ -1080,6 +1090,311 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
   return rc;
 }
 
+// Ladruno (opensees-NeDO Phase 1): matrix-free implicit MPM driver (Tier 1 JFNK-GMRES)
+int
+LadrunoMPMPattern::setMatrixFreeSolver(bool on, const ladruno_mpm::MFConfig &cfg, std::string &err)
+{
+  if (stepped && on != useMatrixFree) {
+    err = "the solver (direct vs matrixFree) is fixed at the first step of an epoch; `mpm reset` first";
+    return -1;
+  }
+  useMatrixFree = on;
+  mfCfg = cfg;
+  return 0;
+}
+
+int
+LadrunoMPMPattern::debugTrialStateless(int p, double scale, std::vector<double> &out, std::string &err)
+{
+  if (p < 0 || p >= eng.P.size() || p >= (int)mats.size() || mats[p] == 0) {
+    err = "particle index out of range";
+    return -1;
+  }
+  const int nv = eng.nv();
+  NDMaterial *m = mats[p];
+  Vector e1(nv), e2(nv);
+  for (int i = 0; i < nv; i++) {
+    const double base = eng.P.eps[nv * p + i];
+    // Distinct non-proportional strain states e1 and e2
+    e1(i) = base + scale * ((i == 0) ? -1.0 : (i == 1) ? -0.4 : (i == 2) ? 0.8 : 0.5);
+    e2(i) = base + scale * ((i == 0) ?  0.6 : (i == 1) ? -1.3 : (i == 2) ? -1.1 : -0.7);
+  }
+  if (m->setTrialStrain(e1) < 0) { m->revertToLastCommit(); err = "setTrialStrain(e1) refused"; return -1; }
+  const Vector s1 = m->getStress();
+  const Matrix D1 = m->getTangent();
+  if (m->setTrialStrain(e2) < 0) { m->revertToLastCommit(); err = "setTrialStrain(e2) refused"; return -1; }
+  if (m->setTrialStrain(e1) < 0) { m->revertToLastCommit(); err = "second setTrialStrain(e1) refused"; return -1; }
+  const Vector s1b = m->getStress();
+  const Matrix D1b = m->getTangent();
+  m->revertToLastCommit();
+
+  double sDiff = 0.0, sNorm = 0.0;
+  for (int i = 0; i < s1.Size(); i++) {
+    sDiff = std::max(sDiff, std::fabs(s1b(i) - s1(i)));
+    sNorm = std::max(sNorm, std::fabs(s1(i)));
+  }
+  double dDiff = 0.0, dNorm = 0.0;
+  for (int i = 0; i < D1.noRows(); i++)
+    for (int j = 0; j < D1.noCols(); j++) {
+      dDiff = std::max(dDiff, std::fabs(D1b(i, j) - D1(i, j)));
+      dNorm = std::max(dNorm, std::fabs(D1(i, j)));
+    }
+  out = {sDiff / std::max(sNorm, 1e-12), dDiff / std::max(dNorm, 1e-12)};
+  return 0;
+}
+
+int
+LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnalysisRefs &A)
+{
+  Domain *dom = this->getDomain();
+  if (dom == 0) { opserr << "ERROR mpm analyze -- the MPM host is not in a Domain\n"; return -1; }
+  if (!(dt > 0.0) || nSteps < 0) { opserr << "ERROR mpm analyze -- need nSteps >= 0 and dt > 0\n"; return -1; }
+  if (eng.P.size() == 0) { opserr << "ERROR mpm analyze -- no particles\n"; return -1; }
+  if (aborted) {
+    opserr << "ERROR mpm analyze -- an earlier run was aborted by a material refusal at commit (W17); `mpm reset` first.\n";
+    return -1;
+  }
+  std::string which;
+  if (this->domainHasFreeDOF(which)) {
+    opserr << "ERROR mpm analyze -- matrixFree implicit mode has no FE-MPM seam (free FE DOF: "
+           << which.c_str() << "); use default direct mode A for coupled FE-MPM.\n";
+    return -1;
+  }
+  if (anyTwoPhase() || anyPlate() || !tractions.empty()) {
+    opserr << "ERROR mpm analyze -- matrixFree implicit mode Phase 1 is single-phase only "
+              "(two-phase u-p, plates, and tractions use mode A or route S).\n";
+    return -1;
+  }
+  if (rayBetaK != 0.0) {
+    opserr << "ERROR mpm analyze (matrixFree) -- Rayleigh betaK != 0 is not supported in matrix-free mode; "
+              "use default direct mode A.\n";
+    return -1;
+  }
+  // Integrator parity: if the user built a Transient analysis, verify it is Newmark
+  // (refuse HHT / GeneralizedAlpha instead of silently falling back to Newmark) and
+  // adopt its (gamma, beta) unless overridden explicitly via `mpm solver matrixFree -newmark`.
+  double effGamma = mfCfg.newmarkGamma;
+  double effBeta  = mfCfg.newmarkBeta;
+  if (theMode == MODE_IMPLICIT) {
+    TransientIntegrator *ti = (A.ta != 0 && A.ta->getIntegrator() != 0) ? A.ta->getIntegrator() : A.ti;
+    if (ti != 0) {
+      if (ti->getClassTag() != INTEGRATOR_TAGS_Newmark) {
+        opserr << "ERROR mpm analyze (matrixFree) -- transient integrator class tag "
+               << ti->getClassTag()
+               << " is not supported in matrix-free mode (only Newmark is supported; use mode A for HHT/GeneralizedAlpha).\n";
+        return -1;
+      }
+      if (!mfCfg.newmarkExplicit) {
+        static_cast<const Newmark *>(ti)->ladrunoGetParams(effGamma, effBeta);
+      }
+    }
+  }
+  if (mfCfg.useOpenMP && !adapter->threadSafe()) {
+    opserr << "NOTE mpm analyze (matrixFree) -- OpenMP requested (-openmp 1) but OpenSees NDMaterial "
+              "adapter is serial-only pending per-material thread-safety audit; running single-threaded.\n";
+  }
+  {
+    const std::string why = bsplineFaceConflict();
+    if (!why.empty()) { opserr << "ERROR mpm analyze -- " << why.c_str() << "\n"; return -1; }
+  }
+  {
+    const std::string why = stageGuard();
+    if (!why.empty()) { opserr << "ERROR mpm analyze -- " << why.c_str() << "\n"; return -1; }
+  }
+  if (!stepped) {
+    snapshot = eng.P;
+    haveSnapshot = true;
+  }
+  if (writer != 0 && !writer->stageOpen()) {
+    std::string err;
+    if (openOutputStage(err) < 0) {
+      opserr << "ERROR mpm analyze -- particle output: " << err.c_str() << "\n";
+      return -1;
+    }
+  }
+
+  const bool qs = (theMode == MODE_QUASISTATIC);
+  const int nd = eng.ndm();
+  const ladruno_mpm::Grid &G = eng.grid;
+  const double tolCoord = 1e-9 * G.h;
+  int rc = 0;
+
+  for (int s = 0; s < nSteps && rc == 0; s++) {
+    OPS_PROFILE_SCOPE("step");
+    const int bad = eng.firstInadmissible();
+    if (bad >= 0) {
+      opserr << "ERROR mpm analyze -- particle " << std::to_string((long long)eng.P.id[bad]).c_str()
+             << " is not admissible; step refused\n";
+      rc = -1;
+      break;
+    }
+    const double tTarget = dom->getCurrentTime() + dt;
+    double rem = dt;
+    double hStep = dt;
+    int cuts = 0;
+
+    while (rem > 1e-12 * dt && rc == 0) {
+      if (hStep > rem) hStep = rem;
+      const double t0 = dom->getCurrentTime();
+      const double t1 = (std::fabs(rem - hStep) <= 1e-12 * dt) ? tTarget : (t0 + hStep);
+      const double hActual = t1 - t0;
+
+      // Check moving gridvel box against B-spline ghost layer (AMEND A5)
+      {
+        const std::string why = gridvelGhostConflict(t0);
+        if (!why.empty()) {
+          opserr << "ERROR mpm analyze -- " << why.c_str() << "\n";
+          rc = -1;
+          break;
+        }
+      }
+
+      // Evaluate load factor at t1 via Domain::applyLoad (inStep=true so LadrunoMPMPattern::applyLoad runs!)
+      inStep = true;
+      dom->applyLoad(t1);
+      inStep = false;
+      const double lamNow = lambda;
+
+      // Build MFStepInput from gridVels & pforce
+      ladruno_mpm::MFStepInput mfIn;
+      mfIn.pforce = pforce;
+      std::vector<std::vector<long>> gvExt(gridVels.size());
+      std::map<std::pair<long, int>, double> gvCheck;
+      bool badSpec = false;
+
+      for (size_t gi = 0; gi < gridVels.size() && !badSpec; gi++) {
+        const GridVel &gv = gridVels[gi];
+        if (!gv.presentAt(t0)) continue;
+        double lo[3], hi[3];
+        gv.boxAt(t0, lo, hi);
+        const double fac = gv.stepFactor(t0, hActual);
+        int ilo[3] = {0, 0, 0}, ihi[3] = {0, 0, 0};
+        for (int d = 0; d < nd; d++) {
+          ilo[d] = std::max(-G.ghost, (int)std::ceil((lo[d] - G.x0[d] - tolCoord) / G.h));
+          ihi[d] = std::min(G.n[d] + G.ghost, (int)std::floor((hi[d] - G.x0[d] + tolCoord) / G.h));
+        }
+        const int iz0 = (nd == 3) ? ilo[2] : 0, iz1 = (nd == 3) ? ihi[2] : 0;
+        for (int iz = iz0; iz <= iz1 && !badSpec; iz++)
+          for (int iy = ilo[1]; iy <= ihi[1] && !badSpec; iy++)
+            for (int ix = ilo[0]; ix <= ihi[0] && !badSpec; ix++) {
+              int ijk[3] = {ix, iy, iz};
+              double cx[3] = {G.x0[0] + ix * G.h, G.x0[1] + iy * G.h,
+                              (nd == 3) ? (G.x0[2] + iz * G.h) : 0.0};
+              const long ext = G.extId(ijk);
+              gvExt[gi].push_back(ext);
+              for (int a = 0; a < nd; a++) {
+                if (gv.freeMask & (1u << a)) continue;
+                const double val = gv.valueAt(a, cx, nd, fac);
+                auto key = std::make_pair(ext, a);
+                auto it = gvCheck.find(key);
+                if (it != gvCheck.end() && it->second != val) {
+                  opserr << "ERROR mpm analyze -- conflicting gridvel values on one node component\n";
+                  badSpec = true;
+                  break;
+                }
+                gvCheck[key] = val;
+                mfIn.prescribed.push_back(
+                    ladruno_mpm::MFPrescribedDOF{ext, a, hActual * val, qs ? 0.0 : val});
+              }
+            }
+      }
+      if (badSpec) { dom->revertToLastCommit(); rc = -1; break; }
+
+      ladruno_mpm::MFConfig cfgRun = mfCfg;
+      cfgRun.quasiStatic = qs;
+      cfgRun.newmarkGamma = effGamma;
+      cfgRun.newmarkBeta  = effBeta;
+      cfgRun.rayAlphaM = rayAlphaM;
+      cfgRun.ghostGamma = ghostGamma;
+      cfgRun.massCutoff = modeAMassCutoff();
+
+      ladruno_mpm::MFStats mfStats;
+      std::string err;
+      Element *savedEle = ops_TheActiveElement;
+      ops_TheActiveElement = 0;
+      adapter->trialFail = -1;
+      const int res = eng.advanceMatrixFree(hActual, lamNow, *adapter, cfgRun, mfIn, mfStats, err);
+      ops_TheActiveElement = savedEle;
+
+      if (res == -3) {
+        dom->revertToLastCommit();
+        opserr << "ERROR mpm analyze (matrixFree) -- " << err.c_str() << "\n";
+        rc = -1;
+        break;
+      }
+      if (res == -2) {
+        dom->revertToLastCommit();
+        aborted = true;
+        opserr << "ERROR mpm analyze (matrixFree) -- " << err.c_str() << ". Run aborted until `mpm reset`.\n";
+        rc = -1;
+        break;
+      }
+      if (res < 0) {
+        dom->revertToLastCommit();
+        if (cuts < maxCutCount) {
+          cuts++;
+          nRetries++;
+          hStep /= cutFactor;
+          continue;
+        }
+        if (adapter->trialFail >= 0) err += " (" + refuserText(adapter->trialFail) + ")";
+        opserr << "ERROR mpm analyze (matrixFree) -- step failed at t = " << t1 << ": "
+               << err.c_str() << "\n";
+        rc = -1;
+        break;
+      }
+
+      // Accepted sub-step: update host counters, condForce, Domain::commit, output
+      stepped = true;
+      nAccepted++;
+      nG2P++;
+      epochSteps++;
+      dtLog.push_back(hActual);
+      mfNewtonTotal      += mfStats.newtonIters;
+      mfKrylovTotal      += mfStats.krylovIters;
+      mfResEvalsTotal    += mfStats.resEvals;
+      mfNonMonotoneTotal += mfStats.nonMonotoneSteps;
+      mfLastActiveNodes = mfStats.nActiveNodes;
+
+      for (size_t gi = 0; gi < gridVels.size(); gi++) {
+        gridVels[gi].force.assign(nd, 0.0);
+        for (long ext : gvExt[gi]) {
+          auto it = mfStats.staticResisting.find(ext);
+          if (it != mfStats.staticResisting.end())
+            for (int a = 0; a < nd; a++) gridVels[gi].force[a] += it->second[a];
+        }
+      }
+
+      {
+        OPS_PROFILE_SCOPE("commit");
+        if (dom->commit() < 0) {
+          opserr << "ERROR mpm analyze (matrixFree) -- Domain::commit failed at t = " << t1 << "\n";
+          rc = -1;
+          break;
+        }
+      }
+      OPS_PROFILE_STEP(dom->getCommitTag(), dom->getCurrentTime(), hActual, 1);
+      if (writeAfterStep(err) < 0) {
+        opserr << "ERROR mpm analyze (matrixFree) -- particle output: " << err.c_str() << "\n";
+        rc = -1;
+        break;
+      }
+      rem = tTarget - dom->getCurrentTime();
+    }
+  }
+
+  if (writer != 0 && writer->stageOpen() && stepsSinceOutput > 0) {
+    std::string err;
+    if (writeOutputNow(err) < 0) {
+      opserr << "ERROR mpm analyze (matrixFree) -- particle output: " << err.c_str() << "\n";
+      rc = -1;
+    }
+  }
+  if (writer != 0) writer->flush();
+  dom->flushRecorders();
+  return rc;
+}
+
 // WP-232j (C2): mode F's `mpm debug affineCheck` through the engine's production helper,
 // evaluating (and reverting) the particles' own materials
 void
@@ -1108,6 +1423,8 @@ LadrunoMPMPattern::reset(void)
   teardownModeA();
   epochSteps = 0;
   nG2P = nAccepted = nRetries = nDomainChanges = nConnChanges = 0;
+  mfNewtonTotal = mfKrylovTotal = mfResEvalsTotal = mfNonMonotoneTotal = 0;
+  mfLastActiveNodes = 0;
   eng.alFlag.clear();               // WP-232j (F1): the counts are per epoch
   eng.alAveraged = eng.alFallback = 0;
   for (GridVel &g : gridVels) { g.nodes.clear(); g.force.assign(eng.ndm(), 0.0); }

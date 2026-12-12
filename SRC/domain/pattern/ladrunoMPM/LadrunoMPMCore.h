@@ -327,6 +327,17 @@ class MaterialPoints {
   virtual void   clearRefusals() {}
   // M_p: largest normal diagonal entry of the current tangent (interface §6.1).
   virtual double normalModulus(int p) = 0;
+  // Ladruno (opensees-NeDO Phase 1): diagonal entries of the initial elastic tangent
+  // for O(P) matrix-free P2G nodal diagonal scaling: [Cxx, Cyy, Cxy] in 2D,
+  // [Cxx, Cyy, Czz, Cxy, Cyz, Czx] in 3D. Default falls back to normalModulus(p).
+  virtual void   elasticDiagonalModuli(int p, double Cdiag[6])
+  {
+    const double M = normalModulus(p);
+    Cdiag[0] = Cdiag[1] = Cdiag[2] = M;
+    Cdiag[3] = Cdiag[4] = Cdiag[5] = 0.35 * M;
+  }
+  // True only when setTrialStrain(p, ...) is safe for concurrent calls on distinct p.
+  virtual bool   threadSafe() const { return false; }
 };
 
 // --------------------------------------------------------------------------- //
@@ -826,6 +837,11 @@ struct Particles {
 //  The engine                                                                  //
 // --------------------------------------------------------------------------- //
 
+// Forward declarations for LadrunoMPMMatrixFree.h (opensees-NeDO Phase 1)
+struct MFConfig;
+struct MFStepInput;
+struct MFStats;
+
 // WP-232l route S (tests/mpm_twophase_interface.md §1 "Route S", §5 P11, §7a Q4, §7b): what the
 // host hands one mode-F u-p step (Engine::advanceUP, LadrunoMPMRouteS.h), and what it reads back.
 struct UPStep {
@@ -1078,6 +1094,10 @@ class Engine {
   // -2 (a material refused at commit: the run must be aborted — W17).
   // WP-232l route S: the u-p step of a two-phase (or plate / traction) epoch in mode F
   int advanceUP(double dt, double lambda, MaterialPoints &mats, UPStep &u, std::string &err);
+  // Ladruno (opensees-NeDO Phase 1): matrix-free implicit MPM step via JFNK-GMRES(diag)
+  int advanceMatrixFree(double dt, double lambda, MaterialPoints &mats,
+                        const MFConfig &cfg, const MFStepInput &in,
+                        MFStats &stats, std::string &err);
 
   int advance(double dt, double lambda, MaterialPoints &mats, std::string &err)
   {
@@ -1625,5 +1645,6 @@ class Engine {
 } // namespace ladruno_mpm
 
 #include "LadrunoMPMRouteS.h"     // WP-232l: Engine::advanceUP (route S)
+#include "LadrunoMPMMatrixFree.h" // Ladruno: opensees-NeDO Phase 1 (Engine::advanceMatrixFree)
 
 #endif

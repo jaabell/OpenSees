@@ -21,6 +21,7 @@ target_sources(OPS_Domain
     PUBLIC
     LadrunoMPMPattern.h
     LadrunoMPMCore.h
+    LadrunoMPMMatrixFree.h
     LadrunoMPMIO.h
 )
 

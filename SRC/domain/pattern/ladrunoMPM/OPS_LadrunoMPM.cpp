@@ -712,6 +712,17 @@ int cmdDebug(LadrunoMPMPattern *h)
     std::vector<double> out(act.begin(), act.end());
     return outDoubles(out);
   }
+  if (what == "trialStateless") {
+    int p = 0;
+    double scale = 1e-3;
+    if (!readInt(p) || !readDoubles(1, &scale))
+      return fail("debug trialStateless <particleIdx> <strainScale>");
+    std::vector<double> out;
+    std::string err;
+    if (h->debugTrialStateless(p, scale, out, err) < 0)
+      return fail("debug trialStateless -- " + err);
+    return outDoubles(out);
+  }
   return fail("debug -- unknown query '" + what + "'");
 }
 
@@ -977,9 +988,57 @@ int OPS_LadrunoMPM(void)
     if (m == "explicit") md = LadrunoMPMPattern::MODE_EXPLICIT;
     else if (m == "implicit") md = LadrunoMPMPattern::MODE_IMPLICIT;
     else if (m == "quasiStatic") md = LadrunoMPMPattern::MODE_QUASISTATIC;
-    else return fail("mode explicit|implicit|quasiStatic");
+    else return fail("mode explicit|implicit|quasiStatic [-matrixFree]");
+    bool reqMF = false;
+    if (OPS_GetNumRemainingInputArgs() > 0) {
+      const std::string opt = OPS_GetString();
+      if (opt == "-matrixFree") {
+        if (md == LadrunoMPMPattern::MODE_EXPLICIT)
+          return fail("mode explicit cannot take -matrixFree");
+        reqMF = true;
+      } else {
+        return fail("mode -- unknown option '" + opt + "' (expected -matrixFree)");
+      }
+    }
     std::string err;
     if (h->setMode(md, err) < 0) return fail("mode -- " + err);
+    if (reqMF) {
+      ladruno_mpm::MFConfig cfg = h->matrixFreeConfig();
+      if (h->setMatrixFreeSolver(true, cfg, err) < 0) return fail("mode -matrixFree -- " + err);
+    }
+    return 0;
+  }
+  if (sub == "solver") {
+    const std::string s = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "";
+    if (s != "direct" && s != "matrixFree")
+      return fail("solver direct|matrixFree [-tol t] [-maxIter n] [-krylov m] [-restarts r] [-newmark g b] [-openmp 0|1]");
+    ladruno_mpm::MFConfig cfg = h->matrixFreeConfig();
+    while (OPS_GetNumRemainingInputArgs() > 0) {
+      const std::string opt = OPS_GetString();
+      if (opt == "-tol") {
+        if (!readDoubles(1, &cfg.tol) || !(cfg.tol > 0.0)) return fail("solver -tol needs > 0");
+      } else if (opt == "-maxIter") {
+        if (!readInt(cfg.maxNewton) || cfg.maxNewton < 1) return fail("solver -maxIter needs >= 1");
+      } else if (opt == "-krylov") {
+        if (!readInt(cfg.gmresRestart) || cfg.gmresRestart < 1) return fail("solver -krylov needs >= 1");
+      } else if (opt == "-restarts") {
+        if (!readInt(cfg.maxRestarts) || cfg.maxRestarts < 1) return fail("solver -restarts needs >= 1");
+      } else if (opt == "-newmark") {
+        double gb[2];
+        if (!readDoubles(2, gb) || !(gb[1] > 0.0)) return fail("solver -newmark <gamma> <beta > 0>");
+        cfg.newmarkGamma = gb[0];
+        cfg.newmarkBeta  = gb[1];
+        cfg.newmarkExplicit = true;
+      } else if (opt == "-openmp") {
+        int flag = 0;
+        if (!readInt(flag)) return fail("solver -openmp 0|1");
+        cfg.useOpenMP = (flag != 0);
+      } else {
+        return fail("solver -- unknown option '" + opt + "'");
+      }
+    }
+    std::string err;
+    if (h->setMatrixFreeSolver(s == "matrixFree", cfg, err) < 0) return fail("solver -- " + err);
     return 0;
   }
   if (sub == "gridvel") return cmdGridVel(h);
@@ -1142,6 +1201,10 @@ int OPS_LadrunoMPM(void)
     if (!readInt(n) || !readDoubles(1, &dt)) return fail("analyze <nSteps> <dt>");
     if (h->mode() != LadrunoMPMPattern::MODE_EXPLICIT) {
       LadrunoMPMAnalysisRefs none;
+      if (h->matrixFreeSolver()) {
+        if (h->analyzeMatrixFree(n, dt, g_refs != 0 ? *g_refs : none) < 0) return -1;
+        return outInt(0);
+      }
       if (h->analyzeImplicit(n, dt, g_refs != 0 ? *g_refs : none) < 0) return -1;
       return outInt(0);
     }

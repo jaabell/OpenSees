@@ -190,6 +190,11 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   enum Mode { MODE_EXPLICIT = 0, MODE_IMPLICIT = 1, MODE_QUASISTATIC = 2 };
   int    setMode(Mode m, std::string &err);
   Mode   mode(void) const { return theMode; }
+  // Ladruno (opensees-NeDO Phase 1): matrix-free implicit solver (Tier 1 JFNK-GMRES)
+  int    setMatrixFreeSolver(bool on, const ladruno_mpm::MFConfig &cfg, std::string &err);
+  bool   matrixFreeSolver(void) const { return useMatrixFree; }
+  const ladruno_mpm::MFConfig &matrixFreeConfig(void) const { return mfCfg; }
+  int    analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnalysisRefs &A);
   // `mpm analyze` in mode A (interface §3): nSteps of dt through the user's analysis
   int    analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalysisRefs &A);
   // `mpm gridvel <name> box <lo> <hi> v <value|free ..> [start t0] [track axis]
@@ -223,6 +228,8 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // alOverride: -1 the deck's setting, 0 anti-locking suppressed for the check (WP-232j L2)
   int    debugTangentCheck(double scale, double eps, std::vector<double> &out, std::string &err,
                            int alOverride = -1);
+  // Ladruno (opensees-NeDO Phase 1): statelessness audit — setTrialStrain(e1)->(e2)->(e1) without revert
+  int    debugTrialStateless(int p, double scale, std::vector<double> &out, std::string &err);
   // WP-232j (L1): `mpm debug affineCheck <A> <b>`, both modes
   int    debugAffineCheck(const double *A, const double *b, std::vector<double> &out, std::string &err);
   // WP-232j (K3): `mpm antiLocking off|fbar`, fixed for an epoch like the mode
@@ -364,6 +371,11 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
     std::vector<double> force;  // cond_force at the last accepted step
   };
   Mode                    theMode;
+  bool                    useMatrixFree = false;   // Ladruno (opensees-NeDO Phase 1)
+  ladruno_mpm::MFConfig   mfCfg;
+  long                    mfNewtonTotal = 0, mfKrylovTotal = 0, mfResEvalsTotal = 0;
+  long                    mfNonMonotoneTotal = 0;
+  int                     mfLastActiveNodes = 0;
   bool                    masscutUser;     // `mpm massCutoff` given: wins in both modes
   double                  ghostGamma;      // < 0 exclude (phase 1), else ghost spring factor γ
   double                  cutFactor;
