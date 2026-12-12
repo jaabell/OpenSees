@@ -82,7 +82,23 @@ def _scaleoffset(path: str):
 
 def test_valid_2d_contract1_with_rebars(tmp_path):
     p = tmp_path / "model.aem.h5"
-    ac.write_valid_aem_model(p, ndm=2, include_rebars=True)
+    ac.write_valid_aem_model(p, ndm=2, include_rebars=True, gf=150.0, w_sep=2.0e-3)
+    assert ac.validate_aem_model(str(p)) == []
+    with h5py.File(p, "r") as f:
+        mp = f["INTERFACES/MAT_PARAMS"][...]
+        assert mp.shape == (1, 14)
+        assert mp[0, 12] == pytest.approx(150.0)
+        assert mp[0, 13] == pytest.approx(2.0e-3)
+
+
+def test_valid_2d_contract1_legacy_12col_mat_params(tmp_path):
+    """Legacy 12-column MAT_PARAMS files remain valid (Gf=0, w_sep=0 defaults)."""
+    p = tmp_path / "model_12col.aem.h5"
+    ac.write_valid_aem_model(p, ndm=2, include_rebars=False)
+    with h5py.File(p, "r+") as f:
+        arr12 = f["INTERFACES/MAT_PARAMS"][:, :12].copy()
+        del f["INTERFACES/MAT_PARAMS"]
+        f["INTERFACES"].create_dataset("MAT_PARAMS", data=arr12)
     assert ac.validate_aem_model(str(p)) == []
 
 
@@ -216,6 +232,15 @@ C1_CASES = {
     ),
     "MAT_PARAMS 6 cols": (
         _replace("INTERFACES/MAT_PARAMS", np.ones((1, 6), dtype="<f8")), {}, "C1-SHAPE"
+    ),
+    "MAT_PARAMS 13 cols": (
+        _replace("INTERFACES/MAT_PARAMS", np.ones((1, 13), dtype="<f8")), {}, "C1-SHAPE"
+    ),
+    "MAT_PARAMS negative Gf": (
+        _mut_first("INTERFACES/MAT_PARAMS", -10.0, col=12), {}, "C1-IFACE"
+    ),
+    "MAT_PARAMS negative w_sep": (
+        _mut_first("INTERFACES/MAT_PARAMS", -1.0e-3, col=13), {}, "C1-IFACE"
     ),
     "NUM_BLOCKS 0": (_setattr("/", "NUM_BLOCKS", np.int64(0)), {}, "C1-N"),
     "NUM_BLOCKS mismatch": (_setattr("/", "NUM_BLOCKS", np.int64(3)), {}, "C1-N"),

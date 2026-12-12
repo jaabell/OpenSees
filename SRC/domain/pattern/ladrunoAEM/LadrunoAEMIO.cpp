@@ -562,7 +562,23 @@ int readAEMModel2D(const std::string& path,
     iOk = check2D(ig, "FACE_SEGMENTS", 'f', 8, ni, 4, "INTERFACES") && iOk;
     iOk = check1D(ig, "NUM_SPRINGS", 'i', 4, ni, "INTERFACES") && iOk;
     iOk = check1D(ig, "MAT_KIND", 'i', 4, ni, "INTERFACES") && iOk;
-    iOk = check2D(ig, "MAT_PARAMS", 'f', 8, ni, 12, "INTERFACES") && iOk;
+    size_t nMatCols = 14;
+    {
+        DSInfo dm = probeDS(ig, "MAT_PARAMS");
+        if (!dm.exists) { err("C1-REQ: INTERFACES/MAT_PARAMS missing"); iOk = false; }
+        else if (!dm.isDataset) { err("C1-SHAPE: INTERFACES/MAT_PARAMS is not a dataset"); iOk = false; }
+        else {
+            if (!typeIs(dm.type, 'f', 8)) { err("C1-DTYPE: INTERFACES/MAT_PARAMS wrong dtype"); iOk = false; }
+            if (dm.dims.size() != 2 || dm.dims[0] != ni || (dm.dims[1] != 12 && dm.dims[1] != 14)) {
+                err("C1-SHAPE: INTERFACES/MAT_PARAMS wrong shape (expected 12 or 14 columns)");
+                iOk = false;
+            } else {
+                nMatCols = static_cast<size_t>(dm.dims[1]);
+            }
+            if (!checkFiltersAllowed(dm)) { err("C1-FILTER: INTERFACES/MAT_PARAMS disallowed filter"); iOk = false; }
+            if (dm.type >= 0) H5Tclose(dm.type);
+        }
+    }
     iOk = check1D(ig, "FLAGS", 'u', 4, ni, "INTERFACES") && iOk;
 
     if (iOk && ni > 0) {
@@ -574,7 +590,7 @@ int readAEMModel2D(const std::string& path,
         readDS(ig, "FACE_SEGMENTS", H5T_NATIVE_DOUBLE, segs, ni * 4);
         readDS(ig, "NUM_SPRINGS", H5T_NATIVE_INT, nsp, ni);
         readDS(ig, "MAT_KIND", H5T_NATIVE_INT, mkind, ni);
-        readDS(ig, "MAT_PARAMS", H5T_NATIVE_DOUBLE, mparams, ni * 12);
+        readDS(ig, "MAT_PARAMS", H5T_NATIVE_DOUBLE, mparams, ni * nMatCols);
         readDS(ig, "FLAGS", H5T_NATIVE_UINT32, flags, ni);
 
         for (double x : segs) if (!std::isfinite(x)) { err("C1-FINITE: INTERFACES/FACE_SEGMENTS non-finite"); break; }
@@ -590,8 +606,14 @@ int readAEMModel2D(const std::string& path,
             }
             if (nsp[i] < 1) { err("C1-IFACE: NUM_SPRINGS must be >= 1"); break; }
             if (mkind[i] != 0 && mkind[i] != 1) { err("C1-IFACE: MAT_KIND must be 0 or 1"); break; }
-            const double* mp = &mparams[12 * i];
+            const double* mp = &mparams[nMatCols * i];
             if (!(mp[0] > 0.0) || !(mp[1] >= 0.0)) { err("C1-IFACE: MAT_PARAMS need E > 0, G >= 0"); break; }
+            const double gfVal = (nMatCols == 14) ? mp[12] : 0.0;
+            const double wSepVal = (nMatCols == 14) ? mp[13] : 0.0;
+            if (!(gfVal >= 0.0) || !(wSepVal >= 0.0)) {
+                err("C1-IFACE: MAT_PARAMS need Gf (col 12) >= 0 and w_sep (col 13) >= 0");
+                break;
+            }
             if ((flags[i] & ~3U) != 0U) { err("C1-IFACE: FLAGS has unsupported bits set"); break; }
 
             InterfaceSpec2D& ifc = out.interfaces[i];
@@ -615,6 +637,8 @@ int readAEMModel2D(const std::string& path,
             ifc.mat.eps_sep = mp[9];
             ifc.mat.min_stiff_factor = mp[10];
             ifc.mat.tension_softening_eps = mp[11];
+            ifc.mat.Gf = gfVal;
+            ifc.mat.w_sep = wSepVal;
             ifc.shearLocking = ((flags[i] & 1U) != 0U);
             ifc.cutRebarOnSep = ((flags[i] & 2U) != 0U);
         }

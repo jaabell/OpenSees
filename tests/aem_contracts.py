@@ -42,9 +42,11 @@ ROOT_REQUIRED_ATTRS = (
     "NUM_BLOCKS",
     "NUM_INTERFACES",
 )
-# MatrixMat2D parameter vector: [E, G, ft, fc, eps_c0, eps_cu, tau0, mu,
-# res_shear_factor, eps_sep, min_stiff_factor, tension_softening_eps]
-NUM_MATRIX_MAT_PARAMS = 12
+# MatrixMat2D parameter vector (canonical 14 floats; legacy 12-float rows accepted):
+#   [E, G, ft, fc, eps_c0, eps_cu, tau0, mu, res_shear_factor, eps_sep,
+#    min_stiff_factor, tension_softening_eps, Gf, w_sep]
+NUM_MATRIX_MAT_PARAMS = 14
+ACCEPTED_MATRIX_MAT_PARAM_COLS = (12, 14)
 # RebarMat2D parameter vector: [Es, Gs, fy, fu, hardening, eps_u, shear_weight,
 # softening_factor]
 NUM_REBAR_MAT_PARAMS = 8
@@ -291,7 +293,15 @@ def _validate_c1_interfaces(I: h5py.Group, ndm: int, nb: int, ni: int, err) -> N
             continue
         if ds.dtype != np.dtype(dt):
             err(f"C1-DTYPE: INTERFACES/{name} dtype {ds.dtype} != {np.dtype(dt)}")
-        if ds.ndim != len(want_shape) or ds.shape[1:] != want_shape[1:]:
+        if name == "MAT_PARAMS":
+            if ds.ndim != 2 or ds.shape[1] not in ACCEPTED_MATRIX_MAT_PARAM_COLS:
+                err(
+                    f"C1-SHAPE: INTERFACES/MAT_PARAMS shape {ds.shape} "
+                    f"(expected cols in {ACCEPTED_MATRIX_MAT_PARAM_COLS})"
+                )
+            elif ni >= 0 and ds.shape[0] != ni:
+                err(f"C1-N: INTERFACES/{name} has {ds.shape[0]} rows, NUM_INTERFACES is {ni}")
+        elif ds.ndim != len(want_shape) or ds.shape[1:] != want_shape[1:]:
             err(f"C1-SHAPE: INTERFACES/{name} shape {ds.shape} != {want_shape}")
         elif ni >= 0 and ds.shape[0] != ni:
             err(f"C1-N: INTERFACES/{name} has {ds.shape[0]} rows, NUM_INTERFACES is {ni}")
@@ -320,6 +330,8 @@ def _validate_c1_interfaces(I: h5py.Group, ndm: int, nb: int, ni: int, err) -> N
         if mp is not None and mp.ndim == 2 and mp.shape[1] >= 2 and mp.shape[0] > 0:
             if np.any(mp[:, 0] <= 0.0) or np.any(mp[:, 1] < 0.0):
                 err("C1-IFACE: INTERFACES/MAT_PARAMS must satisfy E (col 0) > 0 and G (col 1) >= 0")
+            if mp.shape[1] == 14 and (np.any(mp[:, 12] < 0.0) or np.any(mp[:, 13] < 0.0)):
+                err("C1-IFACE: INTERFACES/MAT_PARAMS must satisfy Gf (col 12) >= 0 and w_sep (col 13) >= 0")
 
         fl = arrays.get("FLAGS")
         if fl is not None and fl.size > 0 and np.any((fl & ~ALLOWED_IFACE_FLAGS_MASK) != 0):
@@ -450,6 +462,8 @@ def write_valid_aem_model(
     num_interfaces: int | None = None,
     compress: int = 1,
     model_id: str = DEFAULT_MODEL_ID,
+    gf: float = 150.0,
+    w_sep: float = 0.0,
 ) -> None:
     """Write a canonical, conformant Contract 1 ``<stem>.aem.h5`` file.
 
@@ -493,7 +507,10 @@ def write_valid_aem_model(
         num_springs = np.full(ni, 10, dtype="<i4")
         mat_kind = np.full(ni, 1, dtype="<i4")
         mat_row = np.array(
-            [25.0e9, 10.4e9, 2.5e6, 30.0e6, 0.002, 0.006, 3.0e6, 0.7, 0.25, 0.10, 1.0e-4, 0.002],
+            [
+                25.0e9, 10.4e9, 2.5e6, 30.0e6, 0.002, 0.006, 3.0e6, 0.7,
+                0.25, 0.10, 1.0e-4, 0.002, float(gf), float(w_sep),
+            ],
             dtype="<f8",
         )
         mat_params = np.tile(mat_row, (ni, 1))

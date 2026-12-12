@@ -59,6 +59,13 @@ class ElementalLoad;
 class LadrunoAEMInterface3D : public Element
 {
  public:
+  struct RebarInput3D {
+    double pt[3] = {0.0, 0.0, 0.0};
+    double area = 0.0;
+    double axis[3] = {1.0, 0.0, 0.0};
+    LadrunoAEMKernel3D::RebarMat3D mat;
+  };
+
   LadrunoAEMInterface3D(
       int tag,
       int iNode,
@@ -73,7 +80,9 @@ class LadrunoAEMInterface3D : public Element
       const LadrunoAEMKernel3D::MatrixMat3D& mat,
       double overrideLength,
       bool includeKg,
-      bool symmetrizeK);
+      bool symmetrizeK,
+      bool cutRebarOnMatrixSep = true,
+      const std::vector<RebarInput3D>& rebars = std::vector<RebarInput3D>());
   LadrunoAEMInterface3D();
   ~LadrunoAEMInterface3D();
 
@@ -132,6 +141,8 @@ class LadrunoAEMInterface3D : public Element
   double overrideLength_;
   bool includeKg_;
   bool symmetrizeK_;
+  bool cutRebarOnMatrixSep_;
+  std::vector<RebarInput3D> rebars_;
 
   // multiplicative SO(3) nodal orientation tracking
   LadrunoAEMKernel3D::Versor qCommit_[2];
@@ -149,6 +160,7 @@ class LadrunoAEMInterface3D : public Element
   LadrunoAEMKernel3D::Versor pendingQCommit_[2];
   double pendingAlphaCommit_[2][3];
   std::vector<LadrunoAEMKernel3D::Spring3DState> pendingSpringStates_;
+  std::vector<LadrunoAEMKernel3D::RebarSpring3DState> pendingRebarStates_;
 
   // per-instance matrices & force vectors (12 DOF, no shared statics)
   Matrix K_;

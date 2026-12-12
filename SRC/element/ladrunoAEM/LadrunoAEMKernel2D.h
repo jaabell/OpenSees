@@ -420,15 +420,16 @@ inline SpringResponse evalMatrixSpring(
                         sig = envSig;
                         Et = -(envSig / wc) * springL;
                     } else {
-                        const double wMax = (comm.eps_max_t > eps_cr)
-                            ? ((comm.eps_max_t - eps_cr) * springL)
+                        const double epsRef = std::max(comm.eps_max_t, eps_cr);
+                        const double wMax = (epsRef > eps_cr)
+                            ? ((epsRef - eps_cr) * springL)
                             : 0.0;
                         const double envSig = mat.ft * std::exp(-wMax / wc);
-                        if (comm.eps_max_t <= 1.0e-12) {
+                        if (epsRef <= 1.0e-12) {
                             sig = 0.0;
                             Et = 0.0;
                         } else {
-                            const double sec = envSig / comm.eps_max_t;
+                            const double sec = envSig / epsRef;
                             sig = sec * eps;
                             Et = sec;
                         }
@@ -450,13 +451,14 @@ inline SpringResponse evalMatrixSpring(
                         Et = -(3.0 / mat.tension_softening_eps) * envSig;
                     }
                 } else {
-                    const double uOpen = (comm.eps_max_t > eps_cr) ? (comm.eps_max_t - eps_cr) : 0.0;
+                    const double epsRef = std::max(comm.eps_max_t, eps_cr);
+                    const double uOpen = (epsRef > eps_cr) ? (epsRef - eps_cr) : 0.0;
                     const double envSig = mat.ft * std::exp(-3.0 * uOpen / mat.tension_softening_eps);
-                    if (envSig < 1.0e-4 * mat.ft || comm.eps_max_t <= 1.0e-12) {
+                    if (envSig < 1.0e-4 * mat.ft || epsRef <= 1.0e-12) {
                         sig = 0.0;
                         Et = 0.0;
                     } else {
-                        const double sec = envSig / comm.eps_max_t;
+                        const double sec = envSig / epsRef;
                         sig = sec * eps;
                         Et = sec;
                     }

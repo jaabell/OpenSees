@@ -30,6 +30,7 @@
 #include <classTags.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 using LadrunoAEMContact2DKernel::BlockProxy2D;
@@ -367,12 +368,21 @@ LadrunoAEMPattern::addInterface(int bi,
     Interface2DData iface = makeInterface2D(
         bi, bj, b1.centroid0, b2.centroid0, p0, p1, T, nSprings, mat, shearLocking, cutRebarOnSep);
 
-    if (mat.kind == LadrunoAEMKernel2D::MAT_CONCRETE && mat.Gf > 0.0) {
-        double lMax = 0.0;
-        if (!LadrunoAEMKernel2D::checkSnapBackGuard2D(iface.L, mat.E, mat.ft, mat.Gf, &lMax)) {
-            opserr << "WARNING LadrunoAEMPattern::addInterface -- snap-back violation (L="
-                   << iface.L << " >= 2*E*G_f/ft^2=" << lMax << "); refine block size\n";
-            return -1;
+    if (mat.kind == LadrunoAEMKernel2D::MAT_CONCRETE) {
+        if (mat.Gf > 0.0) {
+            double lMax = 0.0;
+            if (!LadrunoAEMKernel2D::checkSnapBackGuard2D(iface.L, mat.E, mat.ft, mat.Gf, &lMax)) {
+                opserr << "WARNING LadrunoAEMPattern::addInterface -- snap-back violation (L="
+                       << iface.L << " >= 2*E*G_f/ft^2=" << lMax << "); refine block size\n";
+                return -1;
+            }
+        } else {
+            static std::atomic<bool> warnedPatternNoGf{false};
+            if (!warnedPatternNoGf.exchange(true)) {
+                opserr << "NOTE LadrunoAEMPattern: concrete interface without G_f uses "
+                          "block-size-dependent strain softening; supply -gf (or Contract 1 col 12) "
+                          "for mesh-objective fracture\n";
+            }
         }
     }
 
@@ -694,6 +704,15 @@ LadrunoAEMPattern::analyze(int nSteps, double dt)
     }
 
     currentTime_ = tStart + static_cast<double>(nSteps) * dt;
+    // Always flush the final state of an analyze call when nSteps % every != 0
+    // so Contract 2 archives never drop the trailing step.
+    if (writer_ && writer_->stageOpen() && (totalSteps_ % writer_->config().every) != 0) {
+        std::string ioErr;
+        if (writer_->writeOutput(totalSteps_, currentTime_, *this, ioErr) < 0) {
+            opserr << "ERROR aem output -- " << ioErr.c_str() << "\n";
+            return -1;
+        }
+    }
     return 0;
 }
 

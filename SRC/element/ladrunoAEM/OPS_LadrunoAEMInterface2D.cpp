@@ -40,6 +40,7 @@
 #include <OPS_Globals.h>
 #include <elementAPI.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -251,29 +252,37 @@ void* OPS_LadrunoAEMInterface2D(void)
   }
 
   // Fail closed immediately on Irwin / Bazant snap-back violation if nodes exist.
-  if (mat.kind == LadrunoAEMKernel2D::MAT_CONCRETE && mat.Gf > 0.0) {
-    Domain* theDomain = OPS_GetDomain();
-    if (theDomain != nullptr) {
-      Node* nI = theDomain->getNode(iNode);
-      Node* nJ = theDomain->getNode(jNode);
-      if (nI != nullptr && nJ != nullptr) {
-        const Vector& ci = nI->getCrds();
-        const Vector& cj = nJ->getCrds();
-        if (ci.Size() == 2 && cj.Size() == 2) {
-          const double sx = p1[0] - p0[0];
-          const double sy = p1[1] - p0[1];
-          const double n0x = sy / faceLen;
-          const double n0y = -sx / faceLen;
-          const double L = std::fabs((cj(0) - ci(0)) * n0x + (cj(1) - ci(1)) * n0y);
-          double lMax = 0.0;
-          if (L > 1.0e-12 &&
-              !LadrunoAEMKernel2D::checkSnapBackGuard2D(L, mat.E, mat.ft, mat.Gf, &lMax)) {
-            opserr << "WARNING LadrunoAEMInterface2D " << tag
-                   << ": snap-back violation (L=" << L
-                   << " >= 2*E*G_f/ft^2=" << lMax << "); refine block size\n";
-            return nullptr;
+  if (mat.kind == LadrunoAEMKernel2D::MAT_CONCRETE) {
+    if (mat.Gf > 0.0) {
+      Domain* theDomain = OPS_GetDomain();
+      if (theDomain != nullptr) {
+        Node* nI = theDomain->getNode(iNode);
+        Node* nJ = theDomain->getNode(jNode);
+        if (nI != nullptr && nJ != nullptr) {
+          const Vector& ci = nI->getCrds();
+          const Vector& cj = nJ->getCrds();
+          if (ci.Size() == 2 && cj.Size() == 2) {
+            const double sx = p1[0] - p0[0];
+            const double sy = p1[1] - p0[1];
+            const double n0x = sy / faceLen;
+            const double n0y = -sx / faceLen;
+            const double L = std::fabs((cj(0) - ci(0)) * n0x + (cj(1) - ci(1)) * n0y);
+            double lMax = 0.0;
+            if (L > 1.0e-12 &&
+                !LadrunoAEMKernel2D::checkSnapBackGuard2D(L, mat.E, mat.ft, mat.Gf, &lMax)) {
+              opserr << "WARNING LadrunoAEMInterface2D " << tag
+                     << ": snap-back violation (L=" << L
+                     << " >= 2*E*G_f/ft^2=" << lMax << "); refine block size\n";
+              return nullptr;
+            }
           }
         }
+      }
+    } else {
+      static std::atomic<bool> warned2DNoGf{false};
+      if (!warned2DNoGf.exchange(true)) {
+        opserr << "NOTE LadrunoAEMInterface2D: -concrete without -gf uses block-size-dependent "
+                  "strain softening; pass -gf Gf for mesh-objective fracture\n";
       }
     }
   }

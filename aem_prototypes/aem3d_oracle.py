@@ -334,6 +334,7 @@ def eval_spring_3d(
                 f"2*E*G_f/ft^2={2.0 * sp.E * sp.Gf / (sp.ft * sp.ft):.4g}"
             )
 
+        on_softening_envelope = False
         if dn <= 0.0:
             # Compression: full intact stiffness (crack closes)
             fn = kn * dn
@@ -354,6 +355,7 @@ def eval_spring_3d(
                 sp._trial_w_max = w_trial
                 if w_cur >= sp.w_max and w_cur > 0.0:
                     # On exponential softening envelope
+                    on_softening_envelope = True
                     sig = sp.ft * math.exp(-w_cur / w_c)
                     fn = sig * sp.area
                     d_nn = -(sig / w_c) * sp.area
@@ -365,11 +367,28 @@ def eval_spring_3d(
                     fn = k_sec * dn
                     d_nn = k_sec
 
-        # Shear degrades with tensile damage factor
-        dmg = 1.0 - math.exp(-sp._trial_w_max / w_c) if sp._trial_cracked else 0.0
-        ks_eff = ks * max(1.0 - dmg, 1e-4)
+        # Shear degrades with tensile damage factor; include exact d(ks_eff)/d(dn)
+        # cross-coupling terms on the active softening envelope (matches LadrunoAEMKernel3D.h).
+        res_shear_min = 1e-4
+        ks_eff = ks
+        d_ks_ddn = 0.0
+        if sp._trial_cracked:
+            intact = math.exp(-sp._trial_w_max / w_c)
+            if intact > res_shear_min:
+                ks_eff = ks * intact
+                if on_softening_envelope:
+                    d_ks_ddn = -(ks * intact) / w_c
+            else:
+                ks_eff = ks * res_shear_min
         f_loc = np.array([fn, ks_eff * d_loc[1], ks_eff * d_loc[2]], dtype=float)
-        D_loc = np.diag([d_nn, ks_eff, ks_eff])
+        D_loc = np.array(
+            [
+                [d_nn, 0.0, 0.0],
+                [d_ks_ddn * d_loc[1], ks_eff, 0.0],
+                [d_ks_ddn * d_loc[2], 0.0, ks_eff],
+            ],
+            dtype=float,
+        )
         return f_loc, D_loc
 
     raise ValueError(f"Unknown spring mat_type: {sp.mat_type}")

@@ -543,6 +543,39 @@ static void test6_nonlinear_tangents_and_review_fixes()
     int nc = ce.computeForces(bVec, qC, vC, 1e-4, emptyB, fC, false);
     require(nc == 2 && ce.slots.empty(), "commit=false evaluates contact without mutating slots");
     std::printf("  [6e] ContactEngine2D commit=false immutability verified\n");
+
+    // 6f) Shear-cracking before tensile cracking must preserve tensile continuity
+    //     (Et <= E, no 100x ft jump) for BOTH Gf > 0 and tension_softening_eps > 0 branches!
+    for (int mode = 0; mode < 2; ++mode) {
+        MatrixMat2D matSc = matC;
+        matSc.Gf = (mode == 0) ? 120.0 : 0.0;
+        matSc.tension_softening_eps = (mode == 0) ? 0.0 : 0.002;
+        const double springL = 0.10;
+        const double epsCr = matSc.ft / matSc.E;
+
+        // Case 1: shear-cracked at small tension 0.01*eps_cr -> commit -> reload at 0.01*eps_cr
+        MatrixSpringState commT, trT;
+        SpringResponse r1 = evalMatrixSpring(0.01 * epsCr, 0.0005, matSc, commT, trT, true, springL);
+        require(trT.cracked && !trT.cut, "2D spring shear-cracked at tiny tension");
+        commT = trT;
+        SpringResponse r2 = evalMatrixSpring(0.01 * epsCr, 0.0, matSc, commT, trT, true, springL);
+        const double sigErr = std::fabs(r2.sig - r1.sig) / std::max(std::fabs(r1.sig), 1.0);
+
+        // Case 2: shear-cracked in compression (eps_max_t == 0) -> pull across eps_cr
+        MatrixSpringState commC, trC;
+        evalMatrixSpring(-0.0001, 0.001, matSc, commC, trC, true, springL);
+        require(trC.cracked && !trC.cut, "2D spring shear-cracked in compression");
+        commC = trC;
+        SpringResponse rBelow = evalMatrixSpring(0.99 * epsCr, 0.0, matSc, commC, trC, true, springL);
+        SpringResponse rAbove = evalMatrixSpring(1.01 * epsCr, 0.0, matSc, commC, trC, true, springL);
+        const double jumpRel = std::fabs(rAbove.sig - rBelow.sig) / matSc.ft;
+        std::printf(
+            "  [6f/%s] Shear-cracked tensile continuity: sigErr=%.3e, Et/E=%.3f, eps_cr jump=%.3e\n",
+            (mode == 0) ? "Gf" : "epsSoft", sigErr, r2.Et / matSc.E, jumpRel);
+        require(sigErr < 1.0e-12 && r2.Et <= matSc.E * (1.0 + 1.0e-12) && jumpRel < 0.05,
+                "2D shear-cracked tensile secant clamp prevents 100x stress blow-up");
+    }
+
     std::printf("  PASS C++ Test 6\n");
 }
 

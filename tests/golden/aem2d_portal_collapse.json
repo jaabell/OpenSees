@@ -1,0 +1,15 @@
+{
+  "generated_utc": "2026-12-12T07:29:13.842497+00:00",
+  "platform": "Windows-11-10.0.26100-SP0",
+  "python": "3.12.10",
+  "git_commit": "2e545904a",
+  "CMAKE_CXX_FLAGS": "/DWIN32 /D_WINDOWS /GR /EHsc",
+  "CMAKE_CXX_FLAGS_RELEASE": "/O2 /Ob2 /DNDEBUG",
+  "CMAKE_GENERATOR": "Ninja",
+  "CMAKE_CXX_COMPILER_ID": "MSVC",
+  "CMAKE_CXX_COMPILER_VERSION": "19.44.35228.0",
+  "dt": "2.6953653050797210e-05",
+  "total_steps": "42666",
+  "checkpoints": "10666,21333,31999,42666",
+  "note": "42,666 explicit velocity-Verlet steps compared at 1e-10 depend on FMA/AVX2 contraction and compiler version. Re-run aem_prototypes/regenerate_golden_2d.py if toolchain flags change."
+}

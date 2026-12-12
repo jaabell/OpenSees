@@ -707,6 +707,32 @@ def test_mode_f_hdf5_contract1_to_contract2_roundtrip(tmp_path):
     with pytest.raises(Exception):
         ops.aem("model", "-file", str(bad_path))
 
+    # R3-1: Verify Contract 1 14-column G_f snap-back guard fails closed on load
+    # (E=25e9, ft=2.5e6, L=1.0 m => L_max = 2*25e9*80/(2.5e6)^2 = 0.64 m < 1.0 m)
+    snap_path = tmp_path / "snap.aem.h5"
+    ac.write_valid_aem_model(snap_path, ndm=2, include_rebars=False, gf=80.0, w_sep=1.0e-3)
+    assert ac.validate_aem_model(str(snap_path)) == []
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.aem("init", 1)
+    with pytest.raises(Exception):
+        ops.aem("model", "-file", str(snap_path))
+
+    # Mode-F final state note: when nSteps % every != 0 (50 steps, every=7),
+    # Contract 2 MUST include the final step (50) and stay fully valid.
+    tail_out = tmp_path / "tail_every7.ladruno"
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.aem("init", 1, "-nf", 5.0e-3, "-sf", 1.0e-3, "-gravity", 0.0, -9.81)
+    ops.aem("model", "-file", str(model_path))
+    ops.aem("output", "-file", str(tail_out), "-every", 7, "-compress", 1)
+    assert ops.aem("analyze", 50, dt) == 0
+    ops.aem("output", "-close")
+    assert ac.validate_aem_results(str(tail_out)) == []
+    with h5py.File(tail_out, "r") as f:
+        steps = f["MODEL_STAGE[0]/RESULTS/ON_AEM_BLOCKS/STEP"][...]
+        assert list(steps) == [0, 7, 14, 21, 28, 35, 42, 49, 50]
+
 
 # ---------------------------------------------------------------------------
 # Claude Round-2 Review Gates (R2-1, R2-2, R2-3, R2-4)

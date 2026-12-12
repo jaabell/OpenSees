@@ -35,13 +35,13 @@ static double relFdTangentError(
     const Versor& qi,
     const double uj[3],
     const Versor& qj,
-    double* skewRatioOut = nullptr) {
+    double* skewRatioOut = nullptr,
+    double eps = 1.0e-7) {
   double f0[12];
   double K[144];
   Interface3DData copy0 = iface;
   interfaceResidualAndTangent3D(copy0, ui, qi, uj, qj, f0, K, true, false, true);
 
-  const double eps = 1.0e-7;
   double Kfd[144];
   for (int col = 0; col < 12; ++col) {
     double uiP[3] = {ui[0], ui[1], ui[2]};
@@ -211,7 +211,7 @@ int main() {
     }
   }
 
-  // --- Test 3: Active G_f tensile softening + 3D shear exact 12x12 FD tangent ---
+  // --- Test 3: Active G_f tensile softening + mixed envelope/unloading + 3D shear FD tangent ---
   {
     MatrixMat3D matGf;
     matGf.kind = MAT3D_GF_TENSILE;
@@ -226,20 +226,48 @@ int main() {
     Interface3DData ifaceGf = makeRectFaceInterface3D(
         ciG, cjG, fcG, n0, t1, 0.10, 0.10, 2, 2, matGf);
 
-    // Pull well past cracking (dn_cr = 3e6*0.1/30e9 = 1e-5 m) + 3D shear + rotation
+    // dn_cr = 1.0e-5 m, w_c = 120/3e6 - 0.5*1e-5 = 3.5e-5 m.
+    // Pre-crack uniformly to w = 1.5e-5 m (exp(-w/w_c) ~= 0.65) and commit, then
+    // apply a small rotation + shear so 2 springs advance further onto the active
+    // softening envelope (exp(-w/w_c) in ~0.35..0.55) while 2 springs unload!
+    const double ui0[3] = {0.0, 0.0, 0.0};
+    const double ujPre[3] = {2.5e-5, 0.0, 0.0};
+    const Versor qId = versorIdentity();
+    double fPre[12], kPre[144];
+    interfaceResidualAndTangent3D(ifaceGf, ui0, qId, ujPre, qId, fPre, kPre);
+    commitInterface3D(ifaceGf);
+
     const double ui[3] = {0.0, 0.0, 0.0};
-    const double uj[3] = {3.5e-5, 2.0e-5, -1.5e-5};
-    const double thI[3] = {0.02, -0.01, 0.015};
-    const double thJ[3] = {-0.015, 0.025, -0.01};
+    const double uj[3] = {2.5e-5, 2.0e-5, -1.5e-5};
+    const double thI[3] = {0.0, 0.0, 0.0};
+    const double thJ[3] = {0.0, 3.0e-4, -2.5e-4};
     const Versor qi = versorFromVec(thI);
     const Versor qj = versorFromVec(thJ);
 
+    // Verify genuinely mixed active softening & unloading regime (exp(-w/w_c) in [0.15, 0.85])
+    Interface3DData probeGf = ifaceGf;
+    double fProbe[12], kProbe[144];
+    interfaceResidualAndTangent3D(probeGf, ui, qi, uj, qj, fProbe, kProbe);
+    const double wcRef = matGf.Gf / matGf.ft - 0.5 * (matGf.ft * 0.10 / matGf.E);
+    int nActiveSoft = 0;
+    int nUnloading = 0;
+    for (size_t s = 0; s < probeGf.springs.size(); ++s) {
+      const double wPrev = ifaceGf.springs[s].state.w_max;
+      const double wNow = probeGf.springs[s].trial.w_max;
+      const double decay = std::exp(-wNow / wcRef);
+      if (wNow > wPrev + 1.0e-12 && decay > 0.15 && decay < 0.85) {
+        ++nActiveSoft;
+      } else if (wNow <= wPrev + 1.0e-12) {
+        ++nUnloading;
+      }
+    }
+
     double skewGf = 0.0;
-    const double fdErrGf = relFdTangentError(ifaceGf, ui, qi, uj, qj, &skewGf);
+    const double fdErrGf = relFdTangentError(ifaceGf, ui, qi, uj, qj, &skewGf, 1.0e-9);
     std::printf(
-        "[Test 3] Active G_f softening + 3D shear 12x12 FD err=%.3e (skew=%.3f)\n",
-        fdErrGf, skewGf);
-    if (!(fdErrGf < 1.0e-8)) {
+        "[Test 3] Active G_f softening (soft=%d, unload=%d) + 3D shear 12x12 FD err=%.3e (skew=%.3f)\n",
+        nActiveSoft, nUnloading, fdErrGf, skewGf);
+    if (!(nActiveSoft >= 1 && nUnloading >= 1 && fdErrGf < 1.0e-8 && skewGf > 1.0e-3)) {
       ++failed;
     }
   }
@@ -359,10 +387,175 @@ int main() {
     }
   }
 
+  // --- Test 6: Full 3D Concrete (compression crushing + 3D Mohr-Coulomb + mixed w_sep + 3D Rebar) ---
+  {
+    MatrixMat3D matC;
+    matC.kind = MAT3D_CONCRETE;
+    matC.E = 30.0e9;
+    matC.G = 12.0e9;
+    matC.ft = 3.0e6;
+    matC.Gf = 120.0;
+    matC.fc = 30.0e6;
+    matC.eps_c0 = 0.002;
+    matC.eps_cu = 0.006;
+    matC.tau0 = 2.5e6;
+    matC.mu = 0.70;
+    matC.res_shear_factor = 0.20;
+    matC.w_sep = 2.0e-3;
+
+    const double ciC[3] = {0.0, 0.0, 0.0};
+    const double cjC[3] = {0.20, 0.0, 0.0};
+    const double fcC[3] = {0.10, 0.0, 0.0};
+    Interface3DData ifaceC = makeRectFaceInterface3D(
+        ciC, cjC, fcC, n0, t1, 0.20, 0.20, 2, 2, matC);
+
+    // 6a: Pre-crack in tension, commit, then compress into crushing softening
+    // (ec = 0.0035 in (eps_c0, eps_cu)) with 3D biaxial shear slip + rotation!
+    const Versor qId = versorIdentity();
+    const double u0[3] = {0.0, 0.0, 0.0};
+    const double uCrack[3] = {4.0e-5, 0.0, 0.0};
+    double fTmp[12], kTmp[144];
+    interfaceResidualAndTangent3D(ifaceC, u0, qId, uCrack, qId, fTmp, kTmp);
+    commitInterface3D(ifaceC);
+
+    const double ujComp[3] = {-7.0e-4, 3.0e-4, -2.5e-4};  // ec = 0.0035 (crushing softening) + 3D shear slip
+    const double thI[3] = {0.04, -0.02, 0.03};
+    const double thJ[3] = {-0.03, 0.03, -0.02};
+    const Versor qiC = versorFromVec(thI);
+    const Versor qjC = versorFromVec(thJ);
+    double skewMC = 0.0;
+    const double fdMC = relFdTangentError(ifaceC, u0, qiC, ujComp, qjC, &skewMC);
+    std::printf(
+        "[Test 6a] 3D Concrete crushing + 3D Mohr-Coulomb slip 12x12 FD err=%.3e (skew=%.3f)\n",
+        fdMC, skewMC);
+    if (!(fdMC < 1.0e-7 && skewMC > 1.0e-2)) {
+      ++failed;
+    }
+
+    // 6b: Mixed-mode w_sep separation via pure 3D shear (> w_sep=2 mm), then re-close in compression:
+    // closed cut concrete retains Coulomb friction (non-zero shear + exact FD tangent).
+    Interface3DData ifaceCut = makeRectFaceInterface3D(
+        ciC, cjC, fcC, n0, t1, 0.20, 0.20, 2, 2, matC);
+    const double uShearCut[3] = {0.0, 1.8e-3, 1.5e-3};  // hypot = 2.34e-3 > w_sep = 2.0e-3
+    interfaceResidualAndTangent3D(ifaceCut, u0, qId, uShearCut, qId, fTmp, kTmp);
+    const bool newlySep = commitInterface3D(ifaceCut);
+
+    const double uReclose[3] = {-2.0e-4, 4.0e-4, -3.0e-4};
+    double fRe[12], kRe[144];
+    interfaceResidualAndTangent3D(ifaceCut, u0, qId, uReclose, qId, fRe, kRe);
+    double skewCut = 0.0;
+    const double fdCut = relFdTangentError(ifaceCut, u0, qId, uReclose, qId, &skewCut);
+    const double vShearRe = std::hypot(fRe[7], fRe[8]);
+    const double vCoulombExpected = matC.mu * std::fabs(fRe[6]);
+    const double fricErr = std::fabs(vShearRe - vCoulombExpected) / std::max(vCoulombExpected, 1.0);
+    std::printf(
+        "[Test 6b] Mixed-mode w_sep cut (sep=%d) + closed Coulomb friction err=%.3e | 12x12 FD err=%.3e\n",
+        newlySep ? 1 : 0, fricErr, fdCut);
+    if (!(newlySep && ifaceCut.separated && fricErr < 1.0e-12 && fdCut < 1.0e-7)) {
+      ++failed;
+    }
+
+    // 6c: 3D Rebar (yielding + 2D dowel cap + active strain rupture ramp) under large 3D rotation
+    MatrixMat3D matZero = matEl;
+    matZero.E = 1.0e3;
+    matZero.G = 1.0e3;
+    Interface3DData ifaceRb = makeRectFaceInterface3D(
+        ciC, cjC, fcC, n0, t1, 0.20, 0.20, 1, 1, matZero);
+    RebarMat3D rmat;
+    rmat.Es = 200.0e9;
+    rmat.Gs = 77.0e9;
+    rmat.fy = 420.0e6;
+    rmat.fu = 550.0e6;
+    rmat.hardening = 0.01;
+    rmat.eps_u = 0.10;
+    rmat.shear_weight = 0.2;
+    rmat.softening_factor = 0.10;  // ramp width = 0.01
+    const double rbPt1[3] = {0.10, 0.06, 0.06};
+    const double rbPt2[3] = {0.10, -0.06, -0.06};
+    const double rbAx1[3] = {1.0, 0.15, -0.10};
+    const double rbAx2[3] = {1.0, -0.10, 0.12};
+    addRebarSpring3D(ifaceRb, ciC, cjC, rbPt1, 2.0e-4, rbAx1, rmat);
+    addRebarSpring3D(ifaceRb, ciC, cjC, rbPt2, 2.0e-4, rbAx2, rmat);
+
+    // Yield + enter active rupture ramp (eps ~= 0.103 in (0.10, 0.11)) + 3D dowel shear + rotation
+    const double uRb[3] = {0.0206, 0.004, -0.003};
+    const double thIRb[3] = {0.15, -0.10, 0.08};
+    const double thJRb[3] = {-0.12, 0.14, -0.09};
+    const Versor qiRb = versorFromVec(thIRb);
+    const Versor qjRb = versorFromVec(thJRb);
+    double skewRb = 0.0;
+    const double fdRb = relFdTangentError(ifaceRb, u0, qiRb, uRb, qjRb, &skewRb);
+    std::printf(
+        "[Test 6c] 3D Rebar (yielding + dowel cap + active ramp) 12x12 FD err=%.3e (skew=%.3f)\n",
+        fdRb, skewRb);
+    if (!(fdRb < 1.0e-7)) {
+      ++failed;
+    }
+
+    // 6d: Shear-cracking before tensile cracking must preserve tensile continuity (Et <= E, no ft jump)
+    {
+      Spring3D spSc;
+      spSc.area = 0.01;
+      spSc.length = 0.10;
+      const double epsCr = matC.ft / matC.E;
+      const double dTinyT[3] = {0.01 * epsCr * spSc.length, 0.0005 * spSc.length, 0.0};
+      double f1[3], d1[9], f2[3], d2[9];
+      evalSpring3D(matC, spSc, dTinyT, f1, d1, true);
+      spSc.state = spSc.trial;  // commit shear-cracked state with eps_max_t = 0.01*epsCr
+      const double dReload[3] = {0.01 * epsCr * spSc.length, 0.0, 0.0};
+      evalSpring3D(matC, spSc, dReload, f2, d2, true);
+      const double etReload = d2[0] * spSc.length / spSc.area;
+      const double sigErr = std::fabs(f2[0] - f1[0]) / std::max(std::fabs(f1[0]), 1.0);
+
+      // Also crack in compression shear (eps_max_t == 0), then pull continuously across eps_cr
+      Spring3D spCompSc;
+      spCompSc.area = 0.01;
+      spCompSc.length = 0.10;
+      const double dCompS[3] = {-0.0001 * spCompSc.length, 0.001 * spCompSc.length, 0.0};
+      evalSpring3D(matC, spCompSc, dCompS, f1, d1, true);
+      spCompSc.state = spCompSc.trial;
+      const double dBelow[3] = {0.99 * epsCr * spCompSc.length, 0.0, 0.0};
+      const double dAbove[3] = {1.01 * epsCr * spCompSc.length, 0.0, 0.0};
+      evalSpring3D(matC, spCompSc, dBelow, f1, d1, true);
+      evalSpring3D(matC, spCompSc, dAbove, f2, d2, true);
+      const double sigBelow = f1[0] / spCompSc.area;
+      const double sigAbove = f2[0] / spCompSc.area;
+      const double jumpRel = std::fabs(sigAbove - sigBelow) / matC.ft;
+      std::printf(
+          "[Test 6d] Shear-cracked tensile continuity: sigErr=%.3e, Et/E=%.3f, eps_cr jump=%.3e\n",
+          sigErr, etReload / matC.E, jumpRel);
+      if (!(sigErr < 1.0e-12 && etReload <= matC.E * (1.0 + 1.0e-12) && jumpRel < 0.05)) {
+        ++failed;
+      }
+    }
+
+    // 6e: 3D Rebar first-cut step (!rb.state.cut) with eqSig >= fu + elastic 3D shear FD tangent
+    {
+      Interface3DData ifaceRbFirst = makeRectFaceInterface3D(
+          ciC, cjC, fcC, n0, t1, 0.20, 0.20, 1, 1, matZero);
+      RebarMat3D rmatFirst = rmat;
+      rmatFirst.fy = 400.0e6;
+      rmatFirst.fu = 500.0e6;
+      rmatFirst.hardening = 0.05;
+      rmatFirst.eps_u = 0.12;
+      rmatFirst.shear_weight = 0.5;
+      addRebarSpring3D(ifaceRbFirst, ciC, cjC, rbPt1, 2.0e-4, rbAx1, rmatFirst);
+      const double uFirst[3] = {0.015 * 0.20, 0.002 * 0.20, 0.001 * 0.20};
+      double skewFirst = 0.0;
+      const double fdFirst = relFdTangentError(ifaceRbFirst, u0, qId, uFirst, qId, &skewFirst, 1.0e-8);
+      std::printf(
+          "[Test 6e] 3D Rebar first-cut eqSig>=fu + elastic 3D shear 12x12 FD err=%.3e\n",
+          fdFirst);
+      if (!(fdFirst < 1.0e-7)) {
+        ++failed;
+      }
+    }
+  }
+
   if (failed != 0) {
     std::printf("FAILED: %d test(s)\n", failed);
     return 1;
   }
-  std::printf("ALL 5 C++ 3D SE(3) KERNEL PARITY TESTS PASSED!\n");
+  std::printf("ALL 6 C++ 3D SE(3) KERNEL PARITY TESTS PASSED!\n");
   return 0;
 }
