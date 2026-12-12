@@ -34,7 +34,7 @@ def omega(eps):
     return 1.0 - 0.85 * (1.0 - math.exp(-5.0 * a ** 0.8))
 
 
-def build(yp, steel=True, eps_y=EPS_Y):
+def build(yp, steel=True, eps_y=EPS_Y, cyclic=True):
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 3)
     L = 100.0
@@ -54,7 +54,7 @@ def build(yp, steel=True, eps_y=EPS_Y):
         ops.uniaxialMaterial("Elastic", 3, ES)
     ops.element("Truss", 41, 21, 22, A, 3)
     ops.element("Truss", 42, 22, 23, A, 3)
-    ops.uniaxialMaterial("LadrunoBondSlip", 2, 15.0, 1.0, 2.0, 6.0, 6.0, 0.4, "-cyclic")
+    ops.uniaxialMaterial("LadrunoBondSlip", 2, 15.0, 1.0, 2.0, 6.0, 6.0, 0.4, *(["-cyclic"] if cyclic else []))
     scale = math.pi * D * 150.0
     for tag, node, xi, nb in ((31, 21, -0.5, [22]), (32, 22, 0.5, [21, 23])):
         extra = ["-yieldPen", eps_y, EPS_SU, "-barNodes", *nb] if yp else []
@@ -115,6 +115,48 @@ def test_yielded_bar_slips_more():
     build(True); b = pull(path)
     s_a, s_b = abs(a[-1]["slip"][1]), abs(b[-1]["slip"][1])
     assert s_b > 1.5 * s_a, (s_a, s_b)
+
+
+def pull_checked(path, tol=1e-9):
+    """pull with a force test; per step: iterations, |residual| re-evaluated after the commit, slip, Omega_y"""
+    ops.test("NormUnbalance", tol, 50, 0)
+    ops.timeSeries("Path", 1, "-dt", 1.0, "-values", 0.0, *path, path[-1])   # (the series is 0 at its end time)
+    ops.pattern("Plain", 1, 1)
+    ops.sp(23, 1, 1.0)
+    ops.integrator("LoadControl", 1.0); ops.analysis("Static")
+    out = []
+    for _ in path:
+        assert ops.analyze(1) == 0
+        it = ops.testIter()
+        ops.reactions()             # element forces at the committed state (Omega_y as committed)
+        r = [ops.nodeReaction(n, 1) for n in (21, 22)]
+        r += [f for n in (12, 13, 16, 17) for f in ops.nodeReaction(n)]
+        out.append({"iters": it, "res": math.sqrt(sum(f * f for f in r)),
+                    "slip": ops.eleResponse(32, "slip")[0], "yp": list(ops.eleResponse(32, "yieldPenetration"))})
+    return out
+
+
+def test_converged_state_is_in_equilibrium_with_committed_omega():
+    # Omega_y used to be updated in commitState only: each commit then dropped the bond force at an unchanged
+    # slip and left an out-of-balance force no step size could remove (RW2 storey sb1220yp, step 539)
+    build(True, cyclic=False)                 # no bond damage: Omega_y is the only history variable here
+    out = pull_checked(ramp(2.0, 40))
+    assert out[-1]["yp"][2] < 0.6             # the bar yielded well past eps_y
+    fmax = A * FY
+    assert max(r["res"] for r in out) < 1e-6 * fmax, max(r["res"] for r in out)
+
+
+def test_omega_does_not_depend_on_the_step_size():
+    build(True, cyclic=False); a = pull_checked(ramp(2.0, 10))
+    build(True, cyclic=False); b = pull_checked(ramp(2.0, 80))
+    assert a[-1]["yp"][2] == pytest.approx(b[-1]["yp"][2], rel=1e-3)
+    assert a[-1]["slip"] == pytest.approx(b[-1]["slip"], rel=1e-3)
+
+
+def test_newton_converges_with_the_omega_tangent():
+    build(True, cyclic=False)
+    out = pull_checked(ramp(2.0, 20), tol=1e-8)
+    assert max(r["iters"] for r in out) <= 6, [r["iters"] for r in out]
 
 
 SCRIPT = r'''

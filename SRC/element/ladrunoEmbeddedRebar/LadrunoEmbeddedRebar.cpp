@@ -65,7 +65,7 @@ LadrunoEmbeddedRebar::LadrunoEmbeddedRebar(int tag, int ndm_, int rebarNode,
     bipenalty(bipenalty_), bpMode(bpMode_), bpDt(bpDt_), bpBeta(bpBeta_),
     mPenalty(0.0), bpResolved(false),
     theNodes(0), K(0), P(0), M0(0), bondEnergyResp(0),
-    nBar(0), ypEpsY(0.0), ypEpsSu(0.0), ypEpsMax(0.0), ypOmega(1.0), snap(0)
+    nBar(0), ypEpsY(0.0), ypEpsSu(0.0), ypEpsMax(0.0), ypOmega(1.0), ypOmegaT(1.0), ypDOmega(0.0), ypJarg(-1), snap(0)
 {
   connectedNodes(0) = rebarNode;
   for (int i = 0; i < nHost; i++)
@@ -124,11 +124,41 @@ double LadrunoEmbeddedRebar::omegaOf(double eps) const
   return 1.0 - 0.85 * (1.0 - exp(-5.0 * pow(a, 0.8)));
 }
 
+// dOmega/deps = -0.85 * 5 * 0.8 a^-0.2 exp(-5 a^0.8) / (eps_su - eps_y); the a^-0.2
+// singularity at first yield is cut at a = 1e-8 (slope there ~ -1e2/(eps_su - eps_y))
+double LadrunoEmbeddedRebar::omegaSlope(double eps) const
+{
+  if (nBar == 0 || eps <= ypEpsY) return 0.0;
+  double a = (eps - ypEpsY) / (ypEpsSu - ypEpsY);
+  if (a < 1.0e-8) a = 1.0e-8;
+  return -3.4 * pow(a, -0.2) * exp(-5.0 * pow(a, 0.8)) / (ypEpsSu - ypEpsY);
+}
+
+// J.A. Abell (ladruño): Omega_y is evaluated at the trial state, from
+// max(committed max strain, current strain). It used to be updated in
+// commitState only (lagging one step): every commit then dropped the bond
+// force at an unchanged slip, so each converged state left an out-of-balance
+// force that no step size could remove. Now the converged state is in
+// equilibrium with the Omega_y it commits, and the tangent carries dOmega/deps.
+void LadrunoEmbeddedRebar::trialOmega(void)
+{
+  ypOmegaT = ypOmega; ypDOmega = 0.0; ypJarg = -1;
+  if (nBar == 0) return;
+  int j = -1;
+  double e = this->barStrain(&j);
+  if (e > ypEpsMax) {
+    ypOmegaT = this->omegaOf(e);
+    ypDOmega = this->omegaSlope(e);
+    ypJarg = j;
+  }
+}
+
 // axial strain of the bar segments rebar node -> neighbour (small strain,
 // along the reference segment); the largest one
-double LadrunoEmbeddedRebar::barStrain(void)
+double LadrunoEmbeddedRebar::barStrain(int* jarg)
 {
   double emax = -1.0e300;
+  if (jarg != 0) *jarg = -1;
   if (nBar == 0 || theNodes == 0 || theNodes[0] == 0) return 0.0;
   const Vector& X0 = theNodes[0]->getCrds();
   const Vector& u0 = theNodes[0]->getTrialDisp();
@@ -145,7 +175,7 @@ double LadrunoEmbeddedRebar::barStrain(void)
     }
     if (L2 <= 0.0) continue;
     double e = du / L2;               // (du . dX/L)/L
-    if (e > emax) emax = e;
+    if (e > emax) { emax = e; if (jarg != 0) *jarg = j; }
   }
   return (emax > -1.0e300) ? emax : 0.0;
 }
@@ -161,7 +191,7 @@ LadrunoEmbeddedRebar::LadrunoEmbeddedRebar()
     bipenalty(false), bpMode(0), bpDt(0.0), bpBeta(0.0),
     mPenalty(0.0), bpResolved(false),
     theNodes(0), K(0), P(0), M0(0), bondEnergyResp(0),
-    nBar(0), ypEpsY(0.0), ypEpsSu(0.0), ypEpsMax(0.0), ypOmega(1.0), snap(0)
+    nBar(0), ypEpsY(0.0), ypEpsSu(0.0), ypEpsMax(0.0), ypOmega(1.0), ypOmegaT(1.0), ypDOmega(0.0), ypJarg(-1), snap(0)
 {
 }
 
@@ -361,7 +391,7 @@ int LadrunoEmbeddedRebar::commitState(void)
   }
   int ok = this->Element::commitState();
   if (bondMat != 0) ok += bondMat->commitState();
-  if (nBar > 0) {                     // yield penetration: irreversible, lags one step
+  if (nBar > 0) {                     // yield penetration: irreversible (= the trial Omega_y)
     double e = this->barStrain();
     if (e > ypEpsMax) ypEpsMax = e;
     ypOmega = this->omegaOf(ypEpsMax);
@@ -422,8 +452,9 @@ void LadrunoEmbeddedRebar::formBandTraction(Vector& g, double& s, Vector& gt,
 
   if (bondMat != 0) {
     bondMat->setTrialStrain(s);
-    Faxial = bondMat->getStress()  * bondScale * ypOmega;   // ypOmega = 1 without -yieldPen
-    kAxial = bondMat->getTangent() * bondScale * ypOmega;
+    this->trialOmega();                                       // ypOmegaT = 1 without -yieldPen
+    Faxial = bondMat->getStress()  * bondScale * ypOmegaT;
+    kAxial = bondMat->getTangent() * bondScale * ypOmegaT;
   } else {
     Faxial = kAxialPerfect * s;
     kAxial = kAxialPerfect;
@@ -500,6 +531,32 @@ const Matrix& LadrunoEmbeddedRebar::getTangentStiff(void)
 
   // K = Bᵀ D B (shared kernel, ADR 23 §D1; c = [1, -N_1, ..., -N_M]).
   LadrunoEmbedded::assembleTangent(*K, Nshape, D, ndm);
+
+  // -yieldPen while the bar strain grows past its max: F = tau(s) A Omega_y(e),
+  // e = (u_b - u_0).dX/L^2 of segment ypJarg -> dF/du = tau A Omega_y' de/du
+  // (rows c_p dirCur, columns rebar node and bar node; unsymmetric)
+  if (bondMat != 0 && ypDOmega != 0.0 && ypJarg >= 0) {
+    Node* nb = theNodes[1 + nHost + ypJarg];
+    const Vector& X0 = theNodes[0]->getCrds();
+    const Vector& X1 = nb->getCrds();
+    double L2 = 0.0;
+    Vector dx(ndm);
+    for (int k = 0; k < ndm; k++) { dx(k) = X1(k) - X0(k); L2 += dx(k) * dx(k); }
+    if (L2 > 0.0) {
+      const double f = bondMat->getStress() * bondScale * ypDOmega / L2;
+      const int cb = (1 + nHost + ypJarg) * ndm;
+      for (int p = 0; p < 1 + nHost; p++) {
+        const double cp = (p == 0) ? 1.0 : -Nshape(p - 1);
+        for (int a = 0; a < ndm; a++) {
+          const double r = cp * dirCur(a) * f;
+          for (int k = 0; k < ndm; k++) {
+            (*K)(p * ndm + a, k)      -= r * dx(k);
+            (*K)(p * ndm + a, cb + k) += r * dx(k);
+          }
+        }
+      }
+    }
+  }
   return *K;
 }
 
@@ -802,7 +859,7 @@ int LadrunoEmbeddedRebar::getResponse(int responseID, Information& eleInfo)
   this->formBandTraction(g, s, gt, Faxial, kAxial);
   switch (responseID) {
   case 1: return eleInfo.setDouble(s);
-  case 2: return eleInfo.setDouble((bondMat != 0) ? bondMat->getStress() * ypOmega
+  case 2: return eleInfo.setDouble((bondMat != 0) ? bondMat->getStress() * ypOmegaT
                                                   : kAxialPerfect * s);
   case 3: return eleInfo.setDouble(Faxial);
   case 4: {
