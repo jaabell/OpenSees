@@ -215,6 +215,9 @@ ladrunoDR(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv);
 int   // Ladruno WP-221: half-storage asymmetry guard query
 ladrunoSymmetryGuard(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv);
 
+int   // Ladruno WP-296: element activation that keeps the sparsity
+ladrunoActivate(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv);
+
 int
 videoPlayer(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv);
 

@@ -32,6 +32,7 @@
 
 #include <FE_Element.h>
 #include <LadrunoThreads.h>   // Ladruno WP-192
+#include <LadrunoActivation.h> // Ladruno WP-296: orphan-DOF stamp of inactive elements
 #include <vector>
 #include <stdlib.h>
 
@@ -446,6 +447,10 @@ FE_Element::addKtToTang(double fact)
 	    opserr << "- this should not be called on a Subdomain!\n";
 	}    	    	    
     }
+    // Ladruno WP-296 (ADR-296 D3): an inactive element adds only the diagonal
+    // stamp of the orphan DOFs it owns (none unless ladrunoActivate made it so).
+    else if (myEle != 0 && myEle->isSubdomain() == false)
+	Ladruno::activationStamp(myEle, *ladrunoTan(), fact);
 }
 
 void  
@@ -497,6 +502,9 @@ FE_Element::addKiToTang(double fact)
 	opserr << "- this should not be called on a Subdomain!\n";
     }    	    	    	
   }	
+  // Ladruno WP-296 (ADR-296 D3): orphan-DOF stamp, as in addKtToTang.
+  else if (myEle != 0 && myEle->isSubdomain() == false)
+    Ladruno::activationStamp(myEle, *ladrunoTan(), fact);
 }
 
 void
