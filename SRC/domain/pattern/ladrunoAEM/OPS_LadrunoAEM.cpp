@@ -326,6 +326,15 @@ int cmdInterface(LadrunoAEMPattern* h)
             mat.res_shear_factor = c[6];
             mat.eps_sep = c[7];
             mat.tension_softening_eps = c[8];
+        } else if (opt == "-gf") {
+            if (!readDoubles(1, &mat.Gf) || !(mat.Gf > 0.0)) {
+                return fail("interface -gf requires Gf > 0");
+            }
+            mat.kind = LadrunoAEMKernel2D::MAT_CONCRETE;
+        } else if (opt == "-wSep") {
+            if (!readDoubles(1, &mat.w_sep) || !(mat.w_sep > 0.0)) {
+                return fail("interface -wSep requires wSep > 0");
+            }
         } else if (opt == "-minStiff") {
             if (!readDoubles(1, &mat.min_stiff_factor) || !(mat.min_stiff_factor >= 0.0)) {
                 return fail("interface -minStiff requires a non-negative value");
@@ -436,6 +445,10 @@ int cmdInfo(LadrunoAEMPattern* h)
     if (what == "internalEnergy") return outDouble(h->internalEnergy());
     if (what == "gravityWork") return outDouble(h->gravityWork());
     if (what == "contactWork") return outDouble(h->contactWork());
+    if (what == "dampingWork") return outDouble(h->dampingWork());
+    if (what == "removedEnergy") return outDouble(h->removedEnergy());
+    if (what == "relaxCracked") return outInt(h->relaxCracked());
+    if (what == "relaxCut") return outInt(h->relaxCut());
     if (what == "energyResidual") return outDouble(h->totalEnergyResidual());
     return fail("info -- unknown query '" + what + "'");
 }
@@ -512,10 +525,11 @@ int OPS_LadrunoAEM(void)
         int maxSteps = 0;
         double dt = 0.0;
         if (!readInt(maxSteps) || !readDoubles(1, &dt)) {
-            return fail("relax <maxSteps> <dt> [-tol v] [-keepTime]");
+            return fail("relax <maxSteps> <dt> [-tol v] [-keepTime] [-noDamage]");
         }
         double tol = 1.0e-4;
         bool resetTime = true;
+        bool commitDamage = true;
         while (OPS_GetNumRemainingInputArgs() > 0) {
             std::string opt;
             if (!readString(opt)) return fail("relax -- expected option flag");
@@ -523,11 +537,13 @@ int OPS_LadrunoAEM(void)
                 if (!readDoubles(1, &tol) || !(tol > 0.0)) return fail("relax -tol requires > 0");
             } else if (opt == "-keepTime") {
                 resetTime = false;
+            } else if (opt == "-noDamage") {
+                commitDamage = false;
             } else {
                 return fail("relax -- unknown option '" + opt + "'");
             }
         }
-        const int stepsTaken = h->relax(maxSteps, dt, tol, resetTime);
+        const int stepsTaken = h->relax(maxSteps, dt, tol, resetTime, commitDamage);
         if (stepsTaken < 0) return -1;
         return outInt(stepsTaken);
     }

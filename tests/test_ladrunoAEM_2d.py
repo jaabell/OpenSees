@@ -412,23 +412,43 @@ def test_mode_f_portal_frame_sudden_column_removal_collapse():
     # Conservative per-block Gershgorin bound (incl. multi-neighbour & stiffDamp)
     assert 3.0e-5 < dt_crit < 1.2e-4
     dt = min(0.50 * dt_crit, 5.0e-5)
-    n_steps = int(round(1.15 / dt))
+    total_steps = int(round(1.15 / dt))
 
-    assert ops.aem("analyze", n_steps, dt) == 0
+    # R2-5: Tight golden trajectory verification at 4 checkpoints (replaces loose bands)
+    golden_path = Path(__file__).resolve().parent / "golden" / "aem2d_portal_collapse.npz"
+    golden = np.load(golden_path)
+    checkpoints = [int(x) for x in golden["checkpoints"]]
+    assert checkpoints[-1] == total_steps
+    assert abs(float(golden["dt"]) - dt) < 1e-12
+
+    done = 0
+    for idx, cp in enumerate(checkpoints):
+        assert ops.aem("analyze", cp - done, dt) == 0
+        done = cp
+        disp_cur = np.asarray(ops.aem("blockData", "disp"), dtype=float)
+        vel_cur = np.asarray(ops.aem("blockData", "vel"), dtype=float)
+        assert np.allclose(disp_cur, golden["disps"][idx], atol=1e-10, rtol=1e-10)
+        assert np.allclose(vel_cur, golden["vels"][idx], atol=1e-9, rtol=1e-9)
+        assert int(ops.aem("info", "numSeparated")) == int(golden["num_separated"][idx])
+        assert int(ops.aem("info", "peakContacts")) == int(golden["peak_contacts"][idx])
+
     n_sep = int(ops.aem("info", "numSeparated"))
-    peak_con = int(ops.aem("info", "peakContacts"))
     tip_c = ops.aem("blockData", "centroid", c2b[(10, 5)])
+    assert n_sep == 3
+    assert 0.20 < tip_c[1] < 0.28
 
-    # Regression snapshot: right cantilever separates, impacts ground, and settles near y ~ 0.24 m
-    assert 3 <= n_sep <= 6, f"Expected 3-6 separated faces in portal collapse snapshot, got {n_sep}"
-    assert peak_con >= 6
-    assert 0.10 < tip_c[1] < 0.45
+    # R2-4: Full collapse energy balance including dampingWork, contactWork, cracking & separation
+    gw = float(ops.aem("info", "gravityWork"))
+    dw = float(ops.aem("info", "dampingWork"))
+    er = float(ops.aem("info", "energyResidual"))
+    assert gw > 50.0e3 and dw > 1.0e3
+    assert abs(er) / abs(gw) < 1.0e-4, f"Portal collapse energy balance residual too large: {er} / {gw}"
 
     # Verify reset determinism
     ops.aem("reset")
     assert int(ops.aem("info", "numSeparated")) == 0
     assert abs(ops.aem("info", "time")) < 1e-15
-    assert ops.aem("analyze", n_steps, dt) == 0
+    assert ops.aem("analyze", total_steps, dt) == 0
     assert int(ops.aem("info", "numSeparated")) == n_sep
     tip_c2 = ops.aem("blockData", "centroid", c2b[(10, 5)])
     assert abs(tip_c2[1] - tip_c[1]) < 1e-12
@@ -686,3 +706,265 @@ def test_mode_f_hdf5_contract1_to_contract2_roundtrip(tmp_path):
     ops.aem("init", 1)
     with pytest.raises(Exception):
         ops.aem("model", "-file", str(bad_path))
+
+
+# ---------------------------------------------------------------------------
+# Claude Round-2 Review Gates (R2-1, R2-2, R2-3, R2-4)
+# ---------------------------------------------------------------------------
+
+
+def test_mode_a_2d_gf_mesh_objective_fracture_and_wsep():
+    """R2-1: Mesh-objective Ibrahimbegovic §8.4 G_f Mode-I fracture + block-size-independent
+    w_sep separation + fail-closed Irwin/Bazant snap-back guard in 2D C++ kernel."""
+    E = 30.0e9
+    G = 12.0e9
+    ft = 3.0e6
+    Gf_target = 120.0
+    h = 0.10
+    t = 0.10
+    area = h * t
+    L_tot = 0.30  # < E*Gf/ft^2 = 0.40 m so uniaxial tension stays snap-back free
+
+    def run_tensile_prism(n_blocks: int) -> tuple[float, float]:
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        Lb = L_tot / n_blocks
+        for i in range(n_blocks + 1):
+            ops.node(i + 1, i * Lb, 0.0)
+            if i == 0:
+                ops.fix(i + 1, 1, 1, 1)
+            else:
+                ops.fix(i + 1, 0, 1, 1)
+
+        mid_idx = n_blocks // 2
+        for e in range(n_blocks):
+            xf = (e + 0.5) * Lb
+            ft_e = 0.95 * ft if e == mid_idx else ft
+            ops.element(
+                "LadrunoAEMInterface2D",
+                e + 1, e + 1, e + 2,
+                xf, -0.5 * h, xf, 0.5 * h, t, 4,
+                "-E", E, "-G", G,
+                "-concrete", ft_e, 30.0e6, 0.002, 0.006, 3.0e6, 0.7, 0.25, 0.10, 0.0,
+                "-gf", Gf_target,
+            )
+
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(n_blocks + 1, 1.0, 0.0, 0.0)
+
+        ops.system("FullGeneral")
+        ops.numberer("Plain")
+        ops.constraints("Plain")
+        ops.test("NormUnbalance", 1.0e-4, 30)
+        ops.algorithm("NewtonLineSearch", 0.6)
+
+        u_max = 6.0e-4
+        n_steps = 300
+        du = u_max / n_steps
+        ops.integrator("DisplacementControl", n_blocks + 1, 1, du)
+        ops.analysis("Static")
+
+        work = 0.0
+        prev_F = 0.0
+        for _ in range(n_steps):
+            ok = ops.analyze(1)
+            if ok != 0:
+                ops.algorithm("SecantNewton")
+                ok = ops.analyze(1)
+                ops.algorithm("NewtonLineSearch", 0.6)
+            assert ok == 0
+            cur_F = float(ops.getTime())
+            work += 0.5 * (prev_F + cur_F) * du
+            prev_F = cur_F
+
+        # Verify single-face localization: only mid_idx cracked, others stayed intact
+        for e in range(n_blocks):
+            dmg = float(ops.eleResponse(e + 1, "damage")[0])
+            if e == mid_idx:
+                assert dmg == pytest.approx(1.0)
+            else:
+                assert dmg == 0.0
+        return work / area, float(ops.eleResponse(mid_idx + 1, "crackWidth")[0])
+
+    gf_coarse, cw_c = run_tensile_prism(3)
+    gf_fine, cw_f = run_tensile_prism(10)
+    assert abs(gf_coarse - Gf_target) / Gf_target < 5.0e-3, f"Coarse 2D G_f={gf_coarse:.2f}"
+    assert abs(gf_fine - Gf_target) / Gf_target < 5.0e-3, f"Fine 2D G_f={gf_fine:.2f}"
+    assert abs(cw_c - cw_f) < 1.0e-5
+
+    # Fail-closed snap-back guard in both Mode A and Mode F (L=1.0 m >= L_max=0.80 m)
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.node(1, 0.0, 0.0)
+    ops.node(2, 1.0, 0.0)
+    with pytest.raises(ops.OpenSeesError):
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.5, -0.05, 0.5, 0.05, 0.10, 4,
+            "-E", E, "-G", G,
+            "-concrete", ft, 30.0e6, 0.002, 0.006, 3.0e6, 0.7, 0.25, 0.10, 0.0,
+            "-gf", Gf_target,
+        )
+
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.aem("init", 1)
+    ops.aem("block", 0, 0.1, 2400.0, "-verts", 4, 0.0, 0.0, 1.0, 0.0, 1.0, 0.1, 0.0, 0.1)
+    ops.aem("block", 1, 0.1, 2400.0, "-verts", 4, 1.0, 0.0, 2.0, 0.0, 2.0, 0.1, 1.0, 0.1)
+    with pytest.raises(Exception):
+        ops.aem(
+            "interface", 0, 1, 1.0, 0.0, 1.0, 0.1, 4,
+            "-E", E, "-G", G,
+            "-concrete", ft, 30.0e6, 0.002, 0.006, 3.0e6, 0.7, 0.25, 0.10, 0.0,
+            "-gf", Gf_target,
+        )
+
+    # Physical opening separation w_sep = 1.0 mm must sever at u = 1.0 mm for BOTH L=0.1 m and L=0.5 m
+    for L_test in (0.10, 0.50):
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, L_test, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 0, 1, 1)
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.5 * L_test, -0.05, 0.5 * L_test, 0.05, 0.10, 4,
+            "-E", E, "-G", G,
+            "-concrete", ft, 30.0e6, 0.002, 0.006, 3.0e6, 0.7, 0.25, 0.10, 0.0,
+            "-gf", Gf_target, "-wSep", 1.0e-3,
+        )
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.sp(2, 1, 1.5e-3)
+        ops.system("FullGeneral")
+        ops.numberer("Plain")
+        ops.constraints("Transformation")
+        ops.test("NormUnbalance", 1.0e-4, 20)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 0.2)  # 0.3 mm/step -> intact at 0.9 mm (step 3), cut at 1.2 mm (step 4)
+        ops.analysis("Static")
+        assert ops.analyze(3) == 0
+        assert float(ops.eleResponse(1, "separated")[0]) == 0.0
+        assert ops.analyze(1) == 0
+        assert float(ops.eleResponse(1, "separated")[0]) == 1.0
+
+
+def test_mode_a_cracked_closed_mohr_coulomb_nonsymmetric_analyze():
+    """R2-2: Real OpenSeesPy analyze cracking a compressed concrete Mode-A face in shear
+    using a non-symmetric solver (FullGeneral), exercising the coupled d(tau)/d(eps) tangent."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    L = 0.50
+    h = 0.40
+    t = 0.25
+    area = h * t
+    E = 25.0e9
+    G = 10.0e9
+    fc = 30.0e6
+    eps_c0 = 0.002
+    tau0 = 2.0e6
+    mu = 0.70
+    res_shear = 0.20
+
+    ops.node(1, 0.0, 0.0)
+    ops.node(2, L, 0.0)
+    ops.fix(1, 1, 1, 1)
+    ops.fix(2, 0, 0, 1)  # allow axial compression & transverse shear, lock rotation
+    ops.element(
+        "LadrunoAEMInterface2D", 1, 1, 2,
+        0.5 * L, -0.5 * h, 0.5 * L, 0.5 * h, t, 4,
+        "-E", E, "-G", G,
+        "-concrete", 2.5e6, fc, eps_c0, 0.006, tau0, mu, res_shear, 0.10, 0.002,
+        "-noCorot",
+    )
+
+    # Apply combined axial compression (-600 kN -> sigma = -6 MPa) and shear displacement (3 mm)
+    N_comp = 600.0e3
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, -N_comp, 0.0, 0.0)
+    ops.sp(2, 2, 3.0e-3)
+
+    ops.system("FullGeneral")
+    ops.numberer("Plain")
+    ops.constraints("Transformation")
+    ops.test("NormUnbalance", 1.0e-5, 25)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 0.1)
+    ops.analysis("Static")
+
+    for _ in range(10):
+        assert ops.analyze(1) == 0
+
+    forces = ops.eleResponse(1, "forces")
+    # At full load: normal force Fx_j == -N_comp, cracked-closed Mohr-Coulomb shear caps at
+    # V_res = (res_shear * tau0 + mu * |sigma|) * A
+    sig_mag = N_comp / area
+    V_res_exact = (res_shear * tau0 + mu * sig_mag) * area
+    assert abs(forces[3] - (-N_comp)) / N_comp < 1e-8
+    assert abs(forces[4] - V_res_exact) / V_res_exact < 1e-6
+    assert float(ops.eleResponse(1, "damage")[0]) == pytest.approx(1.0)
+    assert float(ops.eleResponse(1, "separated")[0]) == 0.0
+
+
+def test_mode_f_relax_no_damage_and_removed_energy_balance():
+    """R2-3 & R2-4: Verify `aem relax -noDamage` prevents transient cracking, `relaxCracked`/
+    `relaxCut` report damage cleanly, and mid-flight `removeBlock` tracks `removedEnergy` +
+    `dampingWork` for a tight total energy residual."""
+    # Part A (R2-3): Short horizontal concrete cantilever whose static tip moment stays BELOW
+    # cracking (sigma_max ~ 0.65 * ft) while undamped sudden gravity release overshoots ~2x (> ft).
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    E, G = 20.0e9, 8.0e9
+    sz, T, rho = 0.5, 0.3, 2400.0
+    g = 9.81
+    # Static bending stress at top spring of fixed root of a 6-block cantilever is ~1.06 MPa.
+    # Set ft = 1.10 MPa so true static equilibrium is intact, while transient overshoot in
+    # default relax cracks a spring (relaxCracked > 0) and `relax -noDamage` stays intact (0)!
+    ft_fragile = 1.10e6
+    conc = ["-concrete", ft_fragile, 25.0e6, 0.002, 0.006, 2.0e6, 0.7, 0.25, 0.10, 0.002]
+
+    def build_cantilever():
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.aem("init", 1, "-nf", 0.0, "-sf", 0.0, "-gravity", 0.0, -g)
+        for ix in range(7):
+            xa, xb = ix * sz, (ix + 1) * sz
+            ops.aem("block", ix, T, rho, "-verts", 4, xa, 0.0, xb, 0.0, xb, sz, xa, sz, "-E", E, "-G", G)
+        ops.aem("fix", 0, 1, 1, 1)
+        for ix in range(6):
+            xf = (ix + 1) * sz
+            ops.aem("interface", ix, ix + 1, xf, 0.0, xf, sz, 6, "-E", E, "-G", G, *conc)
+
+    # 1. Default relax commits transient overshoot cracking -> relaxCracked > 0
+    build_cantilever()
+    dt = 0.35 * ops.aem("criticalTimeStep")
+    steps_def = int(ops.aem("relax", 25000, dt, "-tol", 1.0e-4))
+    assert steps_def > 0
+    cracked_def = int(ops.aem("info", "relaxCracked"))
+    assert cracked_def > 0, "Expected transient overshoot to crack at least 1 spring in default relax"
+
+    # 2. `relax -noDamage` defers commit until converged -> zero spurious cracking!
+    build_cantilever()
+    steps_nd = int(ops.aem("relax", 25000, dt, "-tol", 1.0e-4, "-noDamage"))
+    assert steps_nd > 0
+    assert int(ops.aem("info", "relaxCracked")) == 0
+    assert int(ops.aem("info", "relaxCut")) == 0
+
+    # Part B (R2-4): Damped free-fall + mid-flight block removal -> dampingWork & removedEnergy
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.aem("init", 1, "-nf", 0.0, "-sf", 0.0, "-gravity", 0.0, -g, "-massDamp", 1.5)
+    ops.aem("block", 0, T, rho, "-verts", 4, 0.0, 2.0, sz, 2.0, sz, 2.0 + sz, 0.0, 2.0 + sz, "-E", E, "-G", G)
+    ops.aem("block", 1, T, rho, "-verts", 4, 2.0, 2.0, 2.0 + sz, 2.0, 2.0 + sz, 2.0 + sz, 2.0, 2.0 + sz, "-E", E, "-G", G)
+    assert ops.aem("analyze", 200, 1.0e-3) == 0
+    assert float(ops.aem("info", "dampingWork")) > 0.0
+    # Remove block 1 mid-flight while it has non-zero kinetic energy
+    ops.aem("removeBlock", 1)
+    assert float(ops.aem("info", "removedEnergy")) > 0.0
+    assert ops.aem("analyze", 200, 1.0e-3) == 0
+    gw = float(ops.aem("info", "gravityWork"))
+    er = float(ops.aem("info", "energyResidual"))
+    assert abs(er) / abs(gw) < 5.0e-3, f"Damped + removed-block energy residual too large: {er} / {gw}"

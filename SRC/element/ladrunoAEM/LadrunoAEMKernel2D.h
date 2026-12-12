@@ -146,7 +146,27 @@ struct MatrixMat2D {
     double eps_sep = 0.10;
     double min_stiff_factor = 1.0e-4;
     double tension_softening_eps = 0.002;
+    // Mesh-objective Mode-I fracture energy G_f (J/m^2, Ibrahimbegovic 2009 §8.4).
+    // When Gf > 0, overrides strain-based tension_softening_eps with
+    //   sigma(w) = ft * exp(-w / w_c),  w_c = Gf/ft - ft*L/(2*E) > 0.
+    double Gf = 0.0;
+    // Physical opening-jump separation threshold w_sep (m).
+    // When w_sep > 0, overrides strain-based eps_sep using sqrt(max(dn,0)^2 + ds^2) >= w_sep.
+    double w_sep = 0.0;
 };
+
+// Irwin / Bazant snap-back monotonicity check: L < 2 * E * G_f / ft^2.
+inline bool checkSnapBackGuard2D(
+    double L, double E, double ft, double Gf, double* lMaxOut = nullptr)
+{
+    if (!(E > 0.0) || !(ft > 0.0) || !(Gf > 0.0) || !(L > 0.0)) {
+        if (lMaxOut != nullptr) *lMaxOut = 0.0;
+        return false;
+    }
+    const double lMax = (2.0 * E * Gf) / (ft * ft);
+    if (lMaxOut != nullptr) *lMaxOut = lMax;
+    return (Gf / ft - 0.5 * (ft * L / E)) > 0.0;
+}
 
 struct RebarMat2D {
     double Es = 200.0e9;
@@ -330,7 +350,8 @@ inline SpringResponse evalMatrixSpring(
     const MatrixMat2D& mat,
     const MatrixSpringState& comm,
     MatrixSpringState& tr,
-    bool compressionContactAfterCut = false)
+    bool compressionContactAfterCut = false,
+    double springL = 1.0)
 {
     tr = comm;
     SpringResponse out;
@@ -366,7 +387,10 @@ inline SpringResponse evalMatrixSpring(
 
     const double epsPos = (eps > 0.0) ? eps : 0.0;
     const double sepNorm = std::hypot(epsPos, gam);
-    if (sepNorm >= mat.eps_sep || (-eps) >= 2.5 * mat.eps_cu) {
+    const bool sepReached = (mat.w_sep > 0.0)
+        ? (sepNorm * springL >= mat.w_sep)
+        : (sepNorm >= mat.eps_sep);
+    if (sepReached || (-eps) >= 2.5 * mat.eps_cu) {
         return cutResponse();
     }
 
@@ -382,7 +406,38 @@ inline SpringResponse evalMatrixSpring(
             Et = mat.E;
         } else {
             tr.cracked = true;
-            if (mat.tension_softening_eps > 0.0) {
+            if (mat.Gf > 0.0 && mat.ft > 0.0) {
+                // Unified Ibrahimbegovic §8.4 mesh-objective Mode-I fracture law:
+                //   sigma(w) = ft * exp(-w / w_c),  w = (eps - eps_cr) * L,
+                //   w_c = G_f / ft - ft * L / (2 * E) > 0.
+                const double dnCr = eps_cr * springL;
+                const double wc = mat.Gf / mat.ft - 0.5 * dnCr;
+                if (wc > 0.0) {
+                    const bool onEnvelope = (!comm.cracked || eps >= comm.eps_max_t) && (eps >= eps_cr);
+                    if (onEnvelope) {
+                        const double wCur = (eps - eps_cr) * springL;
+                        const double envSig = mat.ft * std::exp(-wCur / wc);
+                        sig = envSig;
+                        Et = -(envSig / wc) * springL;
+                    } else {
+                        const double wMax = (comm.eps_max_t > eps_cr)
+                            ? ((comm.eps_max_t - eps_cr) * springL)
+                            : 0.0;
+                        const double envSig = mat.ft * std::exp(-wMax / wc);
+                        if (comm.eps_max_t <= 1.0e-12) {
+                            sig = 0.0;
+                            Et = 0.0;
+                        } else {
+                            const double sec = envSig / comm.eps_max_t;
+                            sig = sec * eps;
+                            Et = sec;
+                        }
+                    }
+                } else {
+                    sig = 0.0;
+                    Et = 0.0;
+                }
+            } else if (mat.tension_softening_eps > 0.0) {
                 const bool onEnvelope = (!comm.cracked || eps >= comm.eps_max_t) && (eps >= eps_cr);
                 if (onEnvelope) {
                     const double uOpen = eps - eps_cr;
@@ -786,7 +841,7 @@ inline void interfaceResidualAndTangent(
         const double dus = tcx * dpx + tcy * dpy;
         const double invL = 1.0 / sp.L;
         SpringResponse sr = evalMatrixSpring(
-            dun * invL, dus * invL, iface.mat, sp.state, sp.trial, compressionContactAfterCut);
+            dun * invL, dus * invL, iface.mat, sp.state, sp.trial, compressionContactAfterCut, sp.L);
 
         if (sp.trial.cut && sr.sig == 0.0 && sr.Et == 0.0) {
             continue;
@@ -880,6 +935,16 @@ inline bool commitInterface(Interface2DData& iface)
         return true;
     }
     return false;
+}
+
+inline void revertInterfaceTrial(Interface2DData& iface)
+{
+    for (size_t s = 0; s < iface.springs.size(); ++s) {
+        iface.springs[s].trial = iface.springs[s].state;
+    }
+    for (size_t r = 0; r < iface.rebars.size(); ++r) {
+        iface.rebars[r].trial = iface.rebars[r].state;
+    }
 }
 
 inline void revertInterfaceToStart(Interface2DData& iface)

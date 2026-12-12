@@ -112,6 +112,7 @@ LadrunoAEMPattern::getCopy(void)
     cp->fIntPrev_ = fIntPrev_;
     cp->fCon_ = fCon_;
     cp->fConPrev_ = fConPrev_;
+    cp->fDampPrev_ = fDampPrev_;
     cp->vHalf_ = vHalf_;
     cp->bondedCounts_ = bondedCounts_;
     cp->bondedPairs_ = bondedPairs_;
@@ -125,6 +126,10 @@ LadrunoAEMPattern::getCopy(void)
     cp->internalEnergy_ = internalEnergy_;
     cp->gravityWork_ = gravityWork_;
     cp->contactWork_ = contactWork_;
+    cp->dampingWork_ = dampingWork_;
+    cp->removedEnergy_ = removedEnergy_;
+    cp->relaxCracked_ = relaxCracked_;
+    cp->relaxCut_ = relaxCut_;
     cp->corotational_ = corotational_;
     cp->contactReady_ = contactReady_;
     cp->stepped_ = stepped_;
@@ -294,6 +299,7 @@ LadrunoAEMPattern::addBlock(int bid,
     fIntPrev_.resize(newNdof, 0.0);
     fCon_.resize(newNdof, 0.0);
     fConPrev_.resize(newNdof, 0.0);
+    fDampPrev_.resize(newNdof, 0.0);
     vHalf_.resize(newNdof, 0.0);
 
     contactReady_ = false;
@@ -360,6 +366,15 @@ LadrunoAEMPattern::addInterface(int bi,
 
     Interface2DData iface = makeInterface2D(
         bi, bj, b1.centroid0, b2.centroid0, p0, p1, T, nSprings, mat, shearLocking, cutRebarOnSep);
+
+    if (mat.kind == LadrunoAEMKernel2D::MAT_CONCRETE && mat.Gf > 0.0) {
+        double lMax = 0.0;
+        if (!LadrunoAEMKernel2D::checkSnapBackGuard2D(iface.L, mat.E, mat.ft, mat.Gf, &lMax)) {
+            opserr << "WARNING LadrunoAEMPattern::addInterface -- snap-back violation (L="
+                   << iface.L << " >= 2*E*G_f/ft^2=" << lMax << "); refine block size\n";
+            return -1;
+        }
+    }
 
     for (const RebarAdd& rb : rebars) {
         const double alen = std::hypot(rb.axis[0], rb.axis[1]);
@@ -551,8 +566,10 @@ LadrunoAEMPattern::analyze(int nSteps, double dt)
             if (invM[idx] == 0.0) {
                 v_[idx] = 0.0;
                 a_[idx] = 0.0;
+                fDampPrev_[idx] = 0.0;
             } else {
                 const double fMassDamp = (massDamp_ > 0.0) ? (massDamp_ * mass[idx] * v_[idx]) : 0.0;
+                fDampPrev_[idx] = fMassDamp;
                 a_[idx] = invM[idx] * (fExt[idx] + fCon_[idx] - fInt_[idx] - fMassDamp);
                 if (!std::isfinite(a_[idx])) {
                     opserr << "ERROR LadrunoAEMPattern::analyze -- non-finite initial acceleration "
@@ -647,6 +664,8 @@ LadrunoAEMPattern::analyze(int nSteps, double dt)
             if (stiffDamp_ > 0.0) {
                 fDamp += stiffDamp_ * (fInt_[idx] - fIntPrev_[idx]) / dt;
             }
+            dampingWork_ += 0.5 * (fDampPrev_[idx] + fDamp) * dq;
+            fDampPrev_[idx] = fDamp;
             const double aNew = invM[idx] * (fExt[idx] + fCon_[idx] - fInt_[idx] - fDamp);
             const double vNew = vHalf_[idx] + 0.5 * dt * aNew;
             if (!std::isfinite(q_[idx]) || !std::isfinite(vNew) || !std::isfinite(aNew)) {
@@ -679,7 +698,7 @@ LadrunoAEMPattern::analyze(int nSteps, double dt)
 }
 
 int
-LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime)
+LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime, bool commitDamage)
 {
     if (maxSteps < 1 || !(dt > 0.0) || !std::isfinite(dt) || !(tol > 0.0) || !std::isfinite(tol)) {
         opserr << "WARNING LadrunoAEMPattern::relax -- need maxSteps >= 1, dt > 0, tol > 0\n";
@@ -698,10 +717,27 @@ LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime)
         contactReady_ = true;
     }
 
+    auto countSpringDamage = [&]() -> std::pair<int, int> {
+        int cracked = 0;
+        int cut = 0;
+        for (const Interface2DData& ifc : ifaces_) {
+            for (const auto& sp : ifc.springs) {
+                if (sp.state.cracked) ++cracked;
+                if (sp.state.cut) ++cut;
+            }
+        }
+        return {cracked, cut};
+    };
+    const auto dmgBefore = countSpringDamage();
+    relaxCracked_ = 0;
+    relaxCut_ = 0;
+
     const int ndof = 3 * nb;
     std::vector<double> invM(static_cast<size_t>(ndof), 0.0);
     std::vector<double> fExt(static_cast<size_t>(ndof), 0.0);
     double fExtMax = 0.0;
+    double rCharSum = 0.0;
+    int rCharCnt = 0;
 
     for (int i = 0; i < nb; ++i) {
         const BlockProxy2D& b = blocks_[static_cast<size_t>(i)];
@@ -715,14 +751,20 @@ LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime)
         fExt[base + 2] = 0.0;
         if (invM[base + 0] > 0.0) fExtMax = std::max(fExtMax, std::fabs(fExt[base + 0]));
         if (invM[base + 1] > 0.0) fExtMax = std::max(fExtMax, std::fabs(fExt[base + 1]));
+        if (active && b.mass > 0.0 && b.iz > 0.0) {
+            rCharSum += std::sqrt(b.iz / b.mass);
+            ++rCharCnt;
+        }
     }
-    const double fScale = std::max(fExtMax, 1.0);
+    const double rChar = (rCharCnt > 0) ? (rCharSum / static_cast<double>(rCharCnt)) : 1.0;
 
     // Zero velocities to begin kinetic-damping dynamic relaxation (Cundall 1976 / ADR-21).
     std::fill(v_.begin(), v_.end(), 0.0);
     std::fill(a_.begin(), a_.end(), 0.0);
 
-    auto evalForces = [&]() -> double {
+    double fScale = fExtMax;
+
+    auto evalForces = [&](bool doCommit) -> double {
         std::fill(fInt_.begin(), fInt_.end(), 0.0);
         for (Interface2DData& ifc : ifaces_) {
             if (ifc.separated) continue;
@@ -738,36 +780,67 @@ LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime)
                 fInt_[static_cast<size_t>(3 * ifc.bi + k)] += fe[k];
                 fInt_[static_cast<size_t>(3 * ifc.bj + k)] += fe[3 + k];
             }
-            if (commitInterface(ifc)) {
-                const uint64_t pkey = packPairKey(ifc.bi, ifc.bj);
-                auto it = bondedCounts_.find(pkey);
-                if (it != bondedCounts_.end()) {
-                    if (--(it->second) <= 0) {
-                        bondedCounts_.erase(it);
-                        bondedPairs_.erase(pkey);
+            if (doCommit) {
+                if (commitInterface(ifc)) {
+                    const uint64_t pkey = packPairKey(ifc.bi, ifc.bj);
+                    auto it = bondedCounts_.find(pkey);
+                    if (it != bondedCounts_.end()) {
+                        if (--(it->second) <= 0) {
+                            bondedCounts_.erase(it);
+                            bondedPairs_.erase(pkey);
+                        }
                     }
                 }
+            } else {
+                revertInterfaceTrial(ifc);
             }
         }
         contact_.computeForces(
-            blocks_, q_.data(), v_.data(), dt, bondedPairs_, fCon_.data(), true, blockActive_.data());
+            blocks_, q_.data(), v_.data(), dt, bondedPairs_, fCon_.data(), doCommit, blockActive_.data());
 
-        double maxRes = 0.0;
+        // Unit-independent scale fallback when gravity / external force is zero.
+        if (!(fScale > 0.0)) {
+            double maxForce = 0.0;
+            for (int i = 0; i < nb; ++i) {
+                const size_t base = static_cast<size_t>(3 * i);
+                if (invM[base + 0] > 0.0) {
+                    maxForce = std::max(maxForce, std::fabs(fInt_[base + 0] - fCon_[base + 0]));
+                }
+                if (invM[base + 1] > 0.0) {
+                    maxForce = std::max(maxForce, std::fabs(fInt_[base + 1] - fCon_[base + 1]));
+                }
+                if (invM[base + 2] > 0.0 && rChar > 0.0) {
+                    maxForce = std::max(maxForce, std::fabs(fInt_[base + 2] - fCon_[base + 2]) / rChar);
+                }
+            }
+            fScale = (maxForce > 0.0) ? maxForce : 1.0;
+        }
+        const double mScale = fScale * rChar;
+
+        double maxRel = 0.0;
         for (int i = 0; i < ndof; ++i) {
             const size_t idx = static_cast<size_t>(i);
             if (invM[idx] == 0.0) {
                 a_[idx] = 0.0;
             } else {
                 const double r = fExt[idx] + fCon_[idx] - fInt_[idx];
-                if (std::fabs(r) > maxRes) maxRes = std::fabs(r);
+                const double denom = ((i % 3) == 2) ? mScale : fScale;
+                const double rel = std::fabs(r) / denom;
+                if (rel > maxRel) maxRel = rel;
                 a_[idx] = invM[idx] * r;
             }
         }
-        return maxRes / fScale;
+        return maxRel;
     };
 
-    double relRes = evalForces();
+    double relRes = evalForces(commitDamage);
     if (relRes <= tol) {
+        if (!commitDamage) {
+            evalForces(true);
+        }
+        const auto dmgAfter = countSpringDamage();
+        relaxCracked_ = std::max(0, dmgAfter.first - dmgBefore.first);
+        relaxCut_ = std::max(0, dmgAfter.second - dmgBefore.second);
         if (resetTime) currentTime_ = 0.0;
         stepped_ = false;
         return 0;
@@ -787,7 +860,7 @@ LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime)
             }
         }
 
-        relRes = evalForces();
+        relRes = evalForces(commitDamage);
 
         for (int i = 0; i < ndof; ++i) {
             const size_t idx = static_cast<size_t>(i);
@@ -813,7 +886,7 @@ LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime)
                 v_[idx] = 0.0;
                 vHalf_[idx] = 0.0;
             }
-            relRes = evalForces();
+            relRes = evalForces(commitDamage);
             kePrev = 0.0;
         } else {
             kePrev = keCur;
@@ -825,13 +898,25 @@ LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime)
         }
     }
 
+    // If transient commits were deferred (-noDamage), commit once at the final equilibrium state.
+    if (!commitDamage) {
+        evalForces(true);
+    }
+
+    const auto dmgAfter = countSpringDamage();
+    relaxCracked_ = std::max(0, dmgAfter.first - dmgBefore.first);
+    relaxCut_ = std::max(0, dmgAfter.second - dmgBefore.second);
+
     std::fill(v_.begin(), v_.end(), 0.0);
     std::fill(vHalf_.begin(), vHalf_.end(), 0.0);
     std::fill(a_.begin(), a_.end(), 0.0);
+    std::fill(fDampPrev_.begin(), fDampPrev_.end(), 0.0);
     // Reset cumulative dynamic work trackers so post-relaxation collapse starts clean
     internalEnergy_ = 0.0;
     gravityWork_ = 0.0;
     contactWork_ = 0.0;
+    dampingWork_ = 0.0;
+    removedEnergy_ = 0.0;
     if (resetTime) currentTime_ = 0.0;
     stepped_ = false;
 
@@ -883,11 +968,20 @@ LadrunoAEMPattern::removeBlock(int bid)
         opserr << "WARNING LadrunoAEMPattern::removeBlock -- block id " << bid << " out of range\n";
         return -1;
     }
+    if (blockActive_[static_cast<size_t>(bid)] != 0) {
+        const BlockProxy2D& b = blocks_[static_cast<size_t>(bid)];
+        const size_t base = static_cast<size_t>(3 * bid);
+        const double vx = v_[base + 0];
+        const double vy = v_[base + 1];
+        const double wz = v_[base + 2];
+        removedEnergy_ += 0.5 * (b.mass * (vx * vx + vy * vy) + b.iz * wz * wz);
+    }
     blockActive_[static_cast<size_t>(bid)] = 0;
     const size_t base = static_cast<size_t>(3 * bid);
     for (int d = 0; d < 3; ++d) {
         v_[base + static_cast<size_t>(d)] = 0.0;
         a_[base + static_cast<size_t>(d)] = 0.0;
+        fDampPrev_[base + static_cast<size_t>(d)] = 0.0;
     }
     for (int i = 0; i < static_cast<int>(ifaces_.size()); ++i) {
         if (ifaces_[static_cast<size_t>(i)].bi == bid || ifaces_[static_cast<size_t>(i)].bj == bid) {
@@ -909,10 +1003,15 @@ LadrunoAEMPattern::reset()
     std::fill(fIntPrev_.begin(), fIntPrev_.end(), 0.0);
     std::fill(fCon_.begin(), fCon_.end(), 0.0);
     std::fill(fConPrev_.begin(), fConPrev_.end(), 0.0);
+    std::fill(fDampPrev_.begin(), fDampPrev_.end(), 0.0);
     std::fill(vHalf_.begin(), vHalf_.end(), 0.0);
     internalEnergy_ = 0.0;
     gravityWork_ = 0.0;
     contactWork_ = 0.0;
+    dampingWork_ = 0.0;
+    removedEnergy_ = 0.0;
+    relaxCracked_ = 0;
+    relaxCut_ = 0;
 
     bondedCounts_.clear();
     bondedPairs_.clear();

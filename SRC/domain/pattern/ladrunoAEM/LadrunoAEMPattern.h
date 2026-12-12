@@ -106,8 +106,11 @@ public:
     int analyze(int nSteps, double dt);
     // Kinetic-damping dynamic relaxation (Cundall 1976 / ADR-21) to reach static
     // gravity equilibrium prior to sudden column/interface removal.
+    // When commitDamage == false (-noDamage), spring cracking/cutting is NOT
+    // committed during the pseudo-dynamic transient; only the converged equilibrium
+    // state is committed once at the end.
     // Returns steps taken (>= 0) on convergence, or -1 on error / non-convergence.
-    int relax(int maxSteps, double dt, double tol = 1.0e-4, bool resetTime = true);
+    int relax(int maxSteps, double dt, double tol = 1.0e-4, bool resetTime = true, bool commitDamage = true);
     int removeInterface(int iid);
     int removeBlock(int bid);
     void reset();
@@ -123,8 +126,12 @@ public:
     double internalEnergy() const { return internalEnergy_; }
     double gravityWork() const { return gravityWork_; }
     double contactWork() const { return contactWork_; }
+    double dampingWork() const { return dampingWork_; }
+    double removedEnergy() const { return removedEnergy_; }
+    int relaxCracked() const { return relaxCracked_; }
+    int relaxCut() const { return relaxCut_; }
     double totalEnergyResidual() const {
-        return kineticEnergy() + internalEnergy_ + contactWork_ - gravityWork_;
+        return kineticEnergy() + internalEnergy_ + contactWork_ + dampingWork_ + removedEnergy_ - gravityWork_;
     }
 
     // Read-only accessors for Contract 2 I/O (LadrunoAEMIO)
@@ -152,6 +159,7 @@ private:
     std::vector<double> fIntPrev_;
     std::vector<double> fCon_;
     std::vector<double> fConPrev_;
+    std::vector<double> fDampPrev_;
     std::vector<double> vHalf_;
     std::unordered_map<uint64_t, int> bondedCounts_;
     std::unordered_set<uint64_t> bondedPairs_;
@@ -166,6 +174,10 @@ private:
     double internalEnergy_ = 0.0;
     double gravityWork_ = 0.0;
     double contactWork_ = 0.0;
+    double dampingWork_ = 0.0;
+    double removedEnergy_ = 0.0;
+    int relaxCracked_ = 0;
+    int relaxCut_ = 0;
     bool corotational_ = true;
     bool contactReady_ = false;
     bool stepped_ = false;

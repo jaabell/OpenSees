@@ -222,6 +222,16 @@ LadrunoAEMInterface2D::buildInterfaceFromDomain(Domain* theDomain)
       shearLocking_,
       cutRebarOnMatrixSep_);
 
+  if (mat_.kind == LadrunoAEMKernel2D::MAT_CONCRETE && mat_.Gf > 0.0) {
+    double lMax = 0.0;
+    if (!LadrunoAEMKernel2D::checkSnapBackGuard2D(iface_.L, mat_.E, mat_.ft, mat_.Gf, &lMax)) {
+      opserr << "WARNING LadrunoAEMInterface2D " << this->getTag()
+             << ": snap-back violation (L=" << iface_.L
+             << " >= 2*E*G_f/ft^2=" << lMax << "); refine block size\n";
+      return;
+    }
+  }
+
   for (size_t r = 0; r < rebars_.size(); ++r) {
     const RebarInput& rb = rebars_[r];
     LadrunoAEMKernel2D::addRebarSpring2D(
@@ -507,7 +517,7 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
     return -1;
   }
 
-  Vector ddata(17);
+  Vector ddata(19);
   ddata(0) = p0_[0];
   ddata(1) = p0_[1];
   ddata(2) = p1_[0];
@@ -525,6 +535,8 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
   ddata(14) = mat_.eps_sep;
   ddata(15) = mat_.min_stiff_factor;
   ddata(16) = mat_.tension_softening_eps;
+  ddata(17) = mat_.Gf;
+  ddata(18) = mat_.w_sep;
 
   if (theChannel.sendVector(dbTag, commitTag, ddata) < 0) {
     opserr << "LadrunoAEMInterface2D::sendSelf - failed to send parameters\n";
@@ -624,7 +636,7 @@ LadrunoAEMInterface2D::recvSelf(
   const int nRebars = idata(9);
   const int stateFlag = idata(10);
 
-  Vector ddata(17);
+  Vector ddata(19);
   if (theChannel.recvVector(dbTag, commitTag, ddata) < 0) {
     opserr << "LadrunoAEMInterface2D::recvSelf - failed to receive parameters\n";
     return -1;
@@ -647,6 +659,8 @@ LadrunoAEMInterface2D::recvSelf(
   mat_.eps_sep = ddata(14);
   mat_.min_stiff_factor = ddata(15);
   mat_.tension_softening_eps = ddata(16);
+  mat_.Gf = ddata(17);
+  mat_.w_sep = ddata(18);
 
   rebars_.clear();
   if (nRebars > 0) {
