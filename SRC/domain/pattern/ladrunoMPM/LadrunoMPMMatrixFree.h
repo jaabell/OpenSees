@@ -271,6 +271,80 @@ inline void invertNodeBlock(int nd, const double *A, const char *fixedComp,
   }
 }
 
+// WP-298 B1: identical to ladruno_mpm::foldedSupport, except oSc/odSc are only computed
+// and appended when `odd == true` (boundary particles touching a fixed B-spline face,
+// typically < 8% of a 3D volume). Interior particles append 0 entries to oSc/odSc,
+// eliminating ~92%+ of P2G odd-fold scratch allocation, page-fault traffic, and copies
+// while keeping every floating-point op bit-identical (0 ULP).
+inline bool foldedSupportOddOnly(const Grid &g, Basis b, const FaceConditions &fc,
+                                 const double *x, const double *lp,
+                                 std::vector<long> &oNode, std::vector<double> &oW,
+                                 std::vector<double> &odW, std::vector<double> &oSc,
+                                 std::vector<double> &odSc)
+{
+  const int nd = g.ndm;
+  int nt[3] = {1, 1, 1}, tgt[3][4];
+  double w[3][4], dw[3][4], sc[3][4][3], dsc[3][4][3];
+  bool odd = false;
+  for (int d = 0; d < nd; d++) {
+    AxisSupport ax;
+    axisSupport(g, b, d, x[d], lp[d], ax);
+    nt[d] = 0;
+    for (int k = 0; k < ax.count; k++) {
+      int i = ax.idx[k], f = -1;
+      if (isBSpline(b)) {
+        if (i < 0 && fc.fixMask[2 * d] != 0u) { i = -i; f = 2 * d; }
+        else if (i > g.n[d] && fc.fixMask[2 * d + 1] != 0u) { i = 2 * g.n[d] - i; f = 2 * d + 1; }
+      }
+      int j = 0;
+      while (j < nt[d] && tgt[d][j] != i) j++;
+      if (j == nt[d]) {
+        tgt[d][j] = i; w[d][j] = dw[d][j] = 0.0;
+        for (int a = 0; a < 3; a++) sc[d][j][a] = dsc[d][j][a] = 0.0;
+        nt[d]++;
+      }
+      w[d][j] += ax.S[k];
+      dw[d][j] += ax.dS[k];
+      for (int a = 0; a < nd; a++) {
+        const double s = (f >= 0 && (fc.fixMask[f] & (1u << a))) ? -1.0 : 1.0;
+        odd = odd || s < 0.0;
+        sc[d][j][a] += s * ax.S[k];
+        dsc[d][j][a] += s * ax.dS[k];
+      }
+    }
+  }
+  const int nz = (nd == 3) ? nt[2] : 1;
+  for (int kz = 0; kz < nz; kz++)
+    for (int ky = 0; ky < nt[1]; ky++)
+      for (int kx = 0; kx < nt[0]; kx++) {
+        const int kk[3] = {kx, ky, kz};
+        int ijk[3] = {tgt[0][kx], tgt[1][ky], (nd == 3) ? tgt[2][kz] : 0};
+        oNode.push_back(g.extId(ijk));
+        double W = 1.0;
+        for (int d = 0; d < nd; d++) W *= w[d][kk[d]];
+        oW.push_back(W);
+        for (int e = 0; e < nd; e++) {
+          double gW = dw[e][kk[e]];
+          for (int d = 0; d < nd; d++) if (d != e) gW *= w[d][kk[d]];
+          odW.push_back(gW);
+        }
+        if (odd) {
+          for (int a = 0; a < nd; a++) {
+            double S = 1.0;
+            for (int d = 0; d < nd; d++) S *= sc[d][kk[d]][a];
+            oSc.push_back(S);
+          }
+          for (int a = 0; a < nd; a++)
+            for (int e = 0; e < nd; e++) {
+              double gS = dsc[e][kk[e]][a];
+              for (int d = 0; d < nd; d++) if (d != e) gS *= sc[d][kk[d]][a];
+              odSc.push_back(gS);
+            }
+        }
+      }
+  return odd;
+}
+
 }  // namespace mf_detail
 
 // --------------------------------------------------------------------------- //
@@ -350,32 +424,29 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   const bool ghostOn = cfg.ghostGamma >= 0.0;
   const bool renormOn = (cfg.ghostGamma <= -1.5);   // EMPTY_RENORMALIZE = -2.0
 
-  std::vector<long> supStart((size_t)N + 1, 0), rawNode;
+  std::vector<long> supStart((size_t)N + 1, 0), rawOddOff(N, -1), rawNode;
   std::vector<double> rawW, rawdW, rawSc, rawdSc;
   std::vector<char> oddP(N, 0);
 
   if (useXferPar && N >= 2) {
-    // WP-298: threaded foldedSupport / particleSupport per particle block, concatenated in
+    // WP-298: threaded foldedSupportOddOnly / particleSupport per particle block, concatenated in
     // ascending block order -> bit-identical arrays to serial at every thread count (TSan-clean).
+    // Odd-fold arrays (blkSc/blkdSc, rawSc/rawdSc) store ONLY odd-fold particles (B1).
     const int nbS = mfBlocksFor(N);
     std::vector<std::vector<long>>   blkNode(nbS);
     std::vector<std::vector<double>> blkW(nbS), blkdW(nbS), blkSc(nbS), blkdSc(nbS);
     std::vector<int>                 pRawCnt(N, 0);
-    std::vector<long>                blkOff((size_t)nbS + 1, 0);
+    std::vector<long>                blkOff((size_t)nbS + 1, 0), blkOddOff((size_t)nbS + 1, 0);
     mfForBlocks(N, nbS, [&](long lo, long hi, int b) {
       const size_t est = (size_t)(hi - lo) * (nd == 3 ? 27 : 9);
       blkNode[b].reserve(est);
       blkW[b].reserve(est);
       blkdW[b].reserve(est * nd);
-      if (bspl) {
-        blkSc[b].reserve(est * nd);
-        blkdSc[b].reserve(est * nd * nd);
-      }
       for (int p = (int)lo; p < (int)hi; p++) {
         const size_t n0 = blkNode[b].size();
         if (bspl) {
-          oddP[p] = foldedSupport(grid, par.basis, fc, &P.x[nd * p], &P.lp[nd * p],
-                                  blkNode[b], blkW[b], blkdW[b], blkSc[b], blkdSc[b]) ? 1 : 0;
+          oddP[p] = mf_detail::foldedSupportOddOnly(grid, par.basis, fc, &P.x[nd * p], &P.lp[nd * p],
+                                                    blkNode[b], blkW[b], blkdW[b], blkSc[b], blkdSc[b]) ? 1 : 0;
         } else {
           particleSupport(grid, par.basis, &P.x[nd * p], &P.lp[nd * p],
                           blkNode[b], blkW[b], blkdW[b]);
@@ -383,27 +454,41 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
         pRawCnt[p] = (int)(blkNode[b].size() - n0);
       }
     });
-    for (int b = 0; b < nbS; b++) blkOff[b + 1] = blkOff[b] + (long)blkNode[b].size();
+    for (int b = 0; b < nbS; b++) {
+      blkOff[b + 1] = blkOff[b] + (long)blkNode[b].size();
+      blkOddOff[b + 1] = blkOddOff[b] + (long)(blkSc[b].size() / (size_t)nd);
+    }
     const long totRaw = blkOff[nbS];
-    for (int p = 0; p < N; p++) supStart[p + 1] = supStart[p] + pRawCnt[p];
+    const long totRawOdd = blkOddOff[nbS];
+    long oddCur = 0;
+    for (int p = 0; p < N; p++) {
+      supStart[p + 1] = supStart[p] + pRawCnt[p];
+      if (oddP[p]) {
+        rawOddOff[p] = oddCur;
+        oddCur += pRawCnt[p];
+      }
+    }
     rawNode.resize((size_t)totRaw);
     rawW.resize((size_t)totRaw);
     rawdW.resize((size_t)totRaw * nd);
-    if (bspl) {
-      rawSc.resize((size_t)totRaw * nd);
-      rawdSc.resize((size_t)totRaw * nd * nd);
+    if (totRawOdd > 0) {
+      rawSc.resize((size_t)totRawOdd * nd);
+      rawdSc.resize((size_t)totRawOdd * nn);
     }
     mfForBlocks(nbS, nbS, [&](long bLo, long bHi, int) {
       for (int b = (int)bLo; b < (int)bHi; b++) {
         const size_t off = (size_t)blkOff[b];
         const size_t cnt = blkNode[b].size();
-        if (cnt == 0) continue;
-        std::memcpy(&rawNode[off], blkNode[b].data(), cnt * sizeof(long));
-        std::memcpy(&rawW[off], blkW[b].data(), cnt * sizeof(double));
-        std::memcpy(&rawdW[off * nd], blkdW[b].data(), cnt * nd * sizeof(double));
-        if (bspl) {
-          std::memcpy(&rawSc[off * nd], blkSc[b].data(), cnt * nd * sizeof(double));
-          std::memcpy(&rawdSc[off * nd * nd], blkdSc[b].data(), cnt * nd * nd * sizeof(double));
+        if (cnt > 0) {
+          std::memcpy(&rawNode[off], blkNode[b].data(), cnt * sizeof(long));
+          std::memcpy(&rawW[off], blkW[b].data(), cnt * sizeof(double));
+          std::memcpy(&rawdW[off * nd], blkdW[b].data(), cnt * nd * sizeof(double));
+        }
+        const size_t oddCnt = blkSc[b].size() / (size_t)nd;
+        if (oddCnt > 0) {
+          const size_t oddOff = (size_t)blkOddOff[b];
+          std::memcpy(&rawSc[oddOff * nd], blkSc[b].data(), oddCnt * nd * sizeof(double));
+          std::memcpy(&rawdSc[oddOff * nn], blkdSc[b].data(), oddCnt * nn * sizeof(double));
         }
       }
     });
@@ -411,14 +496,14 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     rawNode.reserve((size_t)N * (nd == 3 ? 27 : 9));
     rawW.reserve(rawNode.capacity());
     rawdW.reserve(rawNode.capacity() * nd);
-    if (bspl) {
-      rawSc.reserve(rawNode.capacity() * nd);
-      rawdSc.reserve(rawNode.capacity() * nd * nd);
-    }
     for (int p = 0; p < N; p++) {
       if (bspl) {
-        oddP[p] = foldedSupport(grid, par.basis, fc, &P.x[nd * p], &P.lp[nd * p],
-                                rawNode, rawW, rawdW, rawSc, rawdSc) ? 1 : 0;
+        const long oddStart = (long)(rawSc.size() / (size_t)nd);
+        if (mf_detail::foldedSupportOddOnly(grid, par.basis, fc, &P.x[nd * p], &P.lp[nd * p],
+                                            rawNode, rawW, rawdW, rawSc, rawdSc)) {
+          oddP[p] = 1;
+          rawOddOff[p] = oddStart;
+        }
       } else {
         particleSupport(grid, par.basis, &P.x[nd * p], &P.lp[nd * p], rawNode, rawW, rawdW);
       }
@@ -484,18 +569,21 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
           for (int a = 0; a < nd; a++) gsum[a] += rawdW[nd * k + a];
         }
       if (sum > 0.0) {
-        for (long k = supStart[p]; k < supStart[p + 1]; k++)
+        const long kBase = supStart[p];
+        const long oddBase = rawOddOff[p];
+        for (long k = kBase; k < supStart[p + 1]; k++)
           if (keep[k]) {
             rawW[k] /= sum;
             for (int a = 0; a < nd; a++)
               rawdW[nd * k + a] = (rawdW[nd * k + a] - rawW[k] * gsum[a]) / sum;
-            if (bspl) {
+            if (oddBase >= 0) {
+              const size_t ok = (size_t)(oddBase + (k - kBase));
               for (int c = 0; c < nd; c++) {
-                double &sc = rawSc[nd * k + c];
+                double &sc = rawSc[ok * nd + c];
                 sc /= sum;
                 for (int a = 0; a < nd; a++)
-                  rawdSc[(nd * k + c) * nd + a] =
-                      (rawdSc[(nd * k + c) * nd + a] - sc * gsum[a]) / sum;
+                  rawdSc[(ok * nd + c) * nd + a] =
+                      (rawdSc[(ok * nd + c) * nd + a] - sc * gsum[a]) / sum;
               }
             }
           }
@@ -548,28 +636,41 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     }
   }
 
-  // Build compact CSR particle support table + optional F-bar corner slots (parallel fill)
+  // Build compact CSR particle support table + compact odd-only pSc/pdSc (B1) + F-bar corner slots
   std::vector<int> pOff((size_t)N + 1, 0);
-  for (int p = 0; p < N; p++) pOff[p + 1] = pOff[p] + pKeepCnt[p];
+  std::vector<int> pOddOff(N, -1);
+  int totalOddSup = 0;
+  for (int p = 0; p < N; p++) {
+    pOff[p + 1] = pOff[p] + pKeepCnt[p];
+    if (bspl && oddP[p]) {
+      pOddOff[p] = totalOddSup;
+      totalOddSup += pKeepCnt[p];
+    }
+  }
   const int totalSup = pOff[N];
   std::vector<int> pLoc((size_t)totalSup);
-  std::vector<double> pW((size_t)totalSup), pdW((size_t)totalSup * nd), pGhostK((size_t)totalSup);
-  std::vector<double> pSc(bspl ? (size_t)totalSup * nd : 0), pdSc(bspl ? (size_t)totalSup * nd * nd : 0);
-  std::vector<char> pOdd(N, 0);
+  std::vector<double> pW((size_t)totalSup), pdW((size_t)totalSup * nd);
+  std::vector<double> pGhostK(ghostOn ? (size_t)totalSup : 0);
+  std::vector<double> pSc((size_t)totalOddSup * nd), pdSc((size_t)totalOddSup * nn);
 
   auto fillCSR = [&](long lo, long hi, int) {
     for (int p = (int)lo; p < (int)hi; p++) {
-      pOdd[p] = (bspl && oddP[p]) ? 1 : 0;
+      const long kBase = supStart[p];
+      const long srcOddBase = rawOddOff[p];
       int dst = pOff[p];
-      for (long k = supStart[p]; k < supStart[p + 1]; k++) {
+      int dstOdd = pOddOff[p];
+      for (long k = kBase; k < supStart[p + 1]; k++) {
         if (!keep[k]) continue;
         pLoc[dst] = gridToLoc[(size_t)rawNode[k]];
         pW[dst] = rawW[k];
-        for (int a = 0; a < nd; a++) pdW[nd * dst + a] = rawdW[nd * k + a];
-        pGhostK[dst] = inact[k] ? pGhostVal[p] : 0.0;
-        if (bspl) {
-          for (int c = 0; c < nd; c++) pSc[nd * dst + c] = rawSc[nd * k + c];
-          for (int c = 0; c < nd * nd; c++) pdSc[nd * nd * dst + c] = rawdSc[nd * nd * k + c];
+        for (int a = 0; a < nd; a++) pdW[(size_t)dst * nd + a] = rawdW[(size_t)k * nd + a];
+        if (ghostOn) pGhostK[dst] = inact[k] ? pGhostVal[p] : 0.0;
+        if (dstOdd >= 0) {
+          const size_t ok = (size_t)(srcOddBase + (k - kBase));
+          const size_t od = (size_t)dstOdd;
+          for (int c = 0; c < nd; c++) pSc[od * nd + c] = rawSc[ok * nd + c];
+          for (int c = 0; c < nn; c++) pdSc[od * nn + c] = rawdSc[ok * nn + c];
+          dstOdd++;
         }
         dst++;
       }
@@ -767,19 +868,21 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
         const int p = supNodeP[e];
         const double mp = P.m[p], Vp = P.V[p];
         const double W = pW[k];
-        const double gk = pGhostK[k];
-        const bool useOdd = (pOdd[p] != 0);
+        const double gk = ghostOn ? pGhostK[k] : 0.0;
+        const int oo = pOddOff[p];
+        const bool useOdd = (oo >= 0);
+        const size_t ok = useOdd ? (size_t)(oo + (k - pOff[p])) : 0;
         const double *Cdiag = &pCdiag[(size_t)6 * p];
         mSum += W * mp;
         gSum += gk;
         for (int a = 0; a < nd; a++) {
-          const double Wa = useOdd ? pSc[nd * k + a] : W;
+          const double Wa = useOdd ? pSc[ok * nd + a] : W;
           if (!cfg.quasiStatic) {
             vh[a] += Wa * mp * P.v[nd * p + a];
             ah[a] += Wa * mp * P.a[nd * p + a];
           }
           fe[a] += Wa * pBf[(size_t)nd * p + a];
-          const double *g = useOdd ? &pdSc[(nd * k + a) * nd] : &pdW[nd * k];
+          const double *g = useOdd ? &pdSc[(ok * nd + a) * nd] : &pdW[(size_t)k * nd];
           double dElem = 0.0;
           if (nd == 2) {
             if (a == 0) dElem = Cdiag[0] * g[0] * g[0] + Cdiag[2] * g[1] * g[1];
@@ -792,9 +895,9 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
           dk[a] += Vp * dElem + gk;
         }
         if (haveInitTan && pOkD0[p]) {
-          const double *g0 = useOdd ? &pdSc[(nd * k + 0) * nd] : &pdW[nd * k];
-          const double *g1 = useOdd ? &pdSc[(nd * k + 1) * nd] : &pdW[nd * k];
-          const double *g2 = (nd == 3) ? (useOdd ? &pdSc[(nd * k + 2) * nd] : &pdW[nd * k]) : nullptr;
+          const double *g0 = useOdd ? &pdSc[(ok * nd + 0) * nd] : &pdW[(size_t)k * nd];
+          const double *g1 = useOdd ? &pdSc[(ok * nd + 1) * nd] : &pdW[(size_t)k * nd];
+          const double *g2 = (nd == 3) ? (useOdd ? &pdSc[(ok * nd + 2) * nd] : &pdW[(size_t)k * nd]) : nullptr;
           mf_detail::addNodeBlock(nd, nvv, &pD0c[(size_t)nvv2 * p], g0, g1, g2, Vp, nullptr, false, blk);
         }
       }
@@ -910,16 +1013,18 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
           const int k = supNodeEnt[e];
           const int p = supNodeP[e];
           const double *Pf = &pFlux[(size_t)9 * p];
-          if (!pOdd[p]) {
-            const double *dw = &pdW[nd * k];
+          const int oo = pOddOff[p];
+          if (oo < 0) {
+            const double *dw = &pdW[(size_t)k * nd];
             for (int i = 0; i < nd; i++) {
               double s = 0.0;
               for (int K = 0; K < nd; K++) s += Pf[3 * i + K] * dw[K];
               sNode[i] += s;
             }
           } else {
+            const size_t ok = (size_t)(oo + (k - pOff[p]));
             for (int i = 0; i < nd; i++) {
-              const double *dsi = &pdSc[(nd * k + i) * nd];
+              const double *dsi = &pdSc[(ok * nd + i) * nd];
               double s = 0.0;
               for (int K = 0; K < nd; K++) s += Pf[3 * i + K] * dsi[K];
               sNode[i] += s;
@@ -966,7 +1071,8 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
 
     auto evalOneParticle = [&](int p) -> int {
       const int k0 = pOff[p], k1 = pOff[p + 1];
-      const bool useOdd = (pOdd[p] != 0);
+      const int oo = pOddOff[p];
+      const bool useOdd = (oo >= 0);
 
       // F_rel = I + sum u_a (x) grad S_a
       double Frel[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
@@ -975,10 +1081,12 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
           double s = (a == c) ? 1.0 : 0.0;
           if (!useOdd) {
             for (int k = k0; k < k1; k++)
-              s += u[nd * pLoc[k] + a] * pdW[nd * k + c];
+              s += u[nd * pLoc[k] + a] * pdW[(size_t)k * nd + c];
           } else {
-            for (int k = k0; k < k1; k++)
-              s += u[nd * pLoc[k] + a] * pdSc[(nd * k + a) * nd + c];
+            for (int k = k0; k < k1; k++) {
+              const size_t ok = (size_t)(oo + (k - k0));
+              s += u[nd * pLoc[k] + a] * pdSc[(ok * nd + a) * nd + c];
+            }
           }
           Frel[nd * a + c] = s;
         }
@@ -1042,7 +1150,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       for (int a = 0; a < nd; a++) {
         double s = P.x[nd * p + a];
         for (int k = k0; k < k1; k++) {
-          const double Sk = useOdd ? pSc[nd * k + a] : pW[k];
+          const double Sk = useOdd ? pSc[(size_t)(oo + (k - k0)) * nd + a] : pW[k];
           s += Sk * u[nd * pLoc[k] + a];
         }
         xT[a] = s;
@@ -1256,7 +1364,8 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
         return;
       }
       const int k0 = pOff[p], k1 = pOff[p + 1];
-      const bool useOdd = (pOdd[p] != 0);
+      const int oo = pOddOff[p];
+      const bool useOdd = (oo >= 0);
       const double vol = trV[p];
       const double *Dc = &linDc[(size_t)nvv2 * p];
       const double *sg = &linSg[(size_t)9 * p];
@@ -1268,7 +1377,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
         if (par.smallKin) {
           for (int k = k0; k < k1; k++) {
             const int base = nd * pLoc[k];
-            const double *dw = &pdW[nd * k];
+            const double *dw = &pdW[(size_t)k * nd];
             for (int i = 0; i < nd; i++) {
               const double vi = isFixed[base + i] ? 0.0 : vIn[base + i];
               for (int j = 0; j < nd; j++) L[3 * i + j] += vi * dw[j];
@@ -1278,7 +1387,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
           double L0[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
           for (int k = k0; k < k1; k++) {
             const int base = nd * pLoc[k];
-            const double *dw = &pdW[nd * k];
+            const double *dw = &pdW[(size_t)k * nd];
             for (int i = 0; i < nd; i++) {
               const double vi = isFixed[base + i] ? 0.0 : vIn[base + i];
               for (int K = 0; K < nd; K++) L0[3 * i + K] += vi * dw[K];
@@ -1294,9 +1403,10 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       } else {
         for (int k = k0; k < k1; k++) {
           const int base = nd * pLoc[k];
+          const size_t ok = (size_t)(oo + (k - k0));
           for (int i = 0; i < nd; i++) {
             const double vi = isFixed[base + i] ? 0.0 : vIn[base + i];
-            const double *dsi = &pdSc[(nd * k + i) * nd];
+            const double *dsi = &pdSc[(ok * nd + i) * nd];
             if (par.smallKin) {
               for (int j = 0; j < nd; j++) L[3 * i + j] += vi * dsi[j];
             } else {
@@ -1720,7 +1830,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       int oddC = 0;
       double maxAng = 0.0;
       for (int p = 0; p < N; p++) {
-        if (pOdd[p]) oddC++;
+        if (pOddOff[p] >= 0) oddC++;
         double trRsum = 0.0;
         for (int i = 0; i < nd; i++) trRsum += trR[(size_t)nn * p + nd * i + i];
         double cs = (nd == 2) ? (0.5 * trRsum) : (0.5 * (trRsum - 1.0));
@@ -1800,11 +1910,12 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   const double flip = par.flip;
   for (int p = 0; p < N; p++) {
     const int k0 = pOff[p], k1 = pOff[p + 1];
-    const bool useOdd = (pOdd[p] != 0);
+    const int oo = pOddOff[p];
+    const bool useOdd = (oo >= 0);
     for (int a = 0; a < nd; a++) {
       double dx = 0.0;
       for (int k = k0; k < k1; k++) {
-        const double Sk = useOdd ? pSc[nd * k + a] : pW[k];
+        const double Sk = useOdd ? pSc[(size_t)(oo + (k - k0)) * nd + a] : pW[k];
         dx += Sk * u[nd * pLoc[k] + a];
       }
       if (LADRUNO_MUTATE_MPM == MUT_SCALE) dx *= MUT_SCALE_FACTOR;
@@ -1825,7 +1936,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
         double dv = 0.0, vpic = 0.0, da = 0.0, apic = 0.0;
         for (int k = k0; k < k1; k++) {
           const int dof = nd * pLoc[k] + a;
-          const double Sk = useOdd ? pSc[nd * k + a] : pW[k];
+          const double Sk = useOdd ? pSc[(size_t)(oo + (k - k0)) * nd + a] : pW[k];
           dv   += Sk * (vNew[dof] - vHat[dof]);
           vpic += Sk * vNew[dof];
           da   += Sk * (aNew[dof] - aHat[dof]);
