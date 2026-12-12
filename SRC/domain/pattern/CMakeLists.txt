@@ -94,4 +94,7 @@ add_subdirectory(ladrunoPorousOverlay)
 # N. Mora-Bowen (Ladruno) WP-232: the explicit MPM engine host pattern (mode F).
 add_subdirectory(ladrunoMPM)
 
+# N. Mora-Bowen (Ladruno): Mode-F explicit AEM engine host pattern (PATTERN_TAG 33028).
+add_subdirectory(ladrunoAEM)
+
 

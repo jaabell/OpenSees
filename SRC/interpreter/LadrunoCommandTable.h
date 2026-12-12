@@ -111,3 +111,6 @@ LADRUNO_COMMAND("responseSpectrumPerMode",   OPS_LadrunoResponseSpectrumPerMode,
 
 // ---- WP-232: the explicit MPM engine (mode F; a LoadPattern host, no analysis) --
 LADRUNO_COMMAND("mpm",                       OPS_LadrunoMPMDL,                 ladrunoMPM)                    // WP-232; DL bridge WP-232f
+
+// ---- Mode-F explicit AEM engine (LoadPattern host, no analysis) -----------------
+LADRUNO_COMMAND("aem",                       OPS_LadrunoAEM,                   ladrunoAEM)                    // Ladruno AEM Mode-F

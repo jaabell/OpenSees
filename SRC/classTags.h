@@ -652,6 +652,7 @@
 #define PATTERN_TAG_H5DRM                 6
 #define PATTERN_TAG_LadrunoPorousOverlay  33022 // N. Mora-Bowen (Ladruno) — ADR-73 persistent-fluid staggered u-p overlay (LoadPattern-subclass domain engine owning the pore-pressure field OUTSIDE the DOF graph; fixed-stress split, fluid life-cycle survives `remove element`). PATTERN registry; ladruno private band >=33000. Numerically equals EigenSOE_TAGS_FeastEigenSOE 33022 (ADR 43) — per-registry namespaces, deliberately NOT a collision (see Ladruno_implementation/73_ladruno_porous_overlay_adr.md §5)
 #define PATTERN_TAG_LadrunoMPM           33027 // N. Mora-Bowen (Ladruno) — WP-232 explicit MPM engine host (mode F): a LoadPattern subclass owning the background grid, the particles and one NDMaterial copy per particle; driven by the `mpm` command. PATTERN registry; ladruno private band >=33000. Numerically equals ND_TAG_LadrunoHySand3D 33027 (reserved by the WP-145 ledger fragment) -- per-registry numbers, deliberately NOT a collision
+#define PATTERN_TAG_LadrunoAEM           33028 // N. Mora-Bowen (Ladruno) — Mode-F explicit Applied Element Method (AEM) engine host: LoadPattern subclass owning rigid blocks, corotational face springs, and open-universe rigid-block contact; driven by the `aem` command. PATTERN registry; ladruno private band >=33000
 
 #define LOAD_TAG_Beam2dUniformLoad        3
 #define LOAD_TAG_Beam2dPointLoad          4
@@ -963,6 +964,7 @@
 #define ELE_TAG_LadrunoForceBeamColumn2d   33024 // N. Mora-Bowen (Ladruno) — regularized force/flexibility-based fiber frame (2D); Tier-1 per-IP lch + Tier-2 embedded/series cohesive fracture hinges in flexibility space (-hinge/-hingeI/-hingeJ/-hingeIJ/-hingeLoc/-pm/-implex); ladruno private band >=33000
 #define ELE_TAG_LadrunoForceBeamColumn3d   33025 // N. Mora-Bowen (Ladruno) — 3D sibling of LadrunoForceBeamColumn2d; Tier-1 per-IP lch + Tier-2 embedded/series uniaxial (-hinge/-hingeY) and coupled biaxial (-hingeBiaxial) cohesive fracture hinges in flexibility space; ladruno private band >=33000
 #define ELE_TAG_LadrunoMPMPoint            33026 // N. Mora-Bowen (Ladruno) — WP-232f mode-A MPM particle element (ADR 232 §5.3): one integration point and one NDMaterial copy per material point, nodes = its active GIMP support re-pointed every step by the MPM host (PATTERN_TAG_LadrunoMPM 33027); hypo-kernel kinematics, lumped mass; not user-creatable. ELE registry; ladruno private band >=33000 (see Ladruno_implementation/232_ladruno_mpm_guide.md)
+#define ELE_TAG_LadrunoAEMInterface2D      33027 // N. Mora-Bowen (Ladruno) — Mode-A 2D Applied Element Method (AEM) 2-node 6-DOF interface element connecting rigid-block centroids via distributed matrix + rebar springs with exact mid-plane corotational kinematics (K_M + K_G), Mohr-Coulomb shear-normal coupling, and ELS separation strain. ELE registry; ladruno private band >=33000
 
 
 #define FRN_TAG_Coulomb            1

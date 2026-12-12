@@ -32,6 +32,10 @@ FORMAT_VERSION = 1
 # (MODEL/PARTICLES + RESULTS/ON_PARTICLES, Ladruno_implementation/232a_mpm_contracts.md §2).
 # Additive: FORMAT_VERSION stays 1. A file with a particle group must write minor >= 2.
 FORMAT_MINOR_VERSION_PARTICLES = 2
+# AEM (Applied Element Method): INFO/FORMAT_MINOR_VERSION 3 = minor 2 + AEM rigid-block
+# and interface groups (MODEL/AEM_BLOCKS, MODEL/AEM_INTERFACES, RESULTS/ON_AEM_BLOCKS,
+# RESULTS/ON_AEM_INTERFACES). Additive: FORMAT_VERSION stays 1.
+FORMAT_MINOR_VERSION_AEM = 3
 
 # COLUMN_MAP/LEVELS path codes (schema §7.2)
 LEVEL_ELEMENT, LEVEL_GAUSS, LEVEL_SECTION, LEVEL_FIBER, LEVEL_MATERIAL = 0, 1, 2, 3, 4
@@ -234,6 +238,15 @@ class LadrunoReader:
         off = np.asarray(g["OFFSETS"][...]).reshape(-1)
         a, b = int(off[k]), int(off[k + 1])
         return np.asarray(g["ID"][a:b]), np.asarray(g[field]["DATA"][a:b])
+
+    # -- AEM rigid blocks / interfaces (contract 2, minor 3) --
+    def aem_stages(self) -> list[str]:
+        """Stages that carry MODEL/AEM_BLOCKS or RESULTS/ON_AEM_BLOCKS, in numeric stage-id order."""
+        out = [
+            s for s in self.stages()
+            if f"{s}/MODEL/AEM_BLOCKS" in self.f or f"{s}/RESULTS/ON_AEM_BLOCKS" in self.f
+        ]
+        return sorted(out, key=_stage_id)
 
     def section_assignments(self, stage: str) -> dict[str, dict]:
         out: dict[str, dict] = {}
@@ -812,6 +825,7 @@ def validate(path: str) -> list[str]:
             _validate_partition_reduction(r, stage, err, bool(int(info.get("PARTITIONED", 0))))
 
         _validate_particles(r, info, ndim, err)
+        _validate_aem(r, info, ndim, err)
 
     return problems
 
@@ -1372,3 +1386,341 @@ def _validate_particle_field(item, name, fctx, ndim, S, lo, hi, err) -> None:
         tol = 1e-9 * float(np.max(hi - lo))
         if np.any(vals < lo - tol) or np.any(vals > hi + tol):
             err(f"C2-POS: {fctx}: a position lies outside the grid box")
+
+
+# ---------------------------------------------------------------------------
+# AEM rigid-block / interface groups (contract 2) -- FORMAT_MINOR_VERSION 3
+# ---------------------------------------------------------------------------
+
+
+def _check_aem_group_filters(grp: h5py.Group, prefix: str, err) -> None:
+    """Every dataset under MODEL/AEM_* or RESULTS/ON_AEM_* must use h5wasm-safe filters."""
+    def visit(name, obj):
+        if isinstance(obj, h5py.Dataset):
+            check_filters(obj, f"{prefix}/{name}", err, "C2-AEM-FILTER")
+
+    grp.visititems(visit)
+
+
+def _validate_aem(r: LadrunoReader, info: dict, ndim: int, err) -> None:
+    stages = r.aem_stages()
+    if not stages:
+        return
+
+    raw_minor = info.get("FORMAT_MINOR_VERSION")
+    if (
+        raw_minor is None
+        or isinstance(raw_minor, bool)
+        or not isinstance(raw_minor, (int, np.integer))
+        or int(raw_minor) < FORMAT_MINOR_VERSION_AEM
+    ):
+        err(f"C2-AEM-MINOR: INFO/FORMAT_MINOR_VERSION is {raw_minor!r}; a file with AEM "
+            f"groups needs int >= {FORMAT_MINOR_VERSION_AEM}")
+
+    for stage in r.stages():
+        has_mb = f"{stage}/MODEL/AEM_BLOCKS" in r.f
+        has_rb = f"{stage}/RESULTS/ON_AEM_BLOCKS" in r.f
+        if has_mb != has_rb:
+            err(f"C2-AEM-PAIR: {stage}: MODEL/AEM_BLOCKS and RESULTS/ON_AEM_BLOCKS "
+                "must come together")
+        has_mi = f"{stage}/MODEL/AEM_INTERFACES" in r.f
+        has_ri = f"{stage}/RESULTS/ON_AEM_INTERFACES" in r.f
+        if has_mi != has_ri:
+            err(f"C2-AEM-PAIR: {stage}: MODEL/AEM_INTERFACES and RESULTS/ON_AEM_INTERFACES "
+                "must come together")
+
+        model_grp = r.f.get(f"{stage}/MODEL")
+        if isinstance(model_grp, h5py.Group):
+            for name in model_grp:
+                if name.startswith("AEM_") and isinstance(model_grp[name], h5py.Group):
+                    _check_aem_group_filters(model_grp[name], f"{stage}/MODEL/{name}", err)
+        res_grp = r.f.get(f"{stage}/RESULTS")
+        if isinstance(res_grp, h5py.Group):
+            for name in res_grp:
+                if name.startswith("ON_AEM_") and isinstance(res_grp[name], h5py.Group):
+                    _check_aem_group_filters(res_grp[name], f"{stage}/RESULTS/{name}", err)
+
+    if ndim not in (2, 3):
+        err(f"C2-AEM-MODEL: INFO/SPATIAL_DIM {ndim} must be 2 or 3 for AEM")
+        return
+
+    for stage in stages:
+        nb = None
+        if f"{stage}/MODEL/AEM_BLOCKS" in r.f:
+            nb = _validate_aem_blocks_model(
+                r.f[f"{stage}/MODEL/AEM_BLOCKS"], f"{stage}/MODEL/AEM_BLOCKS", ndim, err
+            )
+        ni = None
+        if f"{stage}/MODEL/AEM_INTERFACES" in r.f:
+            ni = _validate_aem_interfaces_model(
+                r.f[f"{stage}/MODEL/AEM_INTERFACES"], f"{stage}/MODEL/AEM_INTERFACES",
+                ndim, nb, err
+            )
+        t_blocks = None
+        if f"{stage}/RESULTS/ON_AEM_BLOCKS" in r.f:
+            t_blocks = _validate_aem_blocks_results(
+                r.f[f"{stage}/RESULTS/ON_AEM_BLOCKS"], f"{stage}/RESULTS/ON_AEM_BLOCKS",
+                ndim, nb, err
+            )
+        if f"{stage}/RESULTS/ON_AEM_INTERFACES" in r.f:
+            _validate_aem_interfaces_results(
+                r.f[f"{stage}/RESULTS/ON_AEM_INTERFACES"], f"{stage}/RESULTS/ON_AEM_INTERFACES",
+                ni, t_blocks, err
+            )
+
+
+def _validate_aem_blocks_model(mb: h5py.Group, ctx: str, ndim: int, err) -> int | None:
+    req = ["ID", "CENTROID0", "MASS", "INERTIA", "VERTEX_OFFSETS", "LOCAL_VERTICES"]
+    if ndim == 2:
+        req.append("THICKNESS")
+    missing = [k for k in req if k not in mb or not isinstance(mb[k], h5py.Dataset)]
+    if missing:
+        err(f"C2-AEM-MODEL: {ctx}: missing datasets {missing}")
+        return None
+
+    ds_id = mb["ID"]
+    if not _dtype_is(ds_id, "<i8") or ds_id.ndim != 1:
+        err(f"C2-AEM-MODEL: {ctx}/ID must be 1-D int64, got {ds_id.dtype} {ds_id.shape}")
+        return None
+    ids = np.asarray(ds_id[...])
+    nb = int(ids.shape[0])
+    if nb < 1:
+        err(f"C2-AEM-MODEL: {ctx}/ID must hold >= 1 block, got {nb}")
+        return None
+    if np.any(np.diff(ids) <= 0):
+        err(f"C2-AEM-MODEL: {ctx}/ID not strictly increasing")
+    if ids.min() < 0 or ids.max() > MAX_SAFE_ID:
+        err(f"C2-AEM-MODEL: {ctx}/ID outside [0, 2^53-1]")
+
+    c0 = mb["CENTROID0"]
+    if not _dtype_is(c0, "<f8") or c0.shape != (nb, ndim):
+        err(f"C2-AEM-MODEL: {ctx}/CENTROID0 must be float64 ({nb}, {ndim}), "
+            f"got {c0.dtype} {c0.shape}")
+    elif not np.all(np.isfinite(c0[...])):
+        err(f"C2-AEM-MODEL: {ctx}/CENTROID0 has non-finite values")
+
+    mass = mb["MASS"]
+    if not _dtype_is(mass, "<f8") or mass.shape != (nb,):
+        err(f"C2-AEM-MODEL: {ctx}/MASS must be float64 ({nb},), got {mass.dtype} {mass.shape}")
+    else:
+        mv = np.asarray(mass[...])
+        if not np.all(np.isfinite(mv)) or np.any(mv <= 0):
+            err(f"C2-AEM-MODEL: {ctx}/MASS must be finite and > 0")
+
+    inertia = mb["INERTIA"]
+    want_i = (nb,) if ndim == 2 else (nb, 3)
+    if not _dtype_is(inertia, "<f8") or inertia.shape != want_i:
+        err(f"C2-AEM-MODEL: {ctx}/INERTIA must be float64 {want_i}, "
+            f"got {inertia.dtype} {inertia.shape}")
+    else:
+        iv = np.asarray(inertia[...])
+        if not np.all(np.isfinite(iv)) or np.any(iv <= 0):
+            err(f"C2-AEM-MODEL: {ctx}/INERTIA must be finite and > 0")
+
+    if ndim == 2:
+        thk = mb["THICKNESS"]
+        if not _dtype_is(thk, "<f8") or thk.shape != (nb,):
+            err(f"C2-AEM-MODEL: {ctx}/THICKNESS must be float64 ({nb},), "
+                f"got {thk.dtype} {thk.shape}")
+        else:
+            tv = np.asarray(thk[...])
+            if not np.all(np.isfinite(tv)) or np.any(tv <= 0):
+                err(f"C2-AEM-MODEL: {ctx}/THICKNESS must be finite and > 0")
+
+    lverts = mb["LOCAL_VERTICES"]
+    n_verts = None
+    if not _dtype_is(lverts, "<f8") or lverts.ndim != 2 or lverts.shape[1] != ndim:
+        err(f"C2-AEM-MODEL: {ctx}/LOCAL_VERTICES must be float64 [nVerts, {ndim}], "
+            f"got {lverts.dtype} {lverts.shape}")
+    else:
+        n_verts = int(lverts.shape[0])
+        if not np.all(np.isfinite(lverts[...])):
+            err(f"C2-AEM-MODEL: {ctx}/LOCAL_VERTICES has non-finite values")
+
+    voff = mb["VERTEX_OFFSETS"]
+    if not _dtype_is(voff, "<i8") or voff.shape != (nb + 1,):
+        err(f"C2-AEM-MODEL: {ctx}/VERTEX_OFFSETS must be int64 ({nb + 1},), "
+            f"got {voff.dtype} {voff.shape}")
+    else:
+        ov = np.asarray(voff[...])
+        diffs = np.diff(ov)
+        if (
+            ov[0] != 0
+            or np.any(diffs < 0)
+            or np.any(diffs < 3)
+            or (n_verts is not None and ov[-1] != n_verts)
+        ):
+            err(f"C2-AEM-MODEL: {ctx}/VERTEX_OFFSETS must start at 0, be non-decreasing "
+                f"with >= 3 verts/block, and end at len(LOCAL_VERTICES)={n_verts}")
+
+    return nb
+
+
+def _validate_aem_interfaces_model(
+    mi: h5py.Group, ctx: str, ndim: int, nb: int | None, err
+) -> int | None:
+    req = ["ID", "BLOCK_PAIRS", "NUM_SPRINGS"]
+    if ndim == 2:
+        req.append("FACE_SEGMENTS")
+    missing = [k for k in req if k not in mi or not isinstance(mi[k], h5py.Dataset)]
+    if missing:
+        err(f"C2-AEM-MODEL: {ctx}: missing datasets {missing}")
+        return None
+
+    ds_id = mi["ID"]
+    if not _dtype_is(ds_id, "<i8") or ds_id.ndim != 1:
+        err(f"C2-AEM-MODEL: {ctx}/ID must be 1-D int64, got {ds_id.dtype} {ds_id.shape}")
+        return None
+    iids = np.asarray(ds_id[...])
+    ni = int(iids.shape[0])
+    if ni >= 2 and np.any(np.diff(iids) <= 0):
+        err(f"C2-AEM-MODEL: {ctx}/ID not strictly increasing")
+    if ni >= 1 and (iids.min() < 0 or iids.max() > MAX_SAFE_ID):
+        err(f"C2-AEM-MODEL: {ctx}/ID outside [0, 2^53-1]")
+
+    bp = mi["BLOCK_PAIRS"]
+    if not _dtype_is(bp, "<i8") or bp.shape != (ni, 2):
+        err(f"C2-AEM-MODEL: {ctx}/BLOCK_PAIRS must be int64 ({ni}, 2), got {bp.dtype} {bp.shape}")
+    elif ni > 0 and nb is not None:
+        bpv = np.asarray(bp[...])
+        if np.any(bpv < 0) or np.any(bpv >= nb) or np.any(bpv[:, 0] == bpv[:, 1]):
+            err(f"C2-AEM-MODEL: {ctx}/BLOCK_PAIRS must satisfy 0 <= b < {nb} and bi != bj")
+
+    if ndim == 2:
+        fs = mi["FACE_SEGMENTS"]
+        if not _dtype_is(fs, "<f8") or fs.shape != (ni, 4):
+            err(f"C2-AEM-MODEL: {ctx}/FACE_SEGMENTS must be float64 ({ni}, 4), "
+                f"got {fs.dtype} {fs.shape}")
+        elif ni > 0 and not np.all(np.isfinite(fs[...])):
+            err(f"C2-AEM-MODEL: {ctx}/FACE_SEGMENTS has non-finite values")
+
+    ns = mi["NUM_SPRINGS"]
+    if not _dtype_is(ns, "<i4") or ns.shape != (ni,):
+        err(f"C2-AEM-MODEL: {ctx}/NUM_SPRINGS must be int32 ({ni},), got {ns.dtype} {ns.shape}")
+    elif ni > 0 and np.any(np.asarray(ns[...]) < 1):
+        err(f"C2-AEM-MODEL: {ctx}/NUM_SPRINGS must be >= 1")
+
+    return ni
+
+
+def _validate_aem_blocks_results(
+    rb: h5py.Group, ctx: str, ndim: int, nb: int | None, err
+) -> int | None:
+    if "PARTITION_REDUCTION" not in rb.attrs or _attr(rb, "PARTITION_REDUCTION") != "NONE":
+        err(f"C2-AEM-RED: {ctx}: PARTITION_REDUCTION must be NONE")
+
+    req = ("STEP", "TIME", "DISPLACEMENT", "VELOCITY", "ENERGY", "ACTIVE_CONTACTS")
+    missing = [k for k in req if k not in rb or not isinstance(rb[k], h5py.Dataset)]
+    if missing:
+        err(f"C2-AEM-RES: {ctx}: missing datasets {missing}")
+        return None
+
+    ds_step = rb["STEP"]
+    if not _dtype_is(ds_step, "<i4") or ds_step.ndim != 1:
+        err(f"C2-AEM-RES: {ctx}/STEP must be 1-D int32, got {ds_step.dtype} {ds_step.shape}")
+        return None
+    steps = np.asarray(ds_step[...])
+    T = int(steps.shape[0])
+    if T < 1:
+        err(f"C2-AEM-RES: {ctx}/STEP must hold T >= 1 outputs")
+        return None
+    if np.any(np.diff(steps) <= 0):
+        err(f"C2-AEM-RES: {ctx}/STEP not strictly increasing")
+
+    ds_time = rb["TIME"]
+    if not _dtype_is(ds_time, "<f8") or ds_time.shape != (T,):
+        err(f"C2-AEM-RES: {ctx}/TIME must be float64 ({T},), got {ds_time.dtype} {ds_time.shape}")
+    elif not np.all(np.isfinite(ds_time[...])):
+        err(f"C2-AEM-RES: {ctx}/TIME has non-finite values")
+
+    ndof = 3 if ndim == 2 else 6
+    for name in ("DISPLACEMENT", "VELOCITY"):
+        ds = rb[name]
+        shape_ok = (
+            ds.shape == (T, nb, ndof) if nb is not None
+            else (ds.ndim == 3 and ds.shape[0] == T and ds.shape[2] == ndof)
+        )
+        if not _dtype_is(ds, "<f8") or not shape_ok:
+            want = (T, nb, ndof) if nb is not None else (T, "nb", ndof)
+            err(f"C2-AEM-RES: {ctx}/{name} must be float64 {want}, got {ds.dtype} {ds.shape}")
+        elif not np.all(np.isfinite(ds[...])):
+            err(f"C2-AEM-RES: {ctx}/{name} has non-finite values")
+        raw_comp = str(_attr(ds, "COMPONENTS")) if "COMPONENTS" in ds.attrs else ""
+        comps = raw_comp.split(",") if raw_comp else []
+        if len(comps) != ndof or "" in comps or len(set(comps)) != len(comps):
+            err(f"C2-AEM-RES: {ctx}/{name}: COMPONENTS {raw_comp!r} must name {ndof} "
+                "unique non-empty components")
+
+    ds_en = rb["ENERGY"]
+    if not _dtype_is(ds_en, "<f8") or ds_en.shape != (T, 4):
+        err(f"C2-AEM-RES: {ctx}/ENERGY must be float64 ({T}, 4), got {ds_en.dtype} {ds_en.shape}")
+    elif not np.all(np.isfinite(ds_en[...])):
+        err(f"C2-AEM-RES: {ctx}/ENERGY has non-finite values")
+
+    ds_ac = rb["ACTIVE_CONTACTS"]
+    if not _dtype_is(ds_ac, "<i4") or ds_ac.shape != (T,):
+        err(f"C2-AEM-RES: {ctx}/ACTIVE_CONTACTS must be int32 ({T},), "
+            f"got {ds_ac.dtype} {ds_ac.shape}")
+    elif np.any(np.asarray(ds_ac[...]) < 0):
+        err(f"C2-AEM-RES: {ctx}/ACTIVE_CONTACTS must be >= 0")
+
+    return T
+
+
+def _validate_aem_interfaces_results(
+    ri: h5py.Group, ctx: str, ni: int | None, t_blocks: int | None, err
+) -> None:
+    if "PARTITION_REDUCTION" not in ri.attrs or _attr(ri, "PARTITION_REDUCTION") != "NONE":
+        err(f"C2-AEM-RED: {ctx}: PARTITION_REDUCTION must be NONE")
+
+    req = ("STEP", "TIME", "DAMAGE", "SEPARATED")
+    missing = [k for k in req if k not in ri or not isinstance(ri[k], h5py.Dataset)]
+    if missing:
+        err(f"C2-AEM-RES: {ctx}: missing datasets {missing}")
+        return
+
+    ds_step = ri["STEP"]
+    if not _dtype_is(ds_step, "<i4") or ds_step.ndim != 1:
+        err(f"C2-AEM-RES: {ctx}/STEP must be 1-D int32, got {ds_step.dtype} {ds_step.shape}")
+        return
+    steps = np.asarray(ds_step[...])
+    T = int(steps.shape[0])
+    if T < 1:
+        err(f"C2-AEM-RES: {ctx}/STEP must hold T >= 1 outputs")
+        return
+    if np.any(np.diff(steps) <= 0):
+        err(f"C2-AEM-RES: {ctx}/STEP not strictly increasing")
+    if t_blocks is not None and T != t_blocks:
+        err(f"C2-AEM-RES: {ctx}/STEP len {T} != ON_AEM_BLOCKS T={t_blocks}")
+
+    ds_time = ri["TIME"]
+    if not _dtype_is(ds_time, "<f8") or ds_time.shape != (T,):
+        err(f"C2-AEM-RES: {ctx}/TIME must be float64 ({T},), got {ds_time.dtype} {ds_time.shape}")
+    elif not np.all(np.isfinite(ds_time[...])):
+        err(f"C2-AEM-RES: {ctx}/TIME has non-finite values")
+
+    ds_dmg = ri["DAMAGE"]
+    dmg_ok = (
+        ds_dmg.shape == (T, ni) if ni is not None
+        else (ds_dmg.ndim == 2 and ds_dmg.shape[0] == T)
+    )
+    if not _dtype_is(ds_dmg, "<f8") or not dmg_ok:
+        want = (T, ni) if ni is not None else (T, "ni")
+        err(f"C2-AEM-RES: {ctx}/DAMAGE must be float64 {want}, got {ds_dmg.dtype} {ds_dmg.shape}")
+    elif ds_dmg.size > 0:
+        dv = np.asarray(ds_dmg[...])
+        if not np.all(np.isfinite(dv)) or np.any(dv < 0.0) or np.any(dv > 1.0):
+            err(f"C2-AEM-RES: {ctx}/DAMAGE must be finite and in [0, 1]")
+
+    ds_sep = ri["SEPARATED"]
+    sep_ok = (
+        ds_sep.shape == (T, ni) if ni is not None
+        else (ds_sep.ndim == 2 and ds_sep.shape[0] == T)
+    )
+    if not _dtype_is(ds_sep, "<u1") or not sep_ok:
+        want = (T, ni) if ni is not None else (T, "ni")
+        err(f"C2-AEM-RES: {ctx}/SEPARATED must be uint8 {want}, got {ds_sep.dtype} {ds_sep.shape}")
+    elif ds_sep.size > 0:
+        sv = np.asarray(ds_sep[...])
+        if not np.all((sv == 0) | (sv == 1)):
+            err(f"C2-AEM-RES: {ctx}/SEPARATED values must be in {{0, 1}}")

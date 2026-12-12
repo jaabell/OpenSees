@@ -128,6 +128,7 @@ extern void *OPS_LadrunoForceBeamColumn3d(void); // Ladruno WP-200
 extern void *OPS_LadrunoEmbeddedNode(void); // N. Mora-Bowen (Ladruno)
 extern void *OPS_LadrunoEmbeddedRebar(void); // N. Mora-Bowen (Ladruno)
 extern void *OPS_LadrunoMembrane(void); // N. Mora-Bowen (Ladruno) ADR 98
+extern void *OPS_LadrunoAEMInterface2D(void); // N. Mora-Bowen (Ladruno) AEM Mode-A
 extern void *OPS_BezierTri6(void);  // Ladruno (fork element; also wired into the Python functionMap)
 extern void *OPS_BezierTet10(void); // Ladruno (fork element; also wired into the Python functionMap)
 extern void *OPS_ElasticTimoshenkoBeam2d(void);
@@ -625,6 +626,7 @@ TclModelBuilderElementCommand(ClientData clientData, Tcl_Interp *interp,
       {"BezierTri6",                  "bezierTri6",                  OPS_BezierTri6},   // Ladruno (fork)
       {"BezierTet10",                 "bezierTet10",                 OPS_BezierTet10},  // Ladruno (fork)
       {"LadrunoMembrane",             "ladrunoMembrane",             OPS_LadrunoMembrane}, // N. Mora-Bowen (Ladruno) ADR 98
+      {"LadrunoAEMInterface2D",       "ladrunoAEMInterface2D",       OPS_LadrunoAEMInterface2D}, // N. Mora-Bowen (Ladruno) AEM Mode-A
     };
     const int nLadruno = (int)(sizeof(ladrunoElementTable) / sizeof(ladrunoElementTable[0]));
     Element *theEle = 0;
