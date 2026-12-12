@@ -54,12 +54,13 @@ def _run_2d_elastic(matrix_free: bool, quasi_static: bool = False):
             ops.integrator("Newmark", 0.5, 0.25)
             ops.analysis("Transient")
 
+    x0 = np.array(ops.mpm("particleData", "x"), dtype=float)
     t0 = time.perf_counter()
     rc = ops.mpm("analyze", 1, 1.0) if quasi_static else ops.mpm("analyze", 5, 0.01)
     dt_wall = time.perf_counter() - t0
     assert rc == 0, f"analyze failed (mf={matrix_free}, qs={quasi_static})"
 
-    pos = np.array(ops.mpm("particleData", "x"), dtype=float)
+    disp = np.array(ops.mpm("particleData", "x"), dtype=float) - x0
     sig = np.array(ops.mpm("particleData", "sig"), dtype=float)
     vel = np.array(ops.mpm("particleData", "v"), dtype=float)
     info = {
@@ -68,7 +69,7 @@ def _run_2d_elastic(matrix_free: bool, quasi_static: bool = False):
         "kry": ops.mpm("info", "mfKrylovIters"),
         "wall": dt_wall,
     }
-    return pos, sig, vel, info
+    return disp, sig, vel, info
 
 
 def _run_2d_dp_footing(matrix_free: bool):
@@ -102,16 +103,17 @@ def _run_2d_dp_footing(matrix_free: bool):
         ops.integrator("Newmark", 0.5, 0.25)
         ops.analysis("Transient")
 
+    x0 = np.array(ops.mpm("particleData", "x"), dtype=float)
     t0 = time.perf_counter()
     rc = ops.mpm("analyze", 4, 0.02)
     dt_wall = time.perf_counter() - t0
     assert rc == 0, f"DP footing analyze failed (mf={matrix_free})"
 
-    pos = np.array(ops.mpm("particleData", "x"), dtype=float)
+    disp = np.array(ops.mpm("particleData", "x"), dtype=float) - x0
     sig = np.array(ops.mpm("particleData", "sig"), dtype=float)
     cf = np.array(ops.mpm("condForce", "foot"), dtype=float)
     info = {"nr": ops.mpm("info", "mfNewtonIters"), "kry": ops.mpm("info", "mfKrylovIters")}
-    return pos, sig, cf, dt_wall, info
+    return disp, sig, cf, dt_wall, info
 
 
 def _run_3d_dp_footing(solver_kind: str, nxy: int = 8, nz: int = 5, basis: str = "bspline2"):
@@ -151,12 +153,13 @@ def _run_3d_dp_footing(solver_kind: str, nxy: int = 8, nz: int = 5, basis: str =
         ops.integrator("Newmark", 0.5, 0.25)
         ops.analysis("Transient")
 
+    x0 = np.array(ops.mpm("particleData", "x"), dtype=float)
     t0 = time.perf_counter()
     rc = ops.mpm("analyze", 2, 0.04)
     dt_wall = time.perf_counter() - t0
     assert rc == 0, f"3D DP failed ({solver_kind}, {nxy}x{nxy}x{nz})"
 
-    pos = np.array(ops.mpm("particleData", "x"), dtype=float)
+    disp = np.array(ops.mpm("particleData", "x"), dtype=float) - x0
     sig = np.array(ops.mpm("particleData", "sig"), dtype=float)
     cf = np.array(ops.mpm("condForce", "foot"), dtype=float)
     n_p = ops.mpm("info", "numParticles")
@@ -167,55 +170,55 @@ def _run_3d_dp_footing(solver_kind: str, nxy: int = 8, nz: int = 5, basis: str =
         "kry": ops.mpm("info", "mfKrylovIters"),
         "wall": dt_wall,
     }
-    return pos, sig, cf, info
+    return disp, sig, cf, info
 
 
 def test_2d_elastic_transient_parity():
-    p_a, s_a, v_a, _ = _run_2d_elastic(False, quasi_static=False)
-    p_m, s_m, v_m, info = _run_2d_elastic(True, quasi_static=False)
+    u_a, s_a, v_a, _ = _run_2d_elastic(False, quasi_static=False)
+    u_m, s_m, v_m, info = _run_2d_elastic(True, quasi_static=False)
     assert info["mf"] == 1 and info["nr"] > 0 and info["kry"] > 0
-    dp = np.linalg.norm(p_m - p_a) / max(np.linalg.norm(p_a), 1.0)
+    du = np.linalg.norm(u_m - u_a) / max(np.linalg.norm(u_a), 1e-12)
     ds = np.linalg.norm(s_m - s_a) / max(np.linalg.norm(s_a), 1.0)
-    dv = np.linalg.norm(v_m - v_a) / max(np.linalg.norm(v_a), 1.0)
-    print(f"[PASS 2D Elastic Transient] dp={dp:.2e} ds={ds:.2e} dv={dv:.2e} wall={info['wall']*1e3:.2f}ms nr={info['nr']} kry={info['kry']}")
-    assert dp < 1e-8 and ds < 1e-7 and dv < 1e-7
+    dv = np.linalg.norm(v_m - v_a) / max(np.linalg.norm(v_a), 1e-12)
+    print(f"[PASS 2D Elastic Transient] du={du:.2e} ds={ds:.2e} dv={dv:.2e} wall={info['wall']*1e3:.2f}ms nr={info['nr']} kry={info['kry']}")
+    assert du < 1e-8 and ds < 1e-7 and dv < 1e-7
 
 
 def test_2d_elastic_quasistatic_parity():
-    p_a, s_a, _, _ = _run_2d_elastic(False, quasi_static=True)
-    p_m, s_m, _, info = _run_2d_elastic(True, quasi_static=True)
-    dp = np.linalg.norm(p_m - p_a) / max(np.linalg.norm(p_a), 1.0)
+    u_a, s_a, _, _ = _run_2d_elastic(False, quasi_static=True)
+    u_m, s_m, _, info = _run_2d_elastic(True, quasi_static=True)
+    du = np.linalg.norm(u_m - u_a) / max(np.linalg.norm(u_a), 1e-12)
     ds = np.linalg.norm(s_m - s_a) / max(np.linalg.norm(s_a), 1.0)
-    print(f"[PASS 2D Elastic QS]        dp={dp:.2e} ds={ds:.2e} wall={info['wall']*1e3:.2f}ms nr={info['nr']} kry={info['kry']}")
-    assert dp < 1e-8 and ds < 1e-7
+    print(f"[PASS 2D Elastic QS]        du={du:.2e} ds={ds:.2e} wall={info['wall']*1e3:.2f}ms nr={info['nr']} kry={info['kry']}")
+    assert du < 1e-8 and ds < 1e-7
 
 
 def test_2d_dp_footing_fbar_parity():
-    p_a, s_a, cf_a, t_a, _ = _run_2d_dp_footing(False)
-    p_m, s_m, cf_m, t_m, info = _run_2d_dp_footing(True)
-    dp = np.linalg.norm(p_m - p_a) / max(np.linalg.norm(p_a), 1.0)
+    u_a, s_a, cf_a, t_a, _ = _run_2d_dp_footing(False)
+    u_m, s_m, cf_m, t_m, info = _run_2d_dp_footing(True)
+    du = np.linalg.norm(u_m - u_a) / max(np.linalg.norm(u_a), 1e-12)
     ds = np.linalg.norm(s_m - s_a) / max(np.linalg.norm(s_a), 1.0)
     dcf = np.linalg.norm(cf_m - cf_a) / max(np.linalg.norm(cf_a), 1.0)
-    print(f"[PASS 2D DP Footing+fbar]   dp={dp:.2e} ds={ds:.2e} dcf={dcf:.2e} | ModeA={t_a*1e3:.1f}ms vs MF={t_m*1e3:.1f}ms ({t_a/t_m:.2f}x) | nr={info['nr']} kry={info['kry']}")
-    assert dp < 1e-6 and ds < 1e-6 and dcf < 1e-5
+    print(f"[PASS 2D DP Footing+fbar]   du={du:.2e} ds={ds:.2e} dcf={dcf:.2e} | ModeA={t_a*1e3:.1f}ms vs MF={t_m*1e3:.1f}ms ({t_a/t_m:.2f}x) | nr={info['nr']} kry={info['kry']}")
+    assert du < 1e-6 and ds < 1e-6 and dcf < 1e-5
 
 
 def test_3d_dp_parity_and_speedup():
     print("\n=== REAL OPENSEESPY 3D NON-ASSOCIATED DRUCKER-PRAGER FOOTING: MODE A vs MATRIX-FREE ===")
     for nxy, nz, basis in [(6, 4, "bspline2"), (8, 5, "bspline2"), (10, 6, "bspline2"), (8, 5, "bspline3")]:
-        p_s, s_s, cf_s, inf_s = _run_3d_dp_footing("umfpack", nxy=nxy, nz=nz, basis=basis)
-        p_p, s_p, cf_p, inf_p = _run_3d_dp_footing("pardiso", nxy=nxy, nz=nz, basis=basis)
-        p_m, s_m, cf_m, inf_m = _run_3d_dp_footing("matrixFree", nxy=nxy, nz=nz, basis=basis)
-        dp = np.linalg.norm(p_m - p_s) / max(np.linalg.norm(p_s), 1.0)
+        u_s, s_s, cf_s, inf_s = _run_3d_dp_footing("umfpack", nxy=nxy, nz=nz, basis=basis)
+        u_p, s_p, cf_p, inf_p = _run_3d_dp_footing("pardiso", nxy=nxy, nz=nz, basis=basis)
+        u_m, s_m, cf_m, inf_m = _run_3d_dp_footing("matrixFree", nxy=nxy, nz=nz, basis=basis)
+        du = np.linalg.norm(u_m - u_s) / max(np.linalg.norm(u_s), 1e-12)
         ds = np.linalg.norm(s_m - s_s) / max(np.linalg.norm(s_s), 1.0)
         dcf = np.linalg.norm(cf_m - cf_s) / max(np.linalg.norm(cf_s), 1.0)
         print(
             f"[PASS 3D {basis:8s} {nxy:2d}x{nxy:2d}x{nz}] P={inf_m['P']:5d}, DOFs={inf_m['dofs']:5d} | "
-            f"dp={dp:.2e} ds={ds:.2e} dcf={dcf:.2e} | "
+            f"du={du:.2e} ds={ds:.2e} dcf={dcf:.2e} | "
             f"UmfPack={inf_s['wall']:.3f}s, Pardiso={inf_p['wall']:.3f}s, MF={inf_m['wall']:.3f}s "
             f"(vs UmfPack: {inf_s['wall']/inf_m['wall']:.2f}x, vs Pardiso: {inf_p['wall']/inf_m['wall']:.2f}x | kry={inf_m['kry']})"
         )
-        assert dp < 1e-6 and ds < 1e-5 and dcf < 1e-5
+        assert du < 1e-6 and ds < 1e-5 and dcf < 1e-5
 
 
 def _run_2d_staged_soil(mat_name: str, matrix_free: bool):
@@ -253,31 +256,32 @@ def _run_2d_staged_soil(mat_name: str, matrix_free: bool):
         ops.algorithm("Newton")
         ops.integrator("Newmark", 0.5, 0.25)
         ops.analysis("Transient")
+    x0 = np.array(ops.mpm("particleData", "x"), dtype=float)
     t0 = time.perf_counter()
     assert ops.mpm("analyze", 5, 0.2) == 0
     ops.mpm("stage", 1, 1)
     ops.mpm("gridvel", "cap", "box", 0.5, 2.99, 1.5, 3.01, "v", 0.0, v_cap)
     assert ops.mpm("analyze", n_post, dt_post) == 0
     dt_wall = time.perf_counter() - t0
-    pos = np.array(ops.mpm("particleData", "x"), dtype=float)
+    disp = np.array(ops.mpm("particleData", "x"), dtype=float) - x0
     sig = np.array(ops.mpm("particleData", "sig"), dtype=float)
     cf = np.array(ops.mpm("condForce", "cap"), dtype=float)
     info = {"nr": ops.mpm("info", "mfNewtonIters"), "kry": ops.mpm("info", "mfKrylovIters")}
-    return pos, sig, cf, dt_wall, info
+    return disp, sig, cf, dt_wall, info
 
 
 def test_2d_staged_soil_parity():
     for mat_name in ("LadrunoHS", "LadrunoSANISAND"):
-        p_a, s_a, cf_a, t_a, _ = _run_2d_staged_soil(mat_name, False)
-        p_m, s_m, cf_m, t_m, info = _run_2d_staged_soil(mat_name, True)
-        dp = np.linalg.norm(p_m - p_a) / max(np.linalg.norm(p_a), 1.0)
+        u_a, s_a, cf_a, t_a, _ = _run_2d_staged_soil(mat_name, False)
+        u_m, s_m, cf_m, t_m, info = _run_2d_staged_soil(mat_name, True)
+        du = np.linalg.norm(u_m - u_a) / max(np.linalg.norm(u_a), 1e-12)
         ds = np.linalg.norm(s_m - s_a) / max(np.linalg.norm(s_a), 1.0)
         dcf = np.linalg.norm(cf_m - cf_a) / max(np.linalg.norm(cf_a), 1.0)
         print(
-            f"[PASS 2D {mat_name:15s}] dp={dp:.2e} ds={ds:.2e} dcf={dcf:.2e} | "
+            f"[PASS 2D {mat_name:15s}] du={du:.2e} ds={ds:.2e} dcf={dcf:.2e} | "
             f"ModeA={t_a*1e3:.1f}ms vs MF={t_m*1e3:.1f}ms ({t_a/t_m:.2f}x) | nr={info['nr']} kry={info['kry']}"
         )
-        assert dp < 1e-8 and ds < 1e-7 and dcf < 1e-7
+        assert du < 1e-7 and ds < 1e-7 and dcf < 1e-7
 
 
 def _run_2d_ramp_newmark_ghost(matrix_free: bool):
@@ -310,9 +314,10 @@ def _run_2d_ramp_newmark_ghost(matrix_free: bool):
     else:
         ops.mpm("mode", "implicit")
 
+    x0 = np.array(ops.mpm("particleData", "x"), dtype=float)
     assert ops.mpm("analyze", 5, 0.05) == 0
     return (
-        np.array(ops.mpm("particleData", "x"), dtype=float),
+        np.array(ops.mpm("particleData", "x"), dtype=float) - x0,
         np.array(ops.mpm("particleData", "sig"), dtype=float),
         np.array(ops.mpm("particleData", "v"), dtype=float),
         ops.mpm("info", "mfNonMonotone"),
@@ -320,13 +325,13 @@ def _run_2d_ramp_newmark_ghost(matrix_free: bool):
 
 
 def test_2d_timeseries_ramp_newmark_ghost_parity():
-    p_a, s_a, v_a, _ = _run_2d_ramp_newmark_ghost(False)
-    p_m, s_m, v_m, nm = _run_2d_ramp_newmark_ghost(True)
-    dp = np.linalg.norm(p_m - p_a) / max(np.linalg.norm(p_a), 1.0)
+    u_a, s_a, v_a, _ = _run_2d_ramp_newmark_ghost(False)
+    u_m, s_m, v_m, nm = _run_2d_ramp_newmark_ghost(True)
+    du = np.linalg.norm(u_m - u_a) / max(np.linalg.norm(u_a), 1e-12)
     ds = np.linalg.norm(s_m - s_a) / max(np.linalg.norm(s_a), 1.0)
-    dv = np.linalg.norm(v_m - v_a) / max(np.linalg.norm(v_a), 1.0)
-    print(f"[PASS 2D Ramp+Newmark(0.6)+Ghost] dp={dp:.2e} ds={ds:.2e} dv={dv:.2e} nonMonotone={nm}")
-    assert dp < 1e-8 and ds < 1e-7 and dv < 1e-7 and nm == 0
+    dv = np.linalg.norm(v_m - v_a) / max(np.linalg.norm(v_a), 1e-12)
+    print(f"[PASS 2D Ramp+Newmark(0.6)+Ghost] du={du:.2e} ds={ds:.2e} dv={dv:.2e} nonMonotone={nm}")
+    assert du < 1e-8 and ds < 1e-7 and dv < 1e-7 and nm == 0
 
 
 def test_refusals_and_conflicts():
@@ -447,22 +452,23 @@ def test_phase15_tangent_vs_fd_and_openmp():
         ops.mpm("mode", "implicit", "-matrixFree")
         ops.mpm("solver", "matrixFree", "-tol", 1e-10, "-newmark", 0.5, 0.25,
                 "-jvp", jvp, "-precond", pre, "-openmp", omp)
+        x0 = np.array(ops.mpm("particleData", "x"), dtype=float)
         assert ops.mpm("analyze", 3, 0.02) == 0
         return (
-            np.array(ops.mpm("particleData", "x"), dtype=float),
+            np.array(ops.mpm("particleData", "x"), dtype=float) - x0,
             np.array(ops.mpm("particleData", "sig"), dtype=float),
             ops.mpm("info", "mfResEvals"),
             ops.mpm("info", "mfMatVecs"),
         )
 
-    x_fd, s_fd, res_fd, mv_fd = _run("fd", "diag", 0)
+    u_fd, s_fd, res_fd, mv_fd = _run("fd", "diag", 0)
     assert mv_fd == 0 and res_fd > 100
     for cfg in (("tangent", "diag", 0), ("tangent", "block", 0), ("tangent", "block", 1)):
-        x_t, s_t, res_t, mv_t = _run(*cfg)
-        dx = np.linalg.norm(x_t - x_fd) / max(np.linalg.norm(x_fd), 1.0)
+        u_t, s_t, res_t, mv_t = _run(*cfg)
+        du = np.linalg.norm(u_t - u_fd) / max(np.linalg.norm(u_fd), 1e-12)
         ds = np.linalg.norm(s_t - s_fd) / max(np.linalg.norm(s_fd), 1.0)
-        print(f"[PASS Phase 1.5 {cfg}] dx={dx:.2e} ds={ds:.2e} resEvals={res_t} (vs FD {res_fd}) matVecs={mv_t}")
-        assert dx < 1e-11 and ds < 1e-9
+        print(f"[PASS Phase 1.5 {cfg}] du={du:.2e} ds={ds:.2e} resEvals={res_t} (vs FD {res_fd}) matVecs={mv_t}")
+        assert du < 1e-9 and ds < 1e-9
         assert mv_t > 0 and res_t < res_fd // 4
 
 

@@ -60,6 +60,22 @@ class ElasticMats : public MaterialPoints {
     if (nd == 2) { C[0] = M; C[1] = M; C[2] = G; }
     else         { C[0] = C[1] = C[2] = M; C[3] = C[4] = C[5] = G; }
   }
+  bool getInitialTangent(int, double *D) const override
+  {
+    const int nv = (nd == 3) ? 6 : 3;
+    std::memset(D, 0, (size_t)nv * nv * sizeof(double));
+    if (nd == 2) {
+      D[0] = M; D[1] = lam;
+      D[3] = lam; D[4] = M;
+      D[8] = G;
+    } else {
+      for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) D[6 * i + j] = (i == j) ? M : lam;
+      D[6 * 3 + 3] = G; D[6 * 4 + 4] = G; D[6 * 5 + 5] = G;
+    }
+    return true;
+  }
+  bool getTangent(int p, double *D) const override { return getInitialTangent(p, D); }
   bool threadSafe() const override { return true; }
 };
 
@@ -71,13 +87,15 @@ class NonAssocDPMats : public MaterialPoints {
   double E, nu, G, K, M, alphaF, alphaG, kF;
   std::vector<double> epCommit;  // 6 tensor components per particle [xx,yy,zz,xy,yz,zx]
   std::vector<double> epTrial;
+  std::vector<double> tanTrial;  // consistent algorithmic tangent cached per particle (nv*nv)
 
   NonAssocDPMats(int ndm_, int nP, double E_, double nu_, double c_, double phiDeg, double psiDeg)
     : nd(ndm_), N(nP), E(E_), nu(nu_),
       G(E_ / (2.0 * (1.0 + nu_))),
       K(E_ / (3.0 * (1.0 - 2.0 * nu_))),
       M(E_ * (1.0 - nu_) / ((1.0 + nu_) * (1.0 - 2.0 * nu_))),
-      epCommit((size_t)nP * 6, 0.0), epTrial((size_t)nP * 6, 0.0)
+      epCommit((size_t)nP * 6, 0.0), epTrial((size_t)nP * 6, 0.0),
+      tanTrial((size_t)nP * (ndm_ == 3 ? 36 : 9), 0.0)
   {
     const double pi = 3.14159265358979323846;
     const double sp = std::sin(phiDeg * pi / 180.0);
@@ -87,6 +105,22 @@ class NonAssocDPMats : public MaterialPoints {
     alphaF = 2.0 * sp / (r3 * (3.0 - sp));
     alphaG = 2.0 * ss / (r3 * (3.0 - ss));
     kF     = 6.0 * c_ * cp / (r3 * (3.0 - sp));
+    const int nv = (nd == 3) ? 6 : 3;
+    for (int p = 0; p < nP; p++) fillElasticTangent(&tanTrial[(size_t)p * nv * nv]);
+  }
+
+  void fillElasticTangent(double *D) const
+  {
+    const int nv = (nd == 3) ? 6 : 3;
+    const double lam = K - (2.0 / 3.0) * G;
+    std::memset(D, 0, (size_t)nv * nv * sizeof(double));
+    if (nd == 2) {
+      D[0] = M; D[1] = lam; D[3] = lam; D[4] = M; D[8] = G;
+    } else {
+      for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) D[6 * i + j] = (i == j) ? M : lam;
+      D[21] = G; D[28] = G; D[35] = G;
+    }
   }
 
   int setTrialStrain(int p, const double *e, double *sig) override
@@ -151,6 +185,42 @@ class NonAssocDPMats : public MaterialPoints {
     const double facDev = (1.0 - ratio) / (2.0 * G);
     for (int k = 0; k < 3; k++) ept[k] = ep[k] + depVol3 + facDev * s[k];
     for (int k = 3; k < 6; k++) ept[k] = ep[k] + facDev * s[k];
+
+    // Exact consistent algorithmic tangent d(sig)/d(e_voigt)
+    const int nv = (nd == 3) ? 6 : 3;
+    double *Dp = &tanTrial[(size_t)p * nv * nv];
+    if (fTr <= 0.0) {
+      fillElasticTangent(Dp);
+    } else {
+      const double denom = G + 9.0 * K * alphaF * alphaG;
+      const double dlam = fTr / denom;
+      if (rho >= G * dlam) {
+        double drho[6] = {G*s[0]/rho, G*s[1]/rho, G*s[2]/rho, G*s[3]/rho, G*s[4]/rho, G*s[5]/rho};
+        double ddlam[6];
+        for (int c = 0; c < 6; c++) ddlam[c] = (drho[c] + (c < 3 ? 3.0 * K * alphaF : 0.0)) / denom;
+        double dratio[6];
+        for (int c = 0; c < 6; c++)
+          dratio[c] = -(G * ddlam[c] * rho - G * dlam * drho[c]) / (rho * rho);
+        double D6[36] = {0};
+        for (int r = 0; r < 6; r++)
+          for (int c = 0; c < 6; c++) {
+            double dsdc = 0.0;
+            if (r < 3 && c < 3) dsdc = 2.0 * G * ((r == c ? 1.0 : 0.0) - 1.0 / 3.0);
+            else if (r >= 3 && r == c) dsdc = G;
+            double dpdc = (r < 3) ? ((c < 3 ? K : 0.0) - 3.0 * K * alphaG * ddlam[c]) : 0.0;
+            D6[6 * r + c] = dpdc + ratio * dsdc + s[r] * dratio[c];
+          }
+        if (nd == 3) {
+          std::memcpy(Dp, D6, 36 * sizeof(double));
+        } else {
+          const int idx[3] = {0, 1, 3};
+          for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 3; c++) Dp[3 * r + c] = D6[6 * idx[r] + idx[c]];
+        }
+      } else {
+        std::memset(Dp, 0, (size_t)nv * nv * sizeof(double));
+      }
+    }
     return 0;
   }
 
@@ -170,6 +240,13 @@ class NonAssocDPMats : public MaterialPoints {
   {
     if (nd == 2) { C[0] = M; C[1] = M; C[2] = G; }
     else         { C[0] = C[1] = C[2] = M; C[3] = C[4] = C[5] = G; }
+  }
+  bool getInitialTangent(int, double *D) const override { fillElasticTangent(D); return true; }
+  bool getTangent(int p, double *D) const override
+  {
+    const int nv = (nd == 3) ? 6 : 3;
+    std::memcpy(D, &tanTrial[(size_t)p * nv * nv], (size_t)nv * nv * sizeof(double));
+    return true;
   }
   bool threadSafe() const override { return true; }
 };
@@ -354,13 +431,103 @@ int test3DSoilFooting(Basis basis, int nxy, int nz, bool useOMP)
   return 0;
 }
 
+void printTaylorRow(const char *label, const MFStats &st)
+{
+  const double eps[5] = {1e-2, 1e-3, 1e-4, 1e-5, 1e-6};
+  std::printf("\n[TAYLOR] %s (oddParticles=%d, maxRot=%.2f deg)\n",
+              label, st.taylorOddCount, st.taylorMaxRotDeg);
+  std::printf("  eps       | ||g(u+ev)-g(u)-e*Jv|| | relErr=err/(e*||Jv||) | log10 slope\n");
+  for (int k = 0; k < 5; k++) {
+    double slope = (k > 0 && st.taylorErr[k] > 0.0 && st.taylorErr[k - 1] > 0.0)
+                       ? std::log10(st.taylorErr[k - 1] / st.taylorErr[k])
+                       : 0.0;
+    std::printf("  %.1e   | %21.3e | %21.3e | %6.3f\n",
+                eps[k], st.taylorErr[k], st.taylorRel[k], slope);
+  }
+}
+
+int runTaylorSuite()
+{
+  std::printf("\n=== R2-5 TAYLOR TEST FOR tangentMatVec (bspline2 + odd-fold boundary particles) ===\n");
+  // T1: smallKin=1, Elastic, bspline2 with odd-fold fix faces
+  {
+    Engine eng; std::string err;
+    const double x0[2] = {0.0, 0.0}; const int n[2] = {4, 6};
+    eng.setGrid(2, x0, 0.5, n, err);
+    eng.par.basis = BASIS_BSPLINE2; eng.par.smallKin = 1; eng.par.gravity[1] = -10.0;
+    eng.fc.fixMask[0] = 1u; eng.fc.fixMask[1] = 1u; eng.fc.fixMask[2] = 3u;
+    const double geom[4] = {0.0, 0.0, 2.0, 3.0}; int64_t nid = 1;
+    eng.seedLattice(0, geom, 2, 1, 1, 2000.0, nid, err);
+    ElasticMats mats(2, 1.0e7, 0.3);
+    MFConfig cfg; cfg.quasiStatic = true; cfg.massCutoff = 1e-6; cfg.tol = 1e-11; cfg.runTaylorTest = true;
+    MFStepInput in; MFStats st;
+    if (eng.advanceMatrixFree(1.0, 1.0, mats, cfg, in, st, err) != 0) return 1;
+    printTaylorRow("T1: smallKin=1 Elastic bspline2 (fbar=0)", st);
+  }
+  // T2 & T3: Large-rotation cantilever bending (hypo smallKin=0, elastic, fbar=0 & fbar=1)
+  for (int fb = 0; fb <= 1; fb++) {
+    Engine eng; std::string err;
+    const double x0[2] = {0.0, 0.0}; const int n[2] = {8, 8};
+    eng.setGrid(2, x0, 0.5, n, err);
+    eng.par.basis = BASIS_BSPLINE2; eng.par.smallKin = 0; eng.par.antiLocking = fb;
+    eng.par.gravity[1] = -80.0;    // strong lateral load -> large rotation (~10-20 deg) inside grid
+    eng.fc.fixMask[0] = 3u;        // clamped left face (xmin fix x & y -> odd-fold!)
+    const double geom[4] = {0.0, 2.0, 3.0, 3.0}; int64_t nid = 1;
+    eng.seedLattice(0, geom, 2, 1, 1, 2000.0, nid, err);
+    ElasticMats mats(2, 2.0e6, 0.3);
+    MFConfig cfg; cfg.quasiStatic = false; cfg.massCutoff = 1e-6; cfg.tol = 1e-10;
+    MFStepInput in; MFStats st;
+    for (int s = 0; s < 4; s++) {
+      cfg.runTaylorTest = (s == 3);
+      if (eng.advanceMatrixFree(0.04, 1.0, mats, cfg, in, st, err) != 0) {
+        std::cerr << "T2/T3 step " << s << " failed: " << err << "\n"; return 1;
+      }
+    }
+    printTaylorRow(fb ? "T3: Large-Rot hypo Elastic bspline2 (fbar=1)"
+                      : "T2: Large-Rot hypo Elastic bspline2 (fbar=0)", st);
+  }
+  // T4 & T5: Plastic Non-Associated DP footing (hypo smallKin=0, fbar=0 & fbar=1)
+  for (int fb = 0; fb <= 1; fb++) {
+    Engine eng; std::string err;
+    const double x0[2] = {0.0, 0.0}; const int n[2] = {10, 6};
+    eng.setGrid(2, x0, 0.25, n, err);
+    eng.par.basis = BASIS_BSPLINE2; eng.par.smallKin = 0; eng.par.antiLocking = fb;
+    eng.par.gravity[1] = -9.81;
+    eng.fc.fixMask[0] = 1u; eng.fc.fixMask[1] = 1u; eng.fc.fixMask[2] = 3u;
+    const double geom[4] = {0.0, 0.0, 2.5, 1.5}; int64_t nid = 1;
+    eng.seedLattice(0, geom, 2, 1, 1, 1900.0, nid, err);
+    NonAssocDPMats mats(2, eng.P.size(), 1.0e7, 0.3, 2.0e4, 30.0, 0.0);
+    MFConfig cfg; cfg.quasiStatic = false; cfg.massCutoff = 1e-6; cfg.tol = 1e-10;
+    MFStepInput in;
+    for (int ix = 3; ix <= 7; ix++) {
+      int ijk[3] = {ix, 6, 0};
+      long ext = eng.grid.extId(ijk);
+      in.prescribed.push_back(MFPrescribedDOF{ext, 0, 0.0, 0.0});
+      in.prescribed.push_back(MFPrescribedDOF{ext, 1, -0.25 * 0.02, -0.25});
+    }
+    MFStats st;
+    for (int s = 0; s < 3; s++) {
+      cfg.runTaylorTest = (s == 2);
+      if (eng.advanceMatrixFree(0.02, 1.0, mats, cfg, in, st, err) != 0) {
+        std::cerr << "T4/T5 step " << s << " failed: " << err << "\n"; return 1;
+      }
+    }
+    printTaylorRow(fb ? "T5: Plastic Non-Assoc DP hypo bspline2 (fbar=1)"
+                      : "T4: Plastic Non-Assoc DP hypo bspline2 (fbar=0)", st);
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
 {
-  bool bench3d = false;
-  for (int i = 1; i < argc; i++)
+  bool bench3d = false, doTaylor = false;
+  for (int i = 1; i < argc; i++) {
     if (std::strcmp(argv[i], "--bench3d") == 0) bench3d = true;
+    if (std::strcmp(argv[i], "--taylor") == 0)  doTaylor = true;
+  }
+  if (doTaylor) return runTaylorSuite();
 
   int rc = 0;
   rc |= test2DGeostaticColumn(BASIS_LINEAR,   true);

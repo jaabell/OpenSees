@@ -81,9 +81,10 @@ struct MFConfig {
   int    gmresRestart = 40;       // Krylov subspace dimension m per restart
   int    maxRestarts  = 4;        // max GMRES restarts per Newton step
   double linTol       = 1.0e-2;   // Eisenstat-Walker forcing ceiling
-  bool   useExactTangent = true;  // Phase 1.5: O(P*n_s) exact tangent J*v (false = FD-JVP)
+  bool   useExactTangent = true;  // Phase 1.5: O(P*n_s) consistent-to-first-order tangent J*v (exact for smallKin; false = FD-JVP)
   bool   useBlockJacobi  = true;  // Phase 1.5: d x d nodal block-Jacobi (false = scalar diag)
   bool   useOpenMP    = false;    // parallel particle loop (always safe in tangentMatVec; residual only when mats.threadSafe())
+  bool   runTaylorTest = false;   // R2-5 diagnostic: run log-log Taylor test at converged u
 };
 
 // One prescribed nodal DOF condition (from `fix` faces or `gridvel` boxes).
@@ -115,8 +116,15 @@ struct MFStats {
   double finalRes         = 0.0;
   double relRes           = 0.0;
   double wallP2GS         = 0.0;
+  double wallResS         = 0.0;  // cumulative wall time inside evalResidual (setTrialStrain + scatter)
+  double wallMatVecS      = 0.0;  // cumulative wall time inside tangentMatVec (flat-array J*v)
   double wallSolveS       = 0.0;
   double wallTotalS       = 0.0;
+  // R2-5 Taylor test outputs at eps = {1e-2, 1e-3, 1e-4, 1e-5, 1e-6} (populated when cfg.runTaylorTest)
+  double taylorErr[5]     = {0, 0, 0, 0, 0};  // ||g(u+eps*v) - g(u) - eps*Jv||_2
+  double taylorRel[5]     = {0, 0, 0, 0, 0};  // taylorErr / (eps * ||Jv||_2)
+  double taylorMaxRotDeg  = 0.0;              // max particle polar rotation angle (deg) at test state
+  int    taylorOddCount   = 0;                // count of odd-fold B-spline particles in test state
   // Converged pure internal stress force (f_int, matching LadrunoMPMPoint::internalForceAt)
   // on every active node, keyed by extNode (ndm doubles per node) for host `condForce` queries.
   std::unordered_map<long, std::vector<double>> staticResisting;
@@ -666,6 +674,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   // Returns 0 on success, < 0 on trial refusal (det <= 0, grid exit, material refusal).
   auto evalResidual = [&](const std::vector<double> &uIn, std::vector<double> &gOut,
                           bool saveTrial) -> int {
+    const auto tR0 = Clock::now();
     stats.resEvals++;
     std::vector<double> u(nDof);
     for (int dof = 0; dof < nDof; dof++) u[dof] = isFixed[dof] ? uPresc[dof] : uIn[dof];
@@ -920,6 +929,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
         gOut[dof] = isFixed[dof] ? 0.0 : (fStat + fInert);
       }
     }
+    stats.wallResS += std::chrono::duration<double>(Clock::now() - tR0).count();
     return 0;
   };
 
@@ -945,10 +955,12 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     return true;
   };
 
-  // Exact O(P * n_s) matrix-free tangent matvec matching LadrunoMPMPoint::getTangentStiff() * v:
-  // material B^T D_c B + geometric initial stress + exact F-bar tangent + ghost + inertia.
+  // Consistent-to-first-order O(P * n_s) matrix-free tangent matvec (exact for smallKin,
+  // O(||F_rel - I||)-consistent for finite-step hypo per R2-5 Taylor test):
+  // material B^T D_c B + spatial hypo geometric stress + F-bar tangent + ghost + inertia.
   // Reads ONLY flat arrays (zero NDMaterial calls!), so OpenMP is always safe when requested.
   auto tangentMatVec = [&](const std::vector<double> &vIn, std::vector<double> &Jv) -> bool {
+    const auto tM0 = Clock::now();
     stats.matVecs++;
     const int nvv2 = nvv * nvv;
     const int nc = 1 << nd;
@@ -1196,6 +1208,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
         Jv[dof] = isFixed[dof] ? 0.0 : (fLin[dof] + diagNodal * vIn[dof]);
       }
     }
+    stats.wallMatVecS += std::chrono::duration<double>(Clock::now() - tM0).count();
     return true;
   };
 
@@ -1461,6 +1474,55 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     err = "matrix-free JFNK-GMRES did not converge in " + std::to_string(cfg.maxNewton) +
           " Newton iters (relRes=" + std::to_string(stats.relRes) + ")";
     return -1;
+  }
+
+  // Optional R2-5 Taylor test at converged u using the exact same evalResidual & tangentMatVec lambdas
+  if (cfg.runTaylorTest && hasExactTan) {
+    std::vector<double> gBase(nDof, 0.0);
+    if (evalResidual(u, gBase, /*saveTrial=*/true) == 0 && buildLinearization()) {
+      int oddC = 0;
+      double maxAng = 0.0;
+      for (int p = 0; p < N; p++) {
+        if (pOdd[p]) oddC++;
+        double trRsum = 0.0;
+        for (int i = 0; i < nd; i++) trRsum += trR[(size_t)nn * p + nd * i + i];
+        double cs = (nd == 2) ? (0.5 * trRsum) : (0.5 * (trRsum - 1.0));
+        cs = std::max(-1.0, std::min(1.0, cs));
+        maxAng = std::max(maxAng, std::acos(cs) * (180.0 / 3.14159265358979323846));
+      }
+      stats.taylorOddCount = oddC;
+      stats.taylorMaxRotDeg = maxAng;
+      std::vector<double> vDir(nDof, 0.0), Jv(nDof, 0.0), uP(nDof, 0.0), gP(nDof, 0.0);
+      uint64_t rng = 0x9e3779b97f4a7c15ULL;
+      for (int dof = 0; dof < nDof; dof++) {
+        if (isFixed[dof]) continue;
+        rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27;
+        double z = ((double)((rng * 2685821657736338717ULL) >> 11) * (1.0 / 9007199254740992.0)) * 2.0 - 1.0;
+        vDir[dof] = z;
+      }
+      const double vn = mf_detail::vecNorm(vDir);
+      if (vn > 1e-30) {
+        for (int dof = 0; dof < nDof; dof++) vDir[dof] /= vn;
+        tangentMatVec(vDir, Jv);
+        const double jvn = std::max(mf_detail::vecNorm(Jv), 1e-30);
+        const double epsList[5] = {1e-2, 1e-3, 1e-4, 1e-5, 1e-6};
+        for (int k = 0; k < 5; k++) {
+          const double ep = epsList[k];
+          for (int dof = 0; dof < nDof; dof++)
+            uP[dof] = isFixed[dof] ? uPresc[dof] : (u[dof] + ep * vDir[dof]);
+          if (evalResidual(uP, gP, false) == 0) {
+            double s2 = 0.0;
+            for (int dof = 0; dof < nDof; dof++) {
+              if (isFixed[dof]) continue;
+              const double d = (gP[dof] - gBase[dof]) - ep * Jv[dof];
+              s2 += d * d;
+            }
+            stats.taylorErr[k] = std::sqrt(s2);
+            stats.taylorRel[k] = stats.taylorErr[k] / (ep * jvn);
+          }
+        }
+      }
+    }
   }
 
   // ---- 4. Clean final trial pass at converged u (never commit a JVP state!) ---
