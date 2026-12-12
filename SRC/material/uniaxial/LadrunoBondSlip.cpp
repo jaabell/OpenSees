@@ -153,7 +153,7 @@ LadrunoBondSlip::LadrunoBondSlip(int tag, double tau_max_, double s1_, double s2
     Tslip(0.0), Tstress(0.0), Ttangent(0.0), TslipMaxAbs(0.0), Twork(0.0),
     parameterID(0),
     cyclic(false), implex(false), cycFric(1.0), cycE0_u(0.0), E0(0.0), capTan(1.0),
-    CspP(0.0), CspN(0.0), CspPprev(0.0), CspNprev(0.0), Cdt(0.0), Cdiss(0.0),
+    CspP(0.0), CspN(0.0), CspPprev(0.0), CspNprev(0.0), Cdt(0.0), Cdiss(0.0), Cdam(0.0), Tdam(0.0),
     TspP(0.0), TspN(0.0), Tdt(0.0), Tdiss(0.0), ddmModeWarned(false), snap(0)
 {
   setDerived();
@@ -170,7 +170,7 @@ LadrunoBondSlip::LadrunoBondSlip()
     Tslip(0.0), Tstress(0.0), Ttangent(0.0), TslipMaxAbs(0.0), Twork(0.0),
     parameterID(0),
     cyclic(false), implex(false), cycFric(1.0), cycE0_u(0.0), E0(0.0), capTan(1.0),
-    CspP(0.0), CspN(0.0), CspPprev(0.0), CspNprev(0.0), Cdt(0.0), Cdiss(0.0),
+    CspP(0.0), CspN(0.0), CspPprev(0.0), CspNprev(0.0), Cdt(0.0), Cdiss(0.0), Cdam(0.0), Tdam(0.0),
     TspP(0.0), TspN(0.0), Tdt(0.0), Tdiss(0.0), ddmModeWarned(false), snap(0)
 {
 }
@@ -243,11 +243,8 @@ int LadrunoBondSlip::setTrialStrain(double strain, double)
 {
   if (extended()) {
     Tslip = strain;
-    trialExtended(strain);
+    trialExtended(strain);           // also Tdiss, Tdam
     Twork = Cwork + 0.5 * (Cstress + Tstress) * (Tslip - Cslip);
-    // dissipated = work - recoverable (unloading at k0); zero on elastic steps
-    double dDiss = (Twork - Cwork) - (Tstress * Tstress - Cstress * Cstress) / (2.0 * k0);
-    Tdiss = Cdiss + (dDiss > 0.0 ? dDiss : 0.0);
     return 0;
   }
   Tslip = strain;
@@ -290,31 +287,76 @@ double LadrunoBondSlip::damageOf(double diss) const
   return 1.0 - exp(-1.2 * pow(diss / E0, 1.1));
 }
 
-double LadrunoBondSlip::capValue(double a, double peak, double om, double tfr,
-                                 double& tan, bool& virgin) const
+double LadrunoBondSlip::damageSlope(double diss) const
 {
+  if (!cyclic || diss <= 0.0 || E0 <= 0.0) return 0.0;
+  const double x = diss / E0;
+  return 1.32 * pow(x, 0.1) * exp(-1.2 * pow(x, 1.1)) / E0;
+}
+
+double LadrunoBondSlip::capValue(double a, double peak, double om, double tfr0,
+                                 double& tan, bool& virgin, double& dom, bool& env) const
+{
+  const double tfr = om * tfr0;
   virgin = (a >= peak);           // as the default model
+  env = false;
   if (virgin) {
     if (implex && a > s2) {          // softening: cap held at the (extrapolated) peak
       tan = 0.0;
-      return om * envelope(peak > s2 ? peak : s2);
+      env = true;
+      dom = envelope(peak > s2 ? peak : s2);
+      return om * dom;
     }
     double e = om * envelope(a);
     if (cyclic && tfr > e) {         // friction carried onto a fresh side: it joins
       tan = 0.0;                     // the envelope where that rises above tau_fr
+      dom = tfr0;
       return tfr;
     }
     tan = om * envelopeTangent(a);
+    env = true;
+    dom = envelope(a);
     return e;
   }
   if (!cyclic) {                     // the default slider: cap at the peak stress
     tan = 0.0;
+    dom = 0.0;
     return envelope(peak);
   }
   double line = om * envelope(peak) + k0 * (a - peak);
-  if (line > tfr) { tan = k0; return line; }
+  if (line > tfr) { tan = k0; dom = envelope(peak); return line; }
   tan = 0.0;
+  dom = tfr0;
   return tfr;
+}
+
+void LadrunoBondSlip::branchAt(double slip, double om, double pP, double pN, double tfr0,
+                               Branch& b) const
+{
+  double tanUp, tanDn, domUp, domDn;
+  bool virUp, virDn, envUp, envDn;
+  const double up = capValue(slip, pP, om, tfr0, tanUp, virUp, domUp, envUp);
+  const double dn = capValue(-slip, pN, om, tfr0, tanDn, virDn, domDn, envDn);   // magnitude
+
+  const double tauStar = Cstress + k0 * (slip - Cslip);
+  b.spP = CspP; b.spN = CspN;
+  // Without -cyclic, past the peak the bond is on the envelope (the default
+  // model). With -cyclic a fresh side starts at max(tau_fr, envelope), so it is
+  // reached elastically from the other side's friction: going straight onto it
+  // would make the stress jump at a reversal (Newton stalls on such points).
+  const bool onUp = cyclic ? (tauStar >= up) : (virUp || tauStar >= up);
+  const bool onDn = cyclic ? (tauStar <= -dn) : (virDn || tauStar <= -dn);
+  if (onUp) {
+    b.tau = up; b.Ts = tanUp; b.Tom = domUp; b.env = envUp;
+    if (slip > CspP) b.spP = slip;   // loading: the peak follows the converged slip
+  }
+  else if (onDn) {
+    b.tau = -dn; b.Ts = tanDn; b.Tom = -domDn; b.env = envDn;
+    if (-slip > CspN) b.spN = -slip;
+  }
+  else {
+    b.tau = tauStar; b.Ts = k0; b.Tom = 0.0; b.env = false;
+  }
 }
 
 void LadrunoBondSlip::trialExtended(double slip)
@@ -334,49 +376,71 @@ void LadrunoBondSlip::trialExtended(double slip)
     double p = (pP > pN) ? pP : pN;
     pP = pN = p;
   }
-  double om = 1.0 - damageOf(Cdiss); // damage from the committed state: fixed in the step
-  double tfr = 0.0;
+  double tfr0 = 0.0;                 // friction stress per unit (1 - d)
   if (cyclic) {
     double pk = (pP > pN) ? pP : pN;
     double ratio = envelope(pk < s1 ? pk : s1) / (tau_max > 0.0 ? tau_max : 1.0);
     if (ratio > 1.0) ratio = 1.0;
-    tfr = om * cycFric * tau_f * ratio;
+    tfr0 = cycFric * tau_f * ratio;
   }
 
-  double tanUp, tanDn;
-  bool virUp, virDn;
-  const double up = capValue(slip, pP, om, tfr, tanUp, virUp);
-  const double dn = capValue(-slip, pN, om, tfr, tanDn, virDn);   // magnitude
+  // dissipated = work - recoverable (unloading at k0); zero on elastic steps.
+  // The part off the virgin envelope drives the damage.
+  const double ds = slip - Cslip;
+  Branch b;
+  double dd = 0.0, ddTau = 0.0;
+  auto evalAt = [&](double om) {
+    branchAt(slip, om, pP, pN, tfr0, b);
+    dd = 0.5 * (Cstress + b.tau) * ds - (b.tau * b.tau - Cstress * Cstress) / (2.0 * k0);
+    ddTau = 0.5 * ds - b.tau / k0;
+    return Cdam + ((dd > 0.0 && !b.env) ? dd : 0.0);
+  };
 
-  const double tauStar = Cstress + k0 * (slip - Cslip);
-  TspP = CspP; TspN = CspN;
-  // Without -cyclic, past the peak the bond is on the envelope (the default
-  // model). With -cyclic a fresh side starts at max(tau_fr, envelope), so it is
-  // reached elastically from the other side's friction: going straight onto it
-  // would make the stress jump at a reversal (Newton stalls on such points).
-  const bool onUp = cyclic ? (tauStar >= up) : (virUp || tauStar >= up);
-  const bool onDn = cyclic ? (tauStar <= -dn) : (virDn || tauStar <= -dn);
-  if (onUp) {
-    Tstress = up;
-    Ttangent = tanUp;
-    if (slip > CspP) TspP = slip;    // loading: the peak follows the converged slip
+  // J.A. Abell (ladruño): the damage is solved with the trial state,
+  // om = 1 - d(Edam(om)), so a converged state is in equilibrium with the damage
+  // it commits (it used to be the damage of the last committed step, which
+  // dropped the stress at commit and made the response depend on the step size).
+  // With -implex it stays that of the last committed step.
+  const double omC = 1.0 - damageOf(Cdam);
+  double om = omC;
+  double E = evalAt(om);
+  if (cyclic && !implex) {
+    double h = om - 1.0 + damageOf(E);           // >= 0 at omC (E >= Cdam)
+    if (h > 1.0e-15) {
+      double lo = 0.0, hi = omC;                 // h(lo) < 0 <= h(hi)
+      for (int it = 0; it < 60 && fabs(h) > 1.0e-15; it++) {
+        if (h > 0.0) hi = om; else lo = om;
+        const double dE = (dd > 0.0 && !b.env) ? ddTau * b.Tom : 0.0;
+        const double hp = 1.0 + damageSlope(E) * dE;
+        double next = (hp > 0.0) ? om - h / hp : -1.0;
+        if (!(next > lo && next < hi)) next = 0.5 * (lo + hi);   // bisection safeguard
+        om = next;
+        E = evalAt(om);
+        h = om - 1.0 + damageOf(E);
+      }
+    }
   }
-  else if (onDn) {
-    Tstress = -dn;
-    Ttangent = tanDn;
-    if (-slip > CspN) TspN = -slip;
+
+  Tstress = b.tau;
+  double tan = b.Ts;
+  if (tan == 0.0)
+    tan = capTan * k0;               // flat cap: finite pivot (default k0)
+  // consistent tangent: + dtau/dom dom/ds, from om = 1 - d(Edam(slip, om))
+  if (cyclic && !implex && dd > 0.0 && !b.env && b.Tom != 0.0) {
+    const double dp = damageSlope(E);
+    const double ddS = 0.5 * (Cstress + b.tau);
+    const double den = 1.0 + dp * ddTau * b.Tom;
+    if (den > 0.0) tan += b.Tom * (-dp * (ddTau * b.Ts + ddS) / den);
   }
-  else {
-    Tstress = tauStar;
-    Ttangent = k0;
-  }
-  if (Ttangent == 0.0)
-    Ttangent = capTan * k0;          // flat cap: finite pivot (default k0)
+  Ttangent = tan;
+  TspP = b.spP; TspN = b.spN;
   if (!cyclic) {
     double p = (TspP > TspN) ? TspP : TspN;
     TspP = TspN = p;
   }
   TslipMaxAbs = (TspP > TspN) ? TspP : TspN;
+  Tdiss = Cdiss + (dd > 0.0 ? dd : 0.0);
+  Tdam = E;
 }
 
 // ===========================================================================
@@ -393,6 +457,7 @@ int LadrunoBondSlip::commitState(void)
     CspP = TspP; CspN = TspN;
     Cdt = Tdt;
     Cdiss = Tdiss;
+    Cdam = Tdam;
   }
   return 0;
 }
@@ -404,7 +469,7 @@ int LadrunoBondSlip::revertToLastCommit(void)
   TslipMaxAbs = CslipMaxAbs;
   Twork = Cwork;
   Ttangent = k0;
-  TspP = CspP; TspN = CspN; Tdt = Cdt; Tdiss = Cdiss;
+  TspP = CspP; TspN = CspN; Tdt = Cdt; Tdiss = Cdiss; Tdam = Cdam;
   return 0;
 }
 
@@ -415,6 +480,7 @@ int LadrunoBondSlip::revertToStart(void)
   Tslip = Tstress = TslipMaxAbs = Twork = 0.0;
   CspP = CspN = CspPprev = CspNprev = Cdt = Cdiss = 0.0;
   TspP = TspN = Tdt = Tdiss = 0.0;
+  Cdam = Tdam = 0.0;
   Ttangent = k0;
   return 0;
 }
@@ -440,17 +506,18 @@ UniaxialMaterial* LadrunoBondSlip::getCopy(void)
   c->CspP = CspP; c->CspN = CspN; c->CspPprev = CspPprev; c->CspNprev = CspNprev;
   c->Cdt = Cdt; c->Cdiss = Cdiss;
   c->TspP = TspP; c->TspN = TspN; c->Tdt = Tdt; c->Tdiss = Tdiss;
+  c->Cdam = Cdam; c->Tdam = Tdam;
   return c;
 }
 
 // ===========================================================================
 //  serialization:  tag + 8 params + 4 committed state (incl. Cwork) = 13 doubles,
 //  then the opt-in modes: cyclic implex cycFric cycE0 capTan and their committed
-//  state CspP CspN CspPprev CspNprev Cdt Cdiss = 11 more (24 in all)
+//  state CspP CspN CspPprev CspNprev Cdt Cdiss = 11 more, Cdam (25 in all)
 // ===========================================================================
 int LadrunoBondSlip::sendSelf(int commitTag, Channel& theChannel)
 {
-  static Vector data(24);
+  static Vector data(25);
   data(0)  = this->getTag();
   data(1)  = tau_max; data(2) = s1; data(3) = s2; data(4) = s3;
   data(5)  = tau_f;   data(6) = alpha; data(7) = Gf; data(8) = s0;
@@ -459,7 +526,7 @@ int LadrunoBondSlip::sendSelf(int commitTag, Channel& theChannel)
   data(13) = cyclic ? 1.0 : 0.0; data(14) = implex ? 1.0 : 0.0;
   data(15) = cycFric; data(16) = cycE0_u; data(17) = capTan;
   data(18) = CspP; data(19) = CspN; data(20) = CspPprev; data(21) = CspNprev;
-  data(22) = Cdt;  data(23) = Cdiss;
+  data(22) = Cdt;  data(23) = Cdiss; data(24) = Cdam;
   if (theChannel.sendVector(this->getDbTag(), commitTag, data) < 0) {
     opserr << "LadrunoBondSlip::sendSelf - failed to send\n";
     return -1;
@@ -470,7 +537,7 @@ int LadrunoBondSlip::sendSelf(int commitTag, Channel& theChannel)
 int LadrunoBondSlip::recvSelf(int commitTag, Channel& theChannel,
                               FEM_ObjectBroker& theBroker)
 {
-  static Vector data(24);
+  static Vector data(25);
   if (theChannel.recvVector(this->getDbTag(), commitTag, data) < 0) {
     opserr << "LadrunoBondSlip::recvSelf - failed to recv\n";
     return -1;
@@ -487,8 +554,8 @@ int LadrunoBondSlip::recvSelf(int commitTag, Channel& theChannel,
   cycFric = data(15); cycE0_u = data(16); capTan = data(17);
   setDerived();
   CspP = data(18); CspN = data(19); CspPprev = data(20); CspNprev = data(21);
-  Cdt = data(22); Cdiss = data(23);
-  TspP = CspP; TspN = CspN; Tdt = Cdt; Tdiss = Cdiss;
+  Cdt = data(22); Cdiss = data(23); Cdam = data(24);
+  TspP = CspP; TspN = CspN; Tdt = Cdt; Tdiss = Cdiss; Tdam = Cdam;
   Cslip = data(9); Cstress = data(10); CslipMaxAbs = data(11);
   Cwork = data(12);
   Tslip = Cslip; Tstress = Cstress; TslipMaxAbs = CslipMaxAbs;
@@ -504,7 +571,7 @@ void LadrunoBondSlip::Print(OPS_Stream& s, int flag)
     << "  s3: " << s3 << "  tau_f: " << tau_f << "  alpha: " << alpha << "\n";
   s << "  Gf: " << Gf << "  s0: " << s0 << "  k0: " << k0 << "\n";
   if (cyclic)
-    s << "  cyclic: fric " << cycFric << "  E0 " << E0 << "  damage " << damageOf(Cdiss) << "\n";
+    s << "  cyclic: fric " << cycFric << "  E0 " << E0 << "  damage " << damageOf(Cdam) << "\n";
   if (implex)
     s << "  implex\n";
   if (extended())
@@ -545,7 +612,7 @@ int LadrunoBondSlip::getResponse(int responseID, Information& matInfo)
   case 2: matInfo.setDouble(Tslip);    return 0;
   case 3: matInfo.setDouble(Ttangent); return 0;
   case 4: matInfo.setDouble(Twork);    return 0;
-  case 5: matInfo.setDouble(cyclic ? damageOf(Tdiss) : 0.0); return 0;
+  case 5: matInfo.setDouble(cyclic ? damageOf(Tdam) : 0.0);  return 0;
   case 6: matInfo.setDouble(extended() ? Tdiss : 0.0);       return 0;
   case 7: {
     static Vector pk(2);
@@ -624,6 +691,7 @@ int LadrunoBondSlip::updateParameter(int paramID, Information& info)
       v.Cdt = Cdt; v.Cdiss = Cdiss;
       v.Tslip = Tslip; v.Tstress = Tstress; v.Ttangent = Ttangent; v.TslipMaxAbs = TslipMaxAbs;
       v.Twork = Twork; v.TspP = TspP; v.TspN = TspN; v.Tdt = Tdt; v.Tdiss = Tdiss;
+      v.Cdam = Cdam; v.Tdam = Tdam;
       return 0;
     }
     if (paramID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
@@ -638,6 +706,7 @@ int LadrunoBondSlip::updateParameter(int paramID, Information& info)
       Cdt = v->Cdt; Cdiss = v->Cdiss;
       Tslip = v->Tslip; Tstress = v->Tstress; Ttangent = v->Ttangent; TslipMaxAbs = v->TslipMaxAbs;
       Twork = v->Twork; TspP = v->TspP; TspN = v->TspN; Tdt = v->Tdt; Tdiss = v->Tdiss;
+      Cdam = v->Cdam; Tdam = v->Tdam;
       return 0;
     }
     snap->clear();
