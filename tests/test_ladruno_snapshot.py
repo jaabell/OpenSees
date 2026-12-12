@@ -175,6 +175,87 @@ def test_restore_repeats_the_run_bitwise(mode):
 
 
 # ---------------------------------------------------------------------------
+# Mixed control as the NE storey driver: the lateral force follows a
+# ContinuationTimeSeries driven by DisplacementControl -dt (the load factor lives in
+# the continuation channel, not in the domain time), B-bar bricks with
+# ASDConcrete3D -implex -implexReport explicit -shearRetention. The snapshot must
+# carry the channel's load factor and the shear-retention crack normal; the
+# integrator is re-issued every step, as the driver does.
+CONT_SCRIPT = SCRIPT.split("ops.timeSeries(\"Linear\", 1)")[0].replace(
+    '"-fc", 42.8, "-ft", 2.03, "-implex")',
+    '"-fc", 42.8, "-ft", 2.03, "-implex", "-implexReport", "explicit", "-shearRetention", 0.1, 0.005)').replace(
+    '1, "-formulation", "ssp")', '1, "-formulation", "bbar")') + r"""
+ops.timeSeries("Linear", 1)
+ops.pattern("Plain", 1, 1)
+for n in top:
+    ops.load(n, 0.0, 0.0, -20000.0)
+ops.constraints("Transformation"); ops.numberer("RCM"); ops.system("UmfPack")
+ops.test("NormDispIncr", 1e-6, 50, 0); ops.algorithm("Newton")
+ops.integrator("LoadControl", 0.25); ops.analysis("Static")
+assert ops.analyze(4) == 0
+ops.loadConst("-time", 0.0)
+ops.wipeAnalysis()
+ops.timeSeries("Continuation", 500, "-channel", 0)
+ops.pattern("Plain", 500, 500)
+for n in top:
+    ops.load(n, 0.25, 0.0, 0.0)
+ops.constraints("Transformation"); ops.numberer("RCM"); ops.system("UmfPack")
+ops.test("NormDispIncr", 1e-5, 50, 0); ops.algorithm("KrylovNewton"); ops.analysis("Static")
+ctrl = top[0]
+du = []
+cur = 0.0
+for p in [0.15, -0.15, 0.3]:
+    du += [(p - cur) / 8] * 8
+    cur = p
+
+def step(i):
+    ops.integrator("DisplacementControl", ctrl, 1, du[i], "-dt", 1.0)
+    if ops.analyze(1) != 0:
+        ops.algorithm("ModifiedNewton", "-initial")
+        ok = ops.analyze(1)
+        ops.algorithm("KrylovNewton")
+        assert ok == 0, "step failed at time %g" % ops.getTime()
+
+def probe():
+    ops.reactions()
+    out = [ops.getLoadFactor(500), sum(ops.nodeReaction(nid(i, j, 0), 1) for i in range(2) for j in range(2))]
+    for n in ops.getNodeTags():
+        out += list(ops.nodeDisp(n))
+    return [v.hex() for v in out]
+
+n1, m = 12, 12
+res = {}
+for i in range(n1):
+    step(i)
+res["save"] = ops.ladrunoSnapshot("save", "cont")
+lam1 = ops.getLoadFactor(500)
+A = []
+for i in range(n1, n1 + m):
+    step(i)
+    A.append(probe())
+res["restore"] = ops.ladrunoSnapshot("restore", "cont")
+res["lamRestored"] = ops.getLoadFactor(500) == lam1
+B = []
+for i in range(n1, n1 + m):
+    step(i)
+    B.append(probe())
+res["A"], res["B"] = A, B
+res["maxV"] = max(abs(float.fromhex(r[1])) for r in A)
+print("RESULT" + json.dumps(res))
+"""
+
+
+def test_restore_continuation_load_factor_and_shear_retention_bitwise():
+    proc = subprocess.run([sys.executable, "-c", CONT_SCRIPT, "asd"], capture_output=True, text=True, timeout=600)
+    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-3000:]
+    r = json.loads([l for l in proc.stdout.splitlines() if l.startswith("RESULT")][-1][len("RESULT"):])
+    assert r["maxV"] > 1.0e4, "the column should carry a lateral force"
+    assert r["save"] > 0 and r["restore"] == r["save"]
+    assert r["lamRestored"], "the continuation load factor is restored"
+    assert r["A"] == r["B"]
+
+
+# ---------------------------------------------------------------------------
 # ASDConcrete3D -implexReport explicit: the reactions after each step balance the
 # applied loads (the stress the solution is in equilibrium with is reported after
 # commit, and LadrunoBrick keeps the hourglass damage of the converged iteration).

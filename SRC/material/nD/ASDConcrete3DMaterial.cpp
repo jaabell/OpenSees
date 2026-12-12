@@ -2255,6 +2255,8 @@ int ASDConcrete3DMaterial::updateParameter(int parameterID, Information& info)
 				s.dt_bar = dt_bar; s.dc_bar = dc_bar;
 				s.iso_crack_normal = iso_crack_normal; s.iso_crush_normal = iso_crush_normal;
 				s.xt_max = xt_max; s.xt_max_commit = xt_max_commit; s.xc_max = xc_max; s.xc_max_commit = xc_max_commit;
+				s.sr_normal = sr_normal; s.sr_normal_commit = sr_normal_commit;
+				s.unl_PT = unl_PT; s.unl_PC = unl_PC; s.unl_dt = unl_dt; s.unl_dc = unl_dc;
 				return 0;
 			}
 			if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
@@ -2274,6 +2276,8 @@ int ASDConcrete3DMaterial::updateParameter(int parameterID, Information& info)
 				dt_bar = s->dt_bar; dc_bar = s->dc_bar;
 				iso_crack_normal = s->iso_crack_normal; iso_crush_normal = s->iso_crush_normal;
 				xt_max = s->xt_max; xt_max_commit = s->xt_max_commit; xc_max = s->xc_max; xc_max_commit = s->xc_max_commit;
+				sr_normal = s->sr_normal; sr_normal_commit = s->sr_normal_commit;
+				unl_PT = s->unl_PT; unl_PC = s->unl_PC; unl_dt = s->unl_dt; unl_dc = s->unl_dc;
 				return 0;
 			}
 			snap.p->clear();

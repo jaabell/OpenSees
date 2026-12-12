@@ -27,6 +27,12 @@
 // without database save/restore. Each name is a separate slot; no name is the
 // default slot. A slot holds
 //   - the domain time (restore sets the current and committed time to it);
+//   - the load factors of the continuation channels (OPS_ContinuationLambda,
+//     read by ContinuationTimeSeries and written by DisplacementControl,
+//     ArcLength, ... in -dt / continuation-time mode). A continuation
+//     integrator reads its committed factor from the channel when it is
+//     created, so re-issue the `integrator` command after a restore (a live
+//     integrator keeps the factor of its own last commit);
 //   - nodes: committed displacement, velocity and acceleration;
 //   - every object that answers the parameter names ladrunoSaveState /
 //     ladrunoRestoreState / ladrunoClearState [name], which elements pass to
@@ -54,6 +60,7 @@
 #include <Parameter.h>
 #include <Vector.h>
 #include <elementAPI.h>
+#include <ContinuationLambda.h>
 #include <OPS_Globals.h>
 #include <map>
 #include <string.h>
@@ -68,7 +75,15 @@ struct SnapshotNode {
 struct SnapshotSlot {
     std::map<int, SnapshotNode> nodes;
     double time;
-    SnapshotSlot() : time(0.0) {}
+    double lambda[OPS_ContinuationLambda::numChannels];   // continuation channels
+    bool lambdaValid[OPS_ContinuationLambda::numChannels];
+    SnapshotSlot() : time(0.0)
+    {
+        for (int i = 0; i < OPS_ContinuationLambda::numChannels; i++) {
+            lambda[i] = 0.0;
+            lambdaValid[i] = false;
+        }
+    }
 };
 
 inline std::map<std::string, SnapshotSlot> &snapshotSlots()
@@ -135,6 +150,10 @@ inline int snapshotCommand(Domain *dom)
         SnapshotSlot &slot = slots[name];
         slot.nodes.clear();
         slot.time = dom->getCurrentTime();
+        for (int i = 0; i < OPS_ContinuationLambda::numChannels; i++) {
+            slot.lambdaValid[i] = OPS_ContinuationLambda::isValid(i);
+            slot.lambda[i] = slot.lambdaValid[i] ? OPS_ContinuationLambda::get(i) : 0.0;
+        }
         NodeIter &theNodes = dom->getNodes();
         Node *nd;
         while ((nd = theNodes()) != 0) {
@@ -189,6 +208,17 @@ inline int snapshotCommand(Domain *dom)
             return -1;
         }
         dom->setCurrentTime(slot.time);
+        dom->setCommittedTime(slot.time);
+        // the continuation load factors; then apply the loads at the restored time, so the
+        // patterns' load factors (getLoadFactor) and the nodal loads are those of the commit
+        // the copy was taken at (they are otherwise those of the last step before restore)
+        for (int i = 0; i < OPS_ContinuationLambda::numChannels; i++) {
+            if (slot.lambdaValid[i])
+                OPS_ContinuationLambda::set(i, slot.lambda[i]);
+            else
+                OPS_ContinuationLambda::invalidate(i);
+        }
+        dom->applyLoad(slot.time);
         dom->setCommittedTime(slot.time);
         // Update the elements, so that what they keep from their last update
         // (e.g. a corotational truss's current length and direction) is that
