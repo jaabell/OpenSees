@@ -478,6 +478,9 @@ private:
 		double dt_bar = 0.0, dc_bar = 0.0;
 		Vector iso_crack_normal = Vector(3), iso_crush_normal = Vector(3);
 		double xt_max = 0.0, xt_max_commit = 0.0, xc_max = 0.0, xc_max_commit = 0.0;
+		Vector sr_normal = Vector(3), sr_normal_commit = Vector(3);   // -shearRetention crack normal
+		Matrix unl_PT = Matrix(6, 6), unl_PC = Matrix(6, 6);       // getUnloadingTangent
+		double unl_dt = 0.0, unl_dc = 0.0;
 	};
 	// owner of the copies; a copy of the material (getCopy) starts without any
 	struct SnapHolder {
