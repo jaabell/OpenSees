@@ -994,3 +994,121 @@ def test_mode_f_relax_no_damage_and_removed_energy_balance():
     gw = float(ops.aem("info", "gravityWork"))
     er = float(ops.aem("info", "energyResidual"))
     assert abs(er) / abs(gw) < 5.0e-3, f"Damped + removed-block energy residual too large: {er} / {gw}"
+
+
+def test_mode_a_2d_send_recv_roundtrip(tmp_path):
+    """Live FileDatastore save/restore on 2D concrete + 7 rebars / 8 springs.
+
+    Deliberately sets nSprings=8 and nRebars=7 (where old multi-vector sendSelf
+    produced two size-56 vectors and FileDatastore silently clobbered concrete
+    spring state with rebar state, corrupting restored forces by ~763 kN).
+    """
+    L = 0.40
+    E, G = 30.0e9, 12.0e9
+    ft, fc = 2.5e6, 30.0e6
+    eps_c0, eps_cu = 0.002, 0.006
+    tau0, mu, res_shear = 2.0e6, 0.70, 0.20
+    rebar_mat = [200.0e9, 77.0e9, 400.0e6, 550.0e6, 0.02, 0.12, 0.2, 0.1]
+
+    def _setup(step: float = 0.25):
+        ops.system("FullGeneral")
+        ops.numberer("Plain")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-10, 25)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", step)
+        ops.analysis("Static")
+
+    def _snap():
+        return {
+            "disp": np.array(ops.nodeDisp(2), dtype=float),
+            "force": np.array(ops.eleResponse(1, "force"), dtype=float),
+            "damage": np.array(ops.eleResponse(1, "damage"), dtype=float),
+            "separated": np.array(ops.eleResponse(1, "separated"), dtype=float),
+            "crackWidth": np.array(ops.eleResponse(1, "crackWidth"), dtype=float),
+        }
+
+    try:
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, L, 0.0)
+        ops.fix(1, 1, 1, 1)
+
+        rebar_args = []
+        for k in range(7):
+            y = -0.12 + k * 0.04
+            rebar_args += ["-rebar", 0.5 * L, y, 1.0e-4, 1.0, 0.0, *rebar_mat]
+
+        ops.element(
+            "LadrunoAEMInterface2D",
+            1, 1, 2,
+            0.5 * L, -0.15, 0.5 * L, 0.15, 0.30, 8,
+            "-E", E, "-G", G,
+            "-concrete", ft, fc, eps_c0, eps_cu, tau0, mu, res_shear, 0.10, 0.002,
+            "-gf", 150.0,
+            "-wSep", 0.02,
+            "-keepRebarOnSep",
+            *rebar_args,
+        )
+
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.sp(2, 1, 1.2e-3)
+        ops.sp(2, 2, 4.0e-4)
+        ops.sp(2, 3, 0.02)
+        _setup(0.25)
+
+        for _ in range(3):
+            assert ops.analyze(1) == 0
+
+        snap_saved = _snap()
+        assert snap_saved["damage"][0] > 0.5
+        assert snap_saved["separated"][0] == 0.0
+        assert float(np.linalg.norm(snap_saved["force"])) > 1.0e5
+
+        db_prefix = str(tmp_path / "aem2d_db")
+        ops.database("File", db_prefix)
+        ops.save(1)
+
+        assert ops.analyze(1) == 0
+        snap_cont_ref = _snap()
+        assert float(np.linalg.norm(snap_cont_ref["force"] - snap_saved["force"])) > 1.0e3
+
+        # Live-domain restore after reset (revertToStart -> restore)
+        ops.reset()
+        ops.restore(1)
+        snap_live = _snap()
+        for key in snap_saved:
+            np.testing.assert_allclose(
+                snap_live[key], snap_saved[key], rtol=1e-12, atol=1e-12,
+                err_msg=f"2D live restore mismatch in {key}",
+            )
+        assert ops.analyze(1) == 0
+        snap_live_cont = _snap()
+        for key in snap_cont_ref:
+            np.testing.assert_allclose(
+                snap_live_cont[key], snap_cont_ref[key], rtol=1e-12, atol=1e-12,
+                err_msg=f"2D live continuation mismatch in {key}",
+            )
+
+        # Cold wipe -> restore -> continuation
+        ops.wipe()
+        ops.database("File", db_prefix)
+        ops.restore(1)
+        snap_cold = _snap()
+        for key in snap_saved:
+            np.testing.assert_allclose(
+                snap_cold[key], snap_saved[key], rtol=1e-12, atol=1e-12,
+                err_msg=f"2D cold restore mismatch in {key}",
+            )
+        _setup(0.25)
+        assert ops.analyze(1) == 0
+        snap_cold_cont = _snap()
+        for key in snap_cont_ref:
+            np.testing.assert_allclose(
+                snap_cold_cont[key], snap_cont_ref[key], rtol=1e-12, atol=1e-12,
+                err_msg=f"2D cold continuation mismatch in {key}",
+            )
+    finally:
+        ops.wipe()

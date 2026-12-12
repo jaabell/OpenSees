@@ -980,3 +980,208 @@ def test_3d_send_recv_roundtrip(tmp_path):
             snap_cold_cont[key], snap_cont_ref[key], rtol=1e-12, atol=1e-12,
             err_msg=f"Cold wipe+restore continuation mismatch in {key}",
         )
+    ops.wipe()
+
+
+def test_3d_send_recv_edge_cases_and_base_responses(tmp_path):
+    """Cover separated stateFlag==2, reset->restore, non-commuting 3D rotation
+    live restore, active rebar rupture ramp, and Element::getResponse fallback.
+    """
+    L = 0.40
+    w1, w2 = 0.30, 0.30
+    E, G = 30.0e9, 12.0e9
+    ft, fc = 2.5e6, 30.0e6
+    eps_c0, eps_cu = 0.002, 0.006
+    tau0, mu, res_shear = 2.0e6, 0.70, 0.20
+    As = 2.0e-4
+    rebar_mat = [200.0e9, 77.0e9, 400.0e6, 550.0e6, 0.02, 0.12, 0.2, 0.25]
+
+    def _setup(step: float = 0.5):
+        ops.system("FullGeneral")
+        ops.numberer("Plain")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-10, 25)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", step)
+        ops.analysis("Static")
+
+    def _snap():
+        return {
+            "disp": np.array(ops.nodeDisp(2), dtype=float),
+            "force": np.array(ops.eleResponse(1, "force"), dtype=float),
+            "damage": np.array(ops.eleResponse(1, "damage"), dtype=float),
+            "separated": np.array(ops.eleResponse(1, "separated"), dtype=float),
+            "crackWidth": np.array(ops.eleResponse(1, "crackWidth"), dtype=float),
+            "rotation": np.array(ops.eleResponse(1, "rotation"), dtype=float),
+        }
+
+    try:
+        # 1. Base Element::getResponse fallback (globalForce, dampingForces, inertialForce)
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.node(1, 0.0, 0.0, 0.0)
+        ops.node(2, L, 0.0, 0.0)
+        ops.fix(1, 1, 1, 1, 1, 1, 1)
+        ops.mass(2, 100.0, 100.0, 100.0, 1.0, 1.0, 1.0)
+        ops.element(
+            "LadrunoAEMInterface3D",
+            1, 1, 2,
+            0.5 * L, 0.0, 0.0,
+            1.0, 0.0, 0.0,
+            0.0, 1.0, 0.0,
+            w1, w2, 2, 2,
+            "-E", E, "-G", G,
+        )
+        ops.rayleigh(0.0, 1.0e-3, 0.0, 0.0)
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, 1.0e5, 5.0e4, 0.0, 0.0, 0.0, 0.0)
+        ops.system("FullGeneral")
+        ops.numberer("Plain")
+        ops.constraints("Plain")
+        ops.test("NormDispIncr", 1.0e-10, 20)
+        ops.algorithm("Newton")
+        ops.integrator("Newmark", 0.5, 0.25)
+        ops.analysis("Transient")
+        assert ops.analyze(3, 1.0e-3) == 0
+
+        f_local = np.array(ops.eleResponse(1, "force"), dtype=float)
+        f_global = np.array(ops.eleResponse(1, "globalForce"), dtype=float)
+        f_damp = np.array(ops.eleResponse(1, "dampingForces"), dtype=float)
+        f_inert = np.array(ops.eleResponse(1, "inertialForce"), dtype=float)
+        assert f_global.shape == (12,)
+        assert f_damp.shape == (12,)
+        assert f_inert.shape == (12,)
+        np.testing.assert_allclose(f_global, f_local, rtol=1e-12, atol=1e-12)
+        assert float(np.linalg.norm(f_damp)) > 1.0  # non-zero betaK Rayleigh damping force
+        np.testing.assert_allclose(f_inert, np.zeros(12), atol=1e-10)  # zero-mass interface
+
+        # 2. Separated face (stateFlag == 2, nRebars == 0) + ops.reset() -> live & cold restore
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.node(1, 0.0, 0.0, 0.0)
+        ops.node(2, L, 0.0, 0.0)
+        ops.fix(1, 1, 1, 1, 1, 1, 1)
+        ops.fix(2, 0, 1, 1, 0, 0, 1)
+        ops.element(
+            "LadrunoAEMInterface3D",
+            1, 1, 2,
+            0.5 * L, 0.0, 0.0,
+            1.0, 0.0, 0.0,
+            0.0, 1.0, 0.0,
+            w1, w2, 2, 2,
+            "-E", E, "-G", G,
+            "-concrete", ft, fc, eps_c0, eps_cu, tau0, mu, res_shear, 0.10, 0.002,
+            "-gf", ft, 150.0,
+            "-wSep", 1.0e-3,
+        )
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.sp(2, 1, 2.0e-3)
+        ops.sp(2, 4, 0.05)
+        ops.sp(2, 5, 0.03)
+        _setup(0.5)
+        assert ops.analyze(2) == 0
+        s_sep = _snap()
+        assert s_sep["separated"][0] == 1.0
+
+        db_sep = str(tmp_path / "aem3d_sep")
+        ops.database("File", db_sep)
+        ops.save(1)
+        ops.reset()
+        assert float(ops.eleResponse(1, "separated")[0]) == 0.0
+        ops.restore(1)
+        s_sep_live = _snap()
+        for key in s_sep:
+            np.testing.assert_allclose(s_sep_live[key], s_sep[key], rtol=1e-12, atol=1e-12)
+        ops.wipe()
+        ops.database("File", db_sep)
+        ops.restore(1)
+        s_sep_cold = _snap()
+        for key in s_sep:
+            np.testing.assert_allclose(s_sep_cold[key], s_sep[key], rtol=1e-12, atol=1e-12)
+
+        # 3. Non-commuting 3D rotation path: save(1) after rot-XY -> rot-Z -> live restore(1)
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.node(1, 0.0, 0.0, 0.0)
+        ops.node(2, L, 0.0, 0.0)
+        ops.fix(1, 1, 1, 1, 1, 1, 1)
+        ops.element(
+            "LadrunoAEMInterface3D",
+            1, 1, 2,
+            0.5 * L, 0.0, 0.0,
+            1.0, 0.0, 0.0,
+            0.0, 1.0, 0.0,
+            w1, w2, 2, 2,
+            "-E", E, "-G", G,
+        )
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.sp(2, 4, 0.30)
+        ops.sp(2, 5, 0.20)
+        _setup(0.5)
+        assert ops.analyze(2) == 0
+        s_rot = _snap()
+        db_rot = str(tmp_path / "aem3d_rot")
+        ops.database("File", db_rot)
+        ops.save(1)
+        ops.loadConst("-time", 0.0)
+        ops.timeSeries("Linear", 2)
+        ops.pattern("Plain", 2, 2)
+        ops.sp(2, 6, 0.50)
+        ops.integrator("LoadControl", 0.5)
+        assert ops.analyze(2) == 0
+        ops.restore(1)
+        s_rot_live = _snap()
+        for key in s_rot:
+            np.testing.assert_allclose(s_rot_live[key], s_rot[key], rtol=1e-12, atol=1e-12)
+
+        # 4. Active 3D rebar rupture ramp (cut=True, 0 < soften_rem < 1) + continuation parity
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.node(1, 0.0, 0.0, 0.0)
+        ops.node(2, L, 0.0, 0.0)
+        ops.fix(1, 1, 1, 1, 1, 1, 1)
+        ops.fix(2, 0, 1, 1, 1, 1, 1)
+        ops.element(
+            "LadrunoAEMInterface3D",
+            1, 1, 2,
+            0.5 * L, 0.0, 0.0,
+            1.0, 0.0, 0.0,
+            0.0, 1.0, 0.0,
+            w1, w2, 2, 2,
+            "-E", E, "-G", G,
+            "-concrete", ft, fc, eps_c0, eps_cu, tau0, mu, res_shear, 0.10, 0.002,
+            "-gf", ft, 150.0,
+            "-wSep", 1.0e-3,
+            "-keepRebarOnSep",
+            "-rebar", 0.5 * L, 0.0, 0.0, As, 1.0, 0.0, 0.0, *rebar_mat,
+        )
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.sp(2, 1, 0.024)
+        _setup(0.1)
+        for _ in range(8):
+            assert ops.analyze(1) == 0
+        s_ramp = _snap()
+        assert 0.0 < s_ramp["force"][6] < As * 550.0e6
+        db_ramp = str(tmp_path / "aem3d_ramp")
+        ops.database("File", db_ramp)
+        ops.save(1)
+        assert ops.analyze(1) == 0
+        s_ramp_next = _snap()
+        assert s_ramp_next["force"][6] < s_ramp["force"][6]
+        ops.wipe()
+        ops.database("File", db_ramp)
+        ops.restore(1)
+        s_ramp_cold = _snap()
+        for key in s_ramp:
+            np.testing.assert_allclose(s_ramp_cold[key], s_ramp[key], rtol=1e-12, atol=1e-12)
+        _setup(0.1)
+        assert ops.analyze(1) == 0
+        s_ramp_cold_next = _snap()
+        for key in s_ramp_next:
+            np.testing.assert_allclose(s_ramp_cold_next[key], s_ramp_next[key], rtol=1e-12, atol=1e-12)
+    finally:
+        ops.wipe()

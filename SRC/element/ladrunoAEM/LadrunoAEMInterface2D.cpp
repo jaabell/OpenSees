@@ -495,7 +495,8 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
   const int dbTag = this->getDbTag();
   const int nRebars = static_cast<int>(rebars_.size());
   const int stateFlag =
-      (valid_ && static_cast<int>(iface_.springs.size()) == nSprings_)
+      (valid_ && static_cast<int>(iface_.springs.size()) == nSprings_ &&
+       static_cast<int>(iface_.rebars.size()) == nRebars)
           ? (iface_.separated ? 2 : 1)
           : 0;
 
@@ -517,96 +518,81 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
     return -1;
   }
 
-  Vector ddata(19);
-  ddata(0) = p0_[0];
-  ddata(1) = p0_[1];
-  ddata(2) = p1_[0];
-  ddata(3) = p1_[1];
-  ddata(4) = thickness_;
-  ddata(5) = mat_.E;
-  ddata(6) = mat_.G;
-  ddata(7) = mat_.ft;
-  ddata(8) = mat_.fc;
-  ddata(9) = mat_.eps_c0;
-  ddata(10) = mat_.eps_cu;
-  ddata(11) = mat_.tau0;
-  ddata(12) = mat_.mu;
-  ddata(13) = mat_.res_shear_factor;
-  ddata(14) = mat_.eps_sep;
-  ddata(15) = mat_.min_stiff_factor;
-  ddata(16) = mat_.tension_softening_eps;
-  ddata(17) = mat_.Gf;
-  ddata(18) = mat_.w_sep;
+  // Pack all floating-point parameters and committed state into ONE Vector
+  // so FileDatastore (which keys by (dbTag, commitTag, size)) can never clobber
+  // same-sized sub-vectors (e.g., nSprings=8, nRebars=7 -> both size 56).
+  const int payloadSize =
+      19 + nRebars * 13 + ((stateFlag > 0) ? (nSprings_ * 7 + nRebars * 8) : 0);
+  Vector payload(payloadSize);
+  int idx = 0;
 
-  if (theChannel.sendVector(dbTag, commitTag, ddata) < 0) {
-    opserr << "LadrunoAEMInterface2D::sendSelf - failed to send parameters\n";
-    return -1;
-  }
+  payload(idx++) = p0_[0];
+  payload(idx++) = p0_[1];
+  payload(idx++) = p1_[0];
+  payload(idx++) = p1_[1];
+  payload(idx++) = thickness_;
+  payload(idx++) = mat_.E;
+  payload(idx++) = mat_.G;
+  payload(idx++) = mat_.ft;
+  payload(idx++) = mat_.fc;
+  payload(idx++) = mat_.eps_c0;
+  payload(idx++) = mat_.eps_cu;
+  payload(idx++) = mat_.tau0;
+  payload(idx++) = mat_.mu;
+  payload(idx++) = mat_.res_shear_factor;
+  payload(idx++) = mat_.eps_sep;
+  payload(idx++) = mat_.min_stiff_factor;
+  payload(idx++) = mat_.tension_softening_eps;
+  payload(idx++) = mat_.Gf;
+  payload(idx++) = mat_.w_sep;
 
-  if (nRebars > 0) {
-    Vector rbData(nRebars * 13);
-    for (int r = 0; r < nRebars; ++r) {
-      const RebarInput& rb = rebars_[static_cast<size_t>(r)];
-      const int off = r * 13;
-      rbData(off + 0) = rb.pt[0];
-      rbData(off + 1) = rb.pt[1];
-      rbData(off + 2) = rb.area;
-      rbData(off + 3) = rb.axis[0];
-      rbData(off + 4) = rb.axis[1];
-      rbData(off + 5) = rb.mat.Es;
-      rbData(off + 6) = rb.mat.Gs;
-      rbData(off + 7) = rb.mat.fy;
-      rbData(off + 8) = rb.mat.fu;
-      rbData(off + 9) = rb.mat.hardening;
-      rbData(off + 10) = rb.mat.eps_u;
-      rbData(off + 11) = rb.mat.shear_weight;
-      rbData(off + 12) = rb.mat.softening_factor;
-    }
-    if (theChannel.sendVector(dbTag, commitTag, rbData) < 0) {
-      opserr << "LadrunoAEMInterface2D::sendSelf - failed to send rebar data\n";
-      return -1;
-    }
+  for (int r = 0; r < nRebars; ++r) {
+    const RebarInput& rb = rebars_[static_cast<size_t>(r)];
+    payload(idx++) = rb.pt[0];
+    payload(idx++) = rb.pt[1];
+    payload(idx++) = rb.area;
+    payload(idx++) = rb.axis[0];
+    payload(idx++) = rb.axis[1];
+    payload(idx++) = rb.mat.Es;
+    payload(idx++) = rb.mat.Gs;
+    payload(idx++) = rb.mat.fy;
+    payload(idx++) = rb.mat.fu;
+    payload(idx++) = rb.mat.hardening;
+    payload(idx++) = rb.mat.eps_u;
+    payload(idx++) = rb.mat.shear_weight;
+    payload(idx++) = rb.mat.softening_factor;
   }
 
   if (stateFlag > 0) {
-    Vector mState(nSprings_ * 7);
     for (int s = 0; s < nSprings_; ++s) {
       const LadrunoAEMKernel2D::MatrixSpringState& st =
           iface_.springs[static_cast<size_t>(s)].state;
-      const int off = s * 7;
-      mState(off + 0) = st.cracked ? 1.0 : 0.0;
-      mState(off + 1) = st.cut ? 1.0 : 0.0;
-      mState(off + 2) = st.eps_max_t;
-      mState(off + 3) = st.eps_max_c;
-      mState(off + 4) = st.eps_p_c;
-      mState(off + 5) = st.sig_c;
-      mState(off + 6) = st.tau_c;
-    }
-    if (theChannel.sendVector(dbTag, commitTag, mState) < 0) {
-      opserr << "LadrunoAEMInterface2D::sendSelf - failed to send matrix spring state\n";
-      return -1;
+      payload(idx++) = st.cracked ? 1.0 : 0.0;
+      payload(idx++) = st.cut ? 1.0 : 0.0;
+      payload(idx++) = st.eps_max_t;
+      payload(idx++) = st.eps_max_c;
+      payload(idx++) = st.eps_p_c;
+      payload(idx++) = st.sig_c;
+      payload(idx++) = st.tau_c;
     }
 
-    if (nRebars > 0 && static_cast<int>(iface_.rebars.size()) == nRebars) {
-      Vector rState(nRebars * 8);
-      for (int r = 0; r < nRebars; ++r) {
-        const LadrunoAEMKernel2D::RebarSpringState& st =
-            iface_.rebars[static_cast<size_t>(r)].state;
-        const int off = r * 8;
-        rState(off + 0) = st.cut ? 1.0 : 0.0;
-        rState(off + 1) = st.eps_p;
-        rState(off + 2) = st.alpha_back;
-        rState(off + 3) = st.sig_c;
-        rState(off + 4) = st.tau_c;
-        rState(off + 5) = st.soften_rem;
-        rState(off + 6) = st.eps_cut;
-        rState(off + 7) = st.eps_max_cut;
-      }
-      if (theChannel.sendVector(dbTag, commitTag, rState) < 0) {
-        opserr << "LadrunoAEMInterface2D::sendSelf - failed to send rebar spring state\n";
-        return -1;
-      }
+    for (int r = 0; r < nRebars; ++r) {
+      const LadrunoAEMKernel2D::RebarSpringState& st =
+          iface_.rebars[static_cast<size_t>(r)].state;
+      payload(idx++) = st.cut ? 1.0 : 0.0;
+      payload(idx++) = st.eps_p;
+      payload(idx++) = st.alpha_back;
+      payload(idx++) = st.sig_c;
+      payload(idx++) = st.tau_c;
+      payload(idx++) = st.soften_rem;
+      payload(idx++) = st.eps_cut;
+      payload(idx++) = st.eps_max_cut;
     }
+  }
+
+  if (theChannel.sendVector(dbTag, commitTag, payload) < 0) {
+    opserr << "LadrunoAEMInterface2D::sendSelf - failed to send payload\n";
+    return -1;
   }
 
   return 0;
@@ -636,56 +622,59 @@ LadrunoAEMInterface2D::recvSelf(
   const int nRebars = idata(9);
   const int stateFlag = idata(10);
 
-  Vector ddata(19);
-  if (theChannel.recvVector(dbTag, commitTag, ddata) < 0) {
-    opserr << "LadrunoAEMInterface2D::recvSelf - failed to receive parameters\n";
+  if (nSprings_ < 0 || nRebars < 0) {
+    opserr << "LadrunoAEMInterface2D::recvSelf - negative spring/rebar count\n";
     return -1;
   }
 
-  p0_[0] = ddata(0);
-  p0_[1] = ddata(1);
-  p1_[0] = ddata(2);
-  p1_[1] = ddata(3);
-  thickness_ = ddata(4);
-  mat_.E = ddata(5);
-  mat_.G = ddata(6);
-  mat_.ft = ddata(7);
-  mat_.fc = ddata(8);
-  mat_.eps_c0 = ddata(9);
-  mat_.eps_cu = ddata(10);
-  mat_.tau0 = ddata(11);
-  mat_.mu = ddata(12);
-  mat_.res_shear_factor = ddata(13);
-  mat_.eps_sep = ddata(14);
-  mat_.min_stiff_factor = ddata(15);
-  mat_.tension_softening_eps = ddata(16);
-  mat_.Gf = ddata(17);
-  mat_.w_sep = ddata(18);
+  const bool hasState = (stateFlag > 0 && nSprings_ > 0);
+  const int payloadSize =
+      19 + nRebars * 13 + (hasState ? (nSprings_ * 7 + nRebars * 8) : 0);
+  Vector payload(payloadSize);
+  if (theChannel.recvVector(dbTag, commitTag, payload) < 0) {
+    opserr << "LadrunoAEMInterface2D::recvSelf - failed to receive payload\n";
+    return -1;
+  }
+
+  int idx = 0;
+  p0_[0] = payload(idx++);
+  p0_[1] = payload(idx++);
+  p1_[0] = payload(idx++);
+  p1_[1] = payload(idx++);
+  thickness_ = payload(idx++);
+  mat_.E = payload(idx++);
+  mat_.G = payload(idx++);
+  mat_.ft = payload(idx++);
+  mat_.fc = payload(idx++);
+  mat_.eps_c0 = payload(idx++);
+  mat_.eps_cu = payload(idx++);
+  mat_.tau0 = payload(idx++);
+  mat_.mu = payload(idx++);
+  mat_.res_shear_factor = payload(idx++);
+  mat_.eps_sep = payload(idx++);
+  mat_.min_stiff_factor = payload(idx++);
+  mat_.tension_softening_eps = payload(idx++);
+  mat_.Gf = payload(idx++);
+  mat_.w_sep = payload(idx++);
 
   rebars_.clear();
   if (nRebars > 0) {
-    Vector rbData(nRebars * 13);
-    if (theChannel.recvVector(dbTag, commitTag, rbData) < 0) {
-      opserr << "LadrunoAEMInterface2D::recvSelf - failed to receive rebar data\n";
-      return -1;
-    }
     rebars_.resize(static_cast<size_t>(nRebars));
     for (int r = 0; r < nRebars; ++r) {
       RebarInput& rb = rebars_[static_cast<size_t>(r)];
-      const int off = r * 13;
-      rb.pt[0] = rbData(off + 0);
-      rb.pt[1] = rbData(off + 1);
-      rb.area = rbData(off + 2);
-      rb.axis[0] = rbData(off + 3);
-      rb.axis[1] = rbData(off + 4);
-      rb.mat.Es = rbData(off + 5);
-      rb.mat.Gs = rbData(off + 6);
-      rb.mat.fy = rbData(off + 7);
-      rb.mat.fu = rbData(off + 8);
-      rb.mat.hardening = rbData(off + 9);
-      rb.mat.eps_u = rbData(off + 10);
-      rb.mat.shear_weight = rbData(off + 11);
-      rb.mat.softening_factor = rbData(off + 12);
+      rb.pt[0] = payload(idx++);
+      rb.pt[1] = payload(idx++);
+      rb.area = payload(idx++);
+      rb.axis[0] = payload(idx++);
+      rb.axis[1] = payload(idx++);
+      rb.mat.Es = payload(idx++);
+      rb.mat.Gs = payload(idx++);
+      rb.mat.fy = payload(idx++);
+      rb.mat.fu = payload(idx++);
+      rb.mat.hardening = payload(idx++);
+      rb.mat.eps_u = payload(idx++);
+      rb.mat.shear_weight = payload(idx++);
+      rb.mat.softening_factor = payload(idx++);
     }
   }
 
@@ -694,45 +683,33 @@ LadrunoAEMInterface2D::recvSelf(
   pendingMatStates_.clear();
   pendingRebarStates_.clear();
 
-  if (stateFlag > 0 && nSprings_ > 0) {
-    Vector mState(nSprings_ * 7);
-    if (theChannel.recvVector(dbTag, commitTag, mState) < 0) {
-      opserr << "LadrunoAEMInterface2D::recvSelf - failed to receive matrix spring state\n";
-      return -1;
-    }
+  if (hasState) {
     pendingMatStates_.resize(static_cast<size_t>(nSprings_));
     for (int s = 0; s < nSprings_; ++s) {
       LadrunoAEMKernel2D::MatrixSpringState& st =
           pendingMatStates_[static_cast<size_t>(s)];
-      const int off = s * 7;
-      st.cracked = (mState(off + 0) != 0.0);
-      st.cut = (mState(off + 1) != 0.0);
-      st.eps_max_t = mState(off + 2);
-      st.eps_max_c = mState(off + 3);
-      st.eps_p_c = mState(off + 4);
-      st.sig_c = mState(off + 5);
-      st.tau_c = mState(off + 6);
+      st.cracked = (payload(idx++) != 0.0);
+      st.cut = (payload(idx++) != 0.0);
+      st.eps_max_t = payload(idx++);
+      st.eps_max_c = payload(idx++);
+      st.eps_p_c = payload(idx++);
+      st.sig_c = payload(idx++);
+      st.tau_c = payload(idx++);
     }
 
     if (nRebars > 0) {
-      Vector rState(nRebars * 8);
-      if (theChannel.recvVector(dbTag, commitTag, rState) < 0) {
-        opserr << "LadrunoAEMInterface2D::recvSelf - failed to receive rebar spring state\n";
-        return -1;
-      }
       pendingRebarStates_.resize(static_cast<size_t>(nRebars));
       for (int r = 0; r < nRebars; ++r) {
         LadrunoAEMKernel2D::RebarSpringState& st =
             pendingRebarStates_[static_cast<size_t>(r)];
-        const int off = r * 8;
-        st.cut = (rState(off + 0) != 0.0);
-        st.eps_p = rState(off + 1);
-        st.alpha_back = rState(off + 2);
-        st.sig_c = rState(off + 3);
-        st.tau_c = rState(off + 4);
-        st.soften_rem = rState(off + 5);
-        st.eps_cut = rState(off + 6);
-        st.eps_max_cut = rState(off + 7);
+        st.cut = (payload(idx++) != 0.0);
+        st.eps_p = payload(idx++);
+        st.alpha_back = payload(idx++);
+        st.sig_c = payload(idx++);
+        st.tau_c = payload(idx++);
+        st.soften_rem = payload(idx++);
+        st.eps_cut = payload(idx++);
+        st.eps_max_cut = payload(idx++);
       }
     }
 

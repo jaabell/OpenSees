@@ -1028,5 +1028,5 @@ LadrunoAEMInterface3D::getResponse(int responseID, Information& eleInformation)
     v(5) = thJ[2];
     return eleInformation.setVector(v);
   }
-  return -1;
+  return this->Element::getResponse(responseID, eleInformation);
 }

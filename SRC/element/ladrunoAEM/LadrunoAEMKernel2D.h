@@ -521,7 +521,7 @@ inline SpringResponse evalMatrixSpring(
         double tauLim = 0.0;
         if (sig <= 0.0) {
             tauLim = mat.tau0 + mat.mu * (-sig);
-        } else {
+        } else if (mat.ft > 0.0) {
             double f = 1.0 - sig / mat.ft;
             tauLim = mat.tau0 * ((f > 0.0) ? f : 0.0);
         }

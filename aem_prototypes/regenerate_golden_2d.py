@@ -36,11 +36,17 @@ def _read_build_metadata() -> dict[str, str]:
         "python": platform.python_version(),
     }
     try:
-        meta["git_commit"] = subprocess.check_output(
+        sha = subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"],
             cwd=REPO_ROOT,
             text=True,
         ).strip()
+        dirty = subprocess.check_output(
+            ["git", "status", "--porcelain", "--untracked-files=no"],
+            cwd=REPO_ROOT,
+            text=True,
+        ).strip()
+        meta["git_commit"] = f"{sha}-dirty" if dirty else sha
     except Exception:
         meta["git_commit"] = "unknown"
 
