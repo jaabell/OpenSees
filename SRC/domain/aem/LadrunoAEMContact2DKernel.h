@@ -24,9 +24,11 @@
 //
 // Mirrors ContactEngine2D in aem_prototypes/aem2d_oracle.py:
 //   - Broad phase: uniform spatial hash over current-config block AABBs
-//   - Narrow phase: Corner-to-Ground (ELS §6.2.3) + convex Corner-to-Edge (2D ELS §6.2.1)
+//   - Narrow phase: Corner-to-Ground (ELS §6.2.3) + exact 2D SAT & Sutherland-Hodgman
+//     2-point manifold (fixed per-slot stiffness kn/2, ks/2 -> C0 continuous across 1<->2 pts)
 //   - Normal law: ELS §6.4 / Walton-Braun bilinear hysteretic unloading (r = 1/sqrt(n))
 //   - Tangential law: Coulomb stick-slip with persistent per-slot friction history
+//   - Non-explosive separation handoff: face-pair-scoped crush offset (markPairJustSeparated)
 //
 // No OpenSees types — raw double[] + STL + <cmath> only.
 
@@ -103,7 +105,9 @@ public:
     double cellSize = 1.0;
     std::unordered_map<uint64_t, ContactSlotState> slots;
     std::unordered_set<uint64_t> justSeparatedPairs;
-    std::unordered_map<uint64_t, double> pairCrushOffset;
+    // Keyed by oriented face-pair feature packSlotKey(inc, incEdge, ref, refEdge)
+    // so an unrelated edge pair on the same two blocks never inherits a prior crush offset.
+    std::unordered_map<uint64_t, double> faceCrushOffset;
 
     // Returns false if block count (> 0xFFFFE) or any polygon vertex count (> 255)
     // exceeds packSlotKey bit packing limits.
@@ -112,7 +116,7 @@ public:
         params = p;
         slots.clear();
         justSeparatedPairs.clear();
-        pairCrushOffset.clear();
+        faceCrushOffset.clear();
         if (blocks.size() > 0xFFFFEULL) {
             return false;
         }
@@ -139,7 +143,7 @@ public:
     {
         slots.clear();
         justSeparatedPairs.clear();
-        pairCrushOffset.clear();
+        faceCrushOffset.clear();
     }
 
     // Notify contact engine when a bonded pair transitions to separated so any
@@ -328,7 +332,7 @@ public:
             }
         }
 
-        std::unordered_set<uint64_t> candPairs;
+        std::vector<uint64_t> candPairs;
         for (const auto& kv : grid) {
             const std::vector<int>& cell = kv.second;
             const size_t m = cell.size();
@@ -338,16 +342,18 @@ public:
                 for (size_t bIdx = aIdx + 1; bIdx < m; ++bIdx) {
                     int ib = cell[bIdx];
                     uint64_t pkey = packPairKey(ia, ib);
-                    if (bondedPairs.count(pkey) || candPairs.count(pkey)) continue;
+                    if (bondedPairs.count(pkey)) continue;
                     if (aabbs[4 * ia + 2] >= aabbs[4 * ib + 0] &&
                         aabbs[4 * ib + 2] >= aabbs[4 * ia + 0] &&
                         aabbs[4 * ia + 3] >= aabbs[4 * ib + 1] &&
                         aabbs[4 * ib + 3] >= aabbs[4 * ia + 1]) {
-                        candPairs.insert(pkey);
+                        candPairs.push_back(pkey);
                     }
                 }
             }
         }
+        std::sort(candPairs.begin(), candPairs.end());
+        candPairs.erase(std::unique(candPairs.begin(), candPairs.end()), candPairs.end());
 
         // --- 3. Narrow phase: exact 2D SAT + Sutherland-Hodgman 2-point manifold ---
         // Unlike naive strict point-in-polygon (sd < 0), SAT + incident-edge clipping
@@ -438,6 +444,7 @@ public:
 
         std::vector<double> enAx, enAy, enBx, enBy;
         std::unordered_set<uint64_t> activeOverlapPairs;
+        std::unordered_set<uint64_t> activeCrushKeys;
         for (uint64_t pkey : candPairs) {
             const int ia = static_cast<int>(pkey >> 32);
             const int ib = static_cast<int>(pkey & 0xFFFFFFFFULL);
@@ -528,6 +535,10 @@ public:
             if (nMan == 0) continue;
 
             activeOverlapPairs.insert(pkey);
+            // Scope crush offset to the specific separating edge pair so an unrelated
+            // edge pair on the same two blocks never inherits a stale offset (R4-5).
+            const uint64_t fKey = packSlotKey(inc, incEdge, ref, refEdge);
+            activeCrushKeys.insert(fKey);
             double maxPen = manPen[0];
             for (int mp = 1; mp < nMan; ++mp) {
                 if (manPen[mp] > maxPen) maxPen = manPen[mp];
@@ -536,19 +547,19 @@ public:
             if (justSeparatedPairs.count(pkey)) {
                 crushOffset = maxPen;
                 if (commit) {
-                    if (maxPen > 1.0e-12) pairCrushOffset[pkey] = maxPen;
+                    if (maxPen > 1.0e-12) faceCrushOffset[fKey] = maxPen;
                     justSeparatedPairs.erase(pkey);
                 }
             } else {
-                auto itOff = pairCrushOffset.find(pkey);
-                if (itOff != pairCrushOffset.end()) {
+                auto itOff = faceCrushOffset.find(fKey);
+                if (itOff != faceCrushOffset.end()) {
                     if (maxPen < itOff->second) {
                         crushOffset = maxPen;
                         if (commit) {
                             if (maxPen > 1.0e-12) {
                                 itOff->second = maxPen;
                             } else {
-                                pairCrushOffset.erase(itOff);
+                                faceCrushOffset.erase(itOff);
                             }
                         }
                     } else {
@@ -570,9 +581,12 @@ public:
             const double Emin = std::min(bInc.E_contact, bRef.E_contact);
             const double Gmin = std::min(bInc.G_contact, bRef.G_contact);
             const double Tmin = std::min(bInc.thickness, bRef.thickness);
-            const double invMan = 1.0 / static_cast<double>(nMan);
-            const double kn = Emin * params.nf * Tmin * invMan;
-            const double ks = Gmin * params.sf * Tmin * invMan;
+            // Fixed per-slot stiffness (kn_face / 2) guarantees C0 force continuity
+            // and exact conservative potential U = sum 0.5*kn_slot*max(0,delta)^2
+            // as the 2nd corner crosses sd = 0 (eliminates R4-2 1/nMan jump).
+            // Flat 2-point face-on-face contact recovers total stiffness kn_face.
+            const double kn = 0.5 * Emin * params.nf * Tmin;
+            const double ks = 0.5 * Gmin * params.sf * Tmin;
             const double mu = std::min(bInc.mu_contact, bRef.mu_contact);
             const double nReb = std::max(bInc.rebound_n, bRef.rebound_n);
             const double mEff = (bInc.mass * bRef.mass) / (bInc.mass + bRef.mass);
@@ -639,9 +653,9 @@ public:
                     ++it;
                 }
             }
-            for (auto it = pairCrushOffset.begin(); it != pairCrushOffset.end(); ) {
-                if (!activeOverlapPairs.count(it->first)) {
-                    it = pairCrushOffset.erase(it);
+            for (auto it = faceCrushOffset.begin(); it != faceCrushOffset.end(); ) {
+                if (!activeCrushKeys.count(it->first)) {
+                    it = faceCrushOffset.erase(it);
                 } else {
                     ++it;
                 }

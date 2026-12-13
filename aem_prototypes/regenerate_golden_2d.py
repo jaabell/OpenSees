@@ -169,6 +169,9 @@ def regenerate() -> tuple[Path, Path]:
     out_meta = REPO_ROOT / "tests" / "golden" / "aem2d_portal_collapse.json"
     out_npz.parent.mkdir(parents=True, exist_ok=True)
 
+    # Capture git_commit BEFORE writing .npz so a clean tree is not flagged -dirty
+    meta = _read_build_metadata()
+
     np.savez_compressed(
         out_npz,
         dt=np.float64(dt),
@@ -180,7 +183,6 @@ def regenerate() -> tuple[Path, Path]:
         peak_contacts=np.array(peak_con, dtype=np.int64),
     )
 
-    meta = _read_build_metadata()
     meta["dt"] = f"{dt:.16e}"
     meta["total_steps"] = str(total_steps)
     meta["checkpoints"] = ",".join(str(int(x)) for x in checkpoints)

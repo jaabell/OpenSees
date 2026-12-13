@@ -128,8 +128,11 @@ public:
     int relaxCracked() const { return relaxCracked_; }
     int relaxCut() const { return relaxCut_; }
     double totalEnergyResidual() const {
-        return kineticEnergy() + internalEnergy_ + contactWork_ + dampingWork_ + removedEnergy_ - gravityWork_;
+        const double keCur = kineticEnergy();
+        const double ke0 = hasInitialKE_ ? initialKE_ : keCur;
+        return (keCur - ke0) + internalEnergy_ + contactWork_ + dampingWork_ + removedEnergy_ - gravityWork_;
     }
+    double initialKineticEnergy() const { return hasInitialKE_ ? initialKE_ : kineticEnergy(); }
     void totalAngularMomentum(double Lout[3]) const;
 
     // Read-only accessors for Contract 2 3D I/O
@@ -183,6 +186,8 @@ private:
     double contactWork_ = 0.0;
     double dampingWork_ = 0.0;
     double removedEnergy_ = 0.0;
+    double initialKE_ = 0.0;
+    bool hasInitialKE_ = false;
     int relaxCracked_ = 0;
     int relaxCut_ = 0;
 

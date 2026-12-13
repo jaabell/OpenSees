@@ -349,6 +349,7 @@ struct Spring3DState {
   double eps_max_t = 0.0;
   double eps_max_c = 0.0;
   double eps_p_c = 0.0;
+  double eps_cut_c = 0.0;  // exact compressive onset strain when cut (0 if cut in tension/shear)
   double sig_c = 0.0;
   double tau1_c = 0.0;
   double tau2_c = 0.0;
@@ -710,11 +711,9 @@ inline void evalSpring3D(
         dLocMat[8] = dTau_dGam[3] * areaOverL;
       } else if (cutCompBarrierRatio > 0.0 && eps < 0.0) {
         // Mode-F continuous solid-body compression barrier on cut springs while
-        // the parent interface is still bonded (zero upward force jump on cut).
-        const double epsOnset = (sp.trial.eps_max_c > 0.0)
-            ? std::min(sp.trial.eps_max_c, 2.5 * mat.eps_cu)
-            : 0.0;
-        const double eOver = (-eps) - epsOnset;
+        // the parent interface is still bonded (zero stress at cut onset -eps_cut_c:
+        // crushing records exact -eps, tension/shear cut records 0.0).
+        const double eOver = (-eps) - sp.trial.eps_cut_c;
         if (eOver > 0.0) {
           const double eBar = cutCompBarrierRatio * mat.E;
           const double sig = -eBar * eOver;
@@ -752,8 +751,13 @@ inline void evalSpring3D(
         ? (mixedSepDisp >= wSepEff)
         : ((mixedSepDisp * invL) >= mat.eps_sep);
     if (sepReached || (-eps) >= 2.5 * mat.eps_cu) {
-      if ((-eps) >= 2.5 * mat.eps_cu && sp.trial.eps_max_c < 2.5 * mat.eps_cu) {
-        sp.trial.eps_max_c = 2.5 * mat.eps_cu;
+      if ((-eps) >= 2.5 * mat.eps_cu) {
+        sp.trial.eps_cut_c = -eps;
+        if (sp.trial.eps_max_c < -eps) {
+          sp.trial.eps_max_c = -eps;
+        }
+      } else {
+        sp.trial.eps_cut_c = 0.0;
       }
       emitCutConcrete();
       return;

@@ -764,9 +764,14 @@ class ContactEngine2D:
         self.ground_rebound_n = ground_rebound_n
         self.visc_ratio = visc_ratio
         self.slots: Dict[Tuple[int, int, int, int], ContactSlotState] = {}
+        self.just_separated_pairs: set = set()
+        self.face_crush_offset: Dict[Tuple[int, int, int, int], float] = {}
         # Cell size from median block diagonal
         diags = [math.sqrt(2.0 * b.area) for b in blocks] if blocks else [1.0]
         self.cell_size = max(1.25 * float(np.median(diags)), 1e-6)
+
+    def mark_pair_just_separated(self, bi: int, bj: int) -> None:
+        self.just_separated_pairs.add((bi, bj) if bi < bj else (bj, bi))
 
     def _eval_normal_hysteretic(
         self,
@@ -918,90 +923,188 @@ class ContactEngine2D:
                     ):
                         cand_pairs.add(pair)
 
-        # --- 3. Narrow phase: Corner-of-A vs Edges-of-B (and symmetric B vs A) ---
-        for ia, ib in cand_pairs:
-            for src, dst in ((ia, ib), (ib, ia)):
-                b_src = self.blocks[src]
-                b_dst = self.blocks[dst]
-                vs = verts_all[src]
-                vd = verts_all[dst]
-                nvd = len(vd)
+        # --- 3. Narrow phase: exact 2D SAT + Sutherland-Hodgman 2-point manifold ---
+        # Mirrors SRC/domain/aem/LadrunoAEMContact2DKernel.h (fixed per-slot stiffness
+        # 0.5*kn_face for C0 continuity across 1<->2 points + face-pair crush offset).
+        def _edge_normals(verts: np.ndarray) -> np.ndarray:
+            ed = np.roll(verts, -1, axis=0) - verts
+            el = np.maximum(np.hypot(ed[:, 0], ed[:, 1]), 1e-12)
+            return np.column_stack((ed[:, 1], -ed[:, 0])) / el[:, None]
 
-                # Precompute dst outward edge normals & start points (CCW polygon)
-                edge_p = vd
-                edge_d = np.roll(vd, -1, axis=0) - vd
-                edge_len = np.hypot(edge_d[:, 0], edge_d[:, 1])
-                # Outward normal for CCW edge (dx, dy) is (dy, -dx)/len
-                edge_n = np.column_stack((edge_d[:, 1], -edge_d[:, 0])) / np.maximum(edge_len[:, None], 1e-12)
+        def _min_sep_axis(v_ref: np.ndarray, en_ref: np.ndarray, v_inc: np.ndarray):
+            best_edge = -1
+            best_sep = -1e300
+            for e in range(len(v_ref)):
+                proj = np.sum((v_inc - v_ref[e]) * en_ref[e], axis=1)
+                mp = float(proj.min())
+                if mp >= 0.0:
+                    return False, -1, 0.0
+                if mp > best_sep:
+                    best_sep = mp
+                    best_edge = e
+            return (best_edge >= 0), best_edge, best_sep
 
-                c_src = b_src.centroid0 + q[3 * src : 3 * src + 2]
-                c_dst = b_dst.centroid0 + q[3 * dst : 3 * dst + 2]
-                v_src = v[3 * src : 3 * src + 2]
-                w_src = float(v[3 * src + 2])
-                v_dst = v[3 * dst : 3 * dst + 2]
-                w_dst = float(v[3 * dst + 2])
+        def _clip_seg(p0, id0, p1, id1, nx, ny, offset):
+            d0 = p0[0] * nx + p0[1] * ny - offset
+            d1 = p1[0] * nx + p1[1] * ny - offset
+            pts, ids = [], []
+            if d0 >= 0.0:
+                pts.append(p0.copy())
+                ids.append(id0)
+            if d1 >= 0.0:
+                pts.append(p1.copy())
+                ids.append(id1)
+            if (d0 < 0.0 and d1 > 0.0) or (d0 > 0.0 and d1 < 0.0):
+                alpha = d0 / (d0 - d1)
+                pts.append(p0 + alpha * (p1 - p0))
+                ids.append(id0 if d0 < 0.0 else id1)
+            return pts, ids
 
-                E_min = min(b_src.E_contact, b_dst.E_contact)
-                G_min = min(b_src.G_contact, b_dst.G_contact)
-                T_min = min(b_src.thickness, b_dst.thickness)
-                kn = E_min * self.nf * T_min
-                ks = G_min * self.sf * T_min
-                mu = min(b_src.mu_contact, b_dst.mu_contact)
-                n_reb = max(b_src.rebound_n, b_dst.rebound_n)
-                m_eff = (b_src.mass * b_dst.mass) / (b_src.mass + b_dst.mass)
+        active_overlap_pairs = set()
+        active_crush_keys = set()
+        for ia, ib in sorted(cand_pairs):
+            vA, vB = verts_all[ia], verts_all[ib]
+            enA, enB = _edge_normals(vA), _edge_normals(vB)
+            okA, edgeA, sepA = _min_sep_axis(vA, enA, vB)
+            if not okA:
+                continue
+            okB, edgeB, sepB = _min_sep_axis(vB, enB, vA)
+            if not okB:
+                continue
 
-                for k in range(len(vs)):
-                    pt = vs[k]
-                    # Signed distances to all dst edges: inside iff all <= 0
-                    diff = pt[None, :] - edge_p
-                    sd = np.sum(diff * edge_n, axis=1)
-                    if np.any(sd >= 0.0):
+            b_is_ref = sepB > sepA + 1e-12
+            ref, inc = (ib, ia) if b_is_ref else (ia, ib)
+            ref_edge = edgeB if b_is_ref else edgeA
+            v_ref, v_inc = (vB, vA) if b_is_ref else (vA, vB)
+            en_ref, en_inc = (enB, enA) if b_is_ref else (enA, enB)
+
+            n_out = en_ref[ref_edge]
+            t_ed = np.array([-n_out[1], n_out[0]], dtype=float)
+            r1 = v_ref[ref_edge]
+            r2 = v_ref[(ref_edge + 1) % len(v_ref)]
+
+            inc_edge = int(np.argmin(en_inc @ n_out))
+            inc_next = (inc_edge + 1) % len(v_inc)
+            pts, ids = _clip_seg(
+                v_inc[inc_edge], inc_edge, v_inc[inc_next], inc_next,
+                float(t_ed[0]), float(t_ed[1]), float(r1 @ t_ed),
+            )
+            if len(pts) < 2:
+                continue
+            pts, ids = _clip_seg(
+                pts[0], ids[0], pts[1], ids[1],
+                float(-t_ed[0]), float(-t_ed[1]), float(-(r2 @ t_ed)),
+            )
+            if not pts:
+                continue
+
+            ref_off = float(r1 @ n_out)
+            man_pts, man_pen, man_ids = [], [], []
+            for p_c, id_c in zip(pts, ids):
+                sd = float(p_c @ n_out) - ref_off
+                if sd < 0.0:
+                    if len(man_pts) == 1 and float(np.hypot(*(p_c - man_pts[0]))) < 1e-9:
+                        if -sd > man_pen[0]:
+                            man_pen[0] = -sd
                         continue
-                    # Shallowest edge (max sd, closest to 0 from below) is the penetration face
-                    e_idx = int(np.argmax(sd))
-                    delta = -float(sd[e_idx])
-                    n_out = edge_n[e_idx]  # points from dst -> src (restoring direction on src)
-                    t_ed = np.array([-n_out[1], n_out[0]], dtype=float)
+                    man_pts.append(p_c)
+                    man_pen.append(-sd)
+                    man_ids.append(id_c)
+            if not man_pts:
+                continue
 
-                    key = (src, k, dst, e_idx)
-                    touched_slots.add(key)
-                    slot = self.slots.setdefault(key, ContactSlotState())
-
-                    r_src = pt - c_src
-                    r_dst = pt - c_dst
-                    vp_src = v_src + np.array([-w_src * r_src[1], w_src * r_src[0]], dtype=float)
-                    vp_dst = v_dst + np.array([-w_dst * r_dst[1], w_dst * r_dst[0]], dtype=float)
-                    v_rel = vp_src - vp_dst
-                    delta_dot = -float(v_rel @ n_out)
-
-                    fn = self._eval_normal_hysteretic(delta, delta_dot, kn, n_reb, m_eff, slot)
-                    if fn <= 0.0:
-                        continue
-                    n_active += 1
-
-                    vt = float(v_rel @ t_ed)
-                    ft_trial = slot.ft_prev - ks * (vt * dt)
-                    ft_cap = mu * fn
-                    if abs(ft_trial) <= ft_cap:
-                        ft = ft_trial
-                    else:
-                        ft = math.copysign(ft_cap, ft_trial)
+            pair_key = (ia, ib) if ia < ib else (ib, ia)
+            active_overlap_pairs.add(pair_key)
+            f_key = (inc, inc_edge, ref, ref_edge)
+            active_crush_keys.add(f_key)
+            max_pen = max(man_pen)
+            crush_offset = 0.0
+            if pair_key in self.just_separated_pairs:
+                crush_offset = max_pen
+                if commit:
+                    if max_pen > 1e-12:
+                        self.face_crush_offset[f_key] = max_pen
+                    self.just_separated_pairs.discard(pair_key)
+            elif f_key in self.face_crush_offset:
+                prev_off = self.face_crush_offset[f_key]
+                if max_pen < prev_off:
+                    crush_offset = max_pen
                     if commit:
-                        slot.ft_prev = ft
+                        if max_pen > 1e-12:
+                            self.face_crush_offset[f_key] = max_pen
+                        else:
+                            del self.face_crush_offset[f_key]
+                else:
+                    crush_offset = prev_off
 
-                    f_world = fn * n_out + ft * t_ed
-                    # Action on src
-                    f_con[3 * src : 3 * src + 2] += f_world
-                    f_con[3 * src + 2] += r_src[0] * f_world[1] - r_src[1] * f_world[0]
-                    # Equal and opposite reaction on dst
-                    f_con[3 * dst : 3 * dst + 2] -= f_world
-                    f_con[3 * dst + 2] -= r_dst[0] * f_world[1] - r_dst[1] * f_world[0]
+            b_inc = self.blocks[inc]
+            b_ref = self.blocks[ref]
+            c_inc = b_inc.centroid0 + q[3 * inc : 3 * inc + 2]
+            c_ref = b_ref.centroid0 + q[3 * ref : 3 * ref + 2]
+            v_inc_v = v[3 * inc : 3 * inc + 2]
+            w_inc = float(v[3 * inc + 2])
+            v_ref_v = v[3 * ref : 3 * ref + 2]
+            w_ref = float(v[3 * ref + 2])
 
-        # Reset stale untouched slots
+            E_min = min(b_inc.E_contact, b_ref.E_contact)
+            G_min = min(b_inc.G_contact, b_ref.G_contact)
+            T_min = min(b_inc.thickness, b_ref.thickness)
+            kn = 0.5 * E_min * self.nf * T_min
+            ks = 0.5 * G_min * self.sf * T_min
+            mu = min(b_inc.mu_contact, b_ref.mu_contact)
+            n_reb = max(b_inc.rebound_n, b_ref.rebound_n)
+            m_eff = (b_inc.mass * b_ref.mass) / (b_inc.mass + b_ref.mass)
+
+            for pt, pen, cid in zip(man_pts, man_pen, man_ids):
+                delta = pen - crush_offset
+                if delta <= 0.0:
+                    continue
+                key = (inc, cid, ref, ref_edge)
+                touched_slots.add(key)
+                if commit:
+                    slot = self.slots.setdefault(key, ContactSlotState())
+                else:
+                    prev_s = self.slots.get(key)
+                    slot = ContactSlotState(
+                        delta_max=prev_s.delta_max,
+                        ft_prev=prev_s.ft_prev,
+                        active_last=prev_s.active_last,
+                    ) if prev_s is not None else ContactSlotState()
+
+                r_inc = pt - c_inc
+                r_ref = pt - c_ref
+                vp_inc = v_inc_v + np.array([-w_inc * r_inc[1], w_inc * r_inc[0]], dtype=float)
+                vp_ref = v_ref_v + np.array([-w_ref * r_ref[1], w_ref * r_ref[0]], dtype=float)
+                v_rel = vp_inc - vp_ref
+                delta_dot = -float(v_rel @ n_out)
+
+                fn = self._eval_normal_hysteretic(delta, delta_dot, kn, n_reb, m_eff, slot)
+                if fn <= 0.0:
+                    continue
+                n_active += 1
+
+                vt = float(v_rel @ t_ed)
+                ft_trial = slot.ft_prev - ks * (vt * dt)
+                ft_cap = mu * fn
+                ft = ft_trial if abs(ft_trial) <= ft_cap else math.copysign(ft_cap, ft_trial)
+                if commit:
+                    slot.ft_prev = ft
+
+                f_world = fn * n_out + ft * t_ed
+                f_con[3 * inc : 3 * inc + 2] += f_world
+                f_con[3 * inc + 2] += r_inc[0] * f_world[1] - r_inc[1] * f_world[0]
+                f_con[3 * ref : 3 * ref + 2] -= f_world
+                f_con[3 * ref + 2] -= r_ref[0] * f_world[1] - r_ref[1] * f_world[0]
+
+        # Reset stale untouched slots & crush offsets
         if commit:
             stale = [k for k in self.slots if k not in touched_slots]
             for k in stale:
                 del self.slots[k]
+            self.just_separated_pairs.intersection_update(active_overlap_pairs)
+            stale_crush = [k for k in self.face_crush_offset if k not in active_crush_keys]
+            for k in stale_crush:
+                del self.face_crush_offset[k]
 
         return f_con, n_active
 

@@ -129,6 +129,8 @@ LadrunoAEMPattern::getCopy(void)
     cp->contactWork_ = contactWork_;
     cp->dampingWork_ = dampingWork_;
     cp->removedEnergy_ = removedEnergy_;
+    cp->initialKE_ = initialKE_;
+    cp->hasInitialKE_ = hasInitialKE_;
     cp->relaxCracked_ = relaxCracked_;
     cp->relaxCut_ = relaxCut_;
     cp->corotational_ = corotational_;
@@ -538,7 +540,13 @@ LadrunoAEMPattern::analyze(int nSteps, double dt)
         fExt[base + 2] = 0.0;
     }
 
-    // Initial acceleration at t = 0 on the first analyze call after init/reset/removal.
+    if (!hasInitialKE_) {
+        initialKE_ = kineticEnergy();
+        hasInitialKE_ = true;
+    }
+
+    // Initial acceleration at t = 0 on the first analyze call after init/reset/removal
+    // (commit=false on contact so restart never advances friction by an extra ks*vt*dt).
     if (!stepped_) {
         std::fill(fInt_.begin(), fInt_.end(), 0.0);
         for (Interface2DData& ifc : ifaces_) {
@@ -557,20 +565,10 @@ LadrunoAEMPattern::analyze(int nSteps, double dt)
                 fInt_[static_cast<size_t>(3 * ifc.bi + k)] += fe[k];
                 fInt_[static_cast<size_t>(3 * ifc.bj + k)] += fe[3 + k];
             }
-            if (commitInterface(ifc)) {
-                const uint64_t pkey = packPairKey(ifc.bi, ifc.bj);
-                auto it = bondedCounts_.find(pkey);
-                if (it != bondedCounts_.end()) {
-                    if (--(it->second) <= 0) {
-                        bondedCounts_.erase(it);
-                        bondedPairs_.erase(pkey);
-                        contact_.markPairJustSeparated(pkey);
-                    }
-                }
-            }
+            LadrunoAEMKernel2D::revertInterfaceTrial(ifc);
         }
         const int nCon0 = contact_.computeForces(
-            blocks_, q_.data(), v_.data(), dt, bondedPairs_, fCon_.data(), true, blockActive_.data());
+            blocks_, q_.data(), v_.data(), dt, bondedPairs_, fCon_.data(), false, blockActive_.data());
         lastContacts_ = nCon0;
         if (nCon0 > peakContacts_) peakContacts_ = nCon0;
 
@@ -945,6 +943,8 @@ LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime, bo
     contactWork_ = 0.0;
     dampingWork_ = 0.0;
     removedEnergy_ = 0.0;
+    initialKE_ = 0.0;
+    hasInitialKE_ = false;
     if (resetTime) currentTime_ = 0.0;
     stepped_ = false;
 
@@ -1038,6 +1038,8 @@ LadrunoAEMPattern::reset()
     contactWork_ = 0.0;
     dampingWork_ = 0.0;
     removedEnergy_ = 0.0;
+    initialKE_ = 0.0;
+    hasInitialKE_ = false;
     relaxCracked_ = 0;
     relaxCut_ = 0;
 

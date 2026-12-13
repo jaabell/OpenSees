@@ -57,6 +57,54 @@ using LadrunoAEMKernel3D::versorFromVec;
 using LadrunoAEMKernel3D::versorMul;
 using LadrunoAEMKernel3D::versorNormalize;
 
+namespace {
+
+// Exact constrained spatial inertia projection on the free rotational subspace F:
+//   I_s(R) = R * diag(J0) * R^T,  I_FF * omega_F = L_F,  omega_c = 0 for fixed c.
+// Eliminates the inconsistent L-mask / omega-mask energy injection on non-spherical
+// blocks with partial rotational fixity (R4-1).
+inline void solveConstrainedOmegaSpatial(
+    const double R[9],
+    const double J0[3],
+    const bool rFree[3],
+    const double Lfree[3],
+    double wSpOut[3])
+{
+    double Is[9];
+    for (int a = 0; a < 3; ++a) {
+        for (int b = 0; b < 3; ++b) {
+            Is[3 * a + b] = R[3 * a + 0] * R[3 * b + 0] * J0[0] +
+                            R[3 * a + 1] * R[3 * b + 1] * J0[1] +
+                            R[3 * a + 2] * R[3 * b + 2] * J0[2];
+        }
+    }
+    int fIdx[3];
+    int nf = 0;
+    for (int c = 0; c < 3; ++c) {
+        wSpOut[c] = 0.0;
+        if (rFree[c]) fIdx[nf++] = c;
+    }
+    if (nf == 1) {
+        const int a = fIdx[0];
+        wSpOut[a] = Lfree[a] / Is[3 * a + a];
+    } else if (nf == 2) {
+        const int a = fIdx[0], b = fIdx[1];
+        const double Iaa = Is[3 * a + a];
+        const double Iab = Is[3 * a + b];
+        const double Ibb = Is[3 * b + b];
+        const double det = Iaa * Ibb - Iab * Iab;
+        wSpOut[a] = ( Ibb * Lfree[a] - Iab * Lfree[b]) / det;
+        wSpOut[b] = (-Iab * Lfree[a] + Iaa * Lfree[b]) / det;
+    } else if (nf == 3) {
+        double Pi[3];
+        mat3TVec(R, Lfree, Pi);
+        const double wb[3] = {Pi[0] / J0[0], Pi[1] / J0[1], Pi[2] / J0[2]};
+        mat3Vec(R, wb, wSpOut);
+    }
+}
+
+}  // namespace
+
 LadrunoAEMPattern3D::LadrunoAEMPattern3D(int tag)
     : LoadPattern(tag, PATTERN_TAG_LadrunoAEM3D)
 {
@@ -144,6 +192,8 @@ LadrunoAEMPattern3D::getCopy(void)
     cp->contactWork_ = contactWork_;
     cp->dampingWork_ = dampingWork_;
     cp->removedEnergy_ = removedEnergy_;
+    cp->initialKE_ = initialKE_;
+    cp->hasInitialKE_ = hasInitialKE_;
     cp->relaxCracked_ = relaxCracked_;
     cp->relaxCut_ = relaxCut_;
     return cp;
@@ -272,6 +322,22 @@ LadrunoAEMPattern3D::fixBlock(int bid, int ux, int uy, int uz, int rx, int ry, i
     fixedDofs_[base + 3] = (rx != 0) ? 1 : 0;
     fixedDofs_[base + 4] = (ry != 0) ? 1 : 0;
     fixedDofs_[base + 5] = (rz != 0) ? 1 : 0;
+    // Project any initial velocity onto the constrained subspace so fixed DOFs start at 0.
+    const size_t ui = static_cast<size_t>(bid);
+    for (int c = 0; c < 3; ++c) {
+        if (fixedDofs_[base + static_cast<size_t>(c)]) {
+            v_[3 * ui + static_cast<size_t>(c)] = 0.0;
+        }
+    }
+    if (fixedDofs_[base + 3] || fixedDofs_[base + 4] || fixedDofs_[base + 5]) {
+        double R[9], wSp[3];
+        matrixFromVersor(q_[ui], R);
+        mat3Vec(R, &omegaBody_[3 * ui], wSp);
+        if (fixedDofs_[base + 3]) wSp[0] = 0.0;
+        if (fixedDofs_[base + 4]) wSp[1] = 0.0;
+        if (fixedDofs_[base + 5]) wSp[2] = 0.0;
+        mat3TVec(R, wSp, &omegaBody_[3 * ui]);
+    }
     return 0;
 }
 
@@ -499,7 +565,13 @@ LadrunoAEMPattern3D::analyze(int nSteps, double dt)
     std::vector<double> omegaHalfSpatial(static_cast<size_t>(3 * nb), 0.0);
     std::vector<double> rotOld(static_cast<size_t>(9 * nb), 0.0);
 
-    // Initial force evaluation at start of first analyze call
+    if (!hasInitialKE_) {
+        initialKE_ = kineticEnergy();
+        hasInitialKE_ = true;
+    }
+
+    // Initial force evaluation at start of analyze / after restart (commit=false on
+    // contact so restarting after removeBlock/removeInterface never adds an extra ks*vt*dt).
     if (!stepped_) {
         std::fill(fInt_.begin(), fInt_.end(), 0.0);
         for (Interface3DData& ifc : ifaces_) {
@@ -514,22 +586,12 @@ LadrunoAEMPattern3D::analyze(int nSteps, double dt)
                 fInt_[static_cast<size_t>(6 * ifc.bi + k)] += fe[k];
                 fInt_[static_cast<size_t>(6 * ifc.bj + k)] += fe[6 + k];
             }
-            if (commitInterface3D(ifc)) {
-                const uint64_t pkey = packPairKey3D(ifc.bi, ifc.bj);
-                auto it = bondedCounts_.find(pkey);
-                if (it != bondedCounts_.end()) {
-                    if (--(it->second) <= 0) {
-                        bondedCounts_.erase(it);
-                        bondedPairs_.erase(pkey);
-                        contact_.markPairJustSeparated(pkey);
-                    }
-                }
-            }
+            revertInterfaceTrial3D(ifc);
         }
         computeSpatialOmegas(omegaSpatial);
         const int nCon0 = contact_.computeForces(
             blocks_, u_.data(), q_.data(), v_.data(), omegaSpatial.data(),
-            dt, bondedPairs_, fCon_.data(), true, blockActive_.data());
+            dt, bondedPairs_, fCon_.data(), false, blockActive_.data());
         lastContacts_ = nCon0;
         if (nCon0 > peakContacts_) peakContacts_ = nCon0;
         fIntPrev_ = fInt_;
@@ -616,33 +678,47 @@ LadrunoAEMPattern3D::analyze(int nSteps, double dt)
                 const double wBodyHalf[3] = {Pi[0] / b.J0[0], Pi[1] / b.J0[1], Pi[2] / b.J0[2]};
                 mat3Vec(R1, wBodyHalf, &omegaHalfSpatial[3 * ui]);
             } else {
-                // Partially constrained rotational DOFs: mask spatial angular momentum
+                // Partially constrained rotational DOFs (R4-1):
+                // Exact constrained Euler dynamics on the free rotational subspace F:
+                //   dL_F/dt = M_ext,F,  I_FF(R) * omega_F = L_F,  omega_c = 0 (c not in F).
+                // Integrated with time-reversible 2nd-order Lie midpoint drift on SO(3).
+                const bool rFree[3] = {rFree0, rFree1, rFree2};
                 const double Pi0[3] = {
                     b.J0[0] * omegaBody_[3 * ui + 0],
                     b.J0[1] * omegaBody_[3 * ui + 1],
                     b.J0[2] * omegaBody_[3 * ui + 2]};
                 double Lhalf[3];
                 mat3Vec(R0, Pi0, Lhalf);
-                Lhalf[0] = rFree0 ? (Lhalf[0] + 0.5 * dt * fTotPrev_[6 * ui + 3]) : 0.0;
-                Lhalf[1] = rFree1 ? (Lhalf[1] + 0.5 * dt * fTotPrev_[6 * ui + 4]) : 0.0;
-                Lhalf[2] = rFree2 ? (Lhalf[2] + 0.5 * dt * fTotPrev_[6 * ui + 5]) : 0.0;
+                for (int c = 0; c < 3; ++c) {
+                    Lhalf[c] = rFree[c]
+                        ? (Lhalf[c] + 0.5 * dt * fTotPrev_[6 * ui + 3 + static_cast<size_t>(c)])
+                        : 0.0;
+                }
 
-                double* Pi = &piBody[3 * ui];
-                mat3TVec(R0, Lhalf, Pi);
-                const double wBodyHalf[3] = {Pi[0] / b.J0[0], Pi[1] / b.J0[1], Pi[2] / b.J0[2]};
-                double wSp[3];
-                mat3Vec(R0, wBodyHalf, wSp);
-                if (!rFree0) wSp[0] = 0.0;
-                if (!rFree1) wSp[1] = 0.0;
-                if (!rFree2) wSp[2] = 0.0;
-                omegaHalfSpatial[3 * ui + 0] = wSp[0];
-                omegaHalfSpatial[3 * ui + 1] = wSp[1];
-                omegaHalfSpatial[3 * ui + 2] = wSp[2];
-                const double dth[3] = {dt * wSp[0], dt * wSp[1], dt * wSp[2]};
+                double wMid[3];
+                solveConstrainedOmegaSpatial(R0, b.J0, rFree, Lhalf, wMid);
+                for (int itMid = 0; itMid < 4; ++itMid) {
+                    const double dthHalf[3] = {0.5 * dt * wMid[0], 0.5 * dt * wMid[1], 0.5 * dt * wMid[2]};
+                    const Versor qMid = versorNormalize(versorMul(versorFromVec(dthHalf), q_[ui]));
+                    double Rmid[9];
+                    matrixFromVersor(qMid, Rmid);
+                    solveConstrainedOmegaSpatial(Rmid, b.J0, rFree, Lhalf, wMid);
+                }
+                omegaHalfSpatial[3 * ui + 0] = wMid[0];
+                omegaHalfSpatial[3 * ui + 1] = wMid[1];
+                omegaHalfSpatial[3 * ui + 2] = wMid[2];
+                const double dth[3] = {dt * wMid[0], dt * wMid[1], dt * wMid[2]};
                 q_[ui] = versorNormalize(versorMul(versorFromVec(dth), q_[ui]));
-                double R1[9];
+
+                // Reconstruct Pi at R1 satisfying (R1 * Pi)_F = Lhalf_F and omega_C = 0.
+                double R1[9], w1Half[3], w1Body[3];
                 matrixFromVersor(q_[ui], R1);
-                mat3TVec(R1, Lhalf, Pi);
+                solveConstrainedOmegaSpatial(R1, b.J0, rFree, Lhalf, w1Half);
+                mat3TVec(R1, w1Half, w1Body);
+                double* Pi = &piBody[3 * ui];
+                Pi[0] = b.J0[0] * w1Body[0];
+                Pi[1] = b.J0[1] * w1Body[1];
+                Pi[2] = b.J0[2] * w1Body[2];
             }
         }
 
@@ -781,10 +857,21 @@ LadrunoAEMPattern3D::analyze(int nSteps, double dt)
                 for (int c = 0; c < 3; ++c) {
                     L1[c] = rFree[c] ? (L1[c] + 0.5 * dt * mNet[c]) : 0.0;
                 }
-                double Pi1[3];
-                mat3TVec(R1, L1, Pi1);
+                double w1Body[3];
+                if (rFree[0] && rFree[1] && rFree[2]) {
+                    double Pi1[3];
+                    mat3TVec(R1, L1, Pi1);
+                    w1Body[0] = Pi1[0] / b.J0[0];
+                    w1Body[1] = Pi1[1] / b.J0[1];
+                    w1Body[2] = Pi1[2] / b.J0[2];
+                } else {
+                    // Exact constrained inertia solve: I_FF(R1) * w1_F = L1_F, w1_C = 0
+                    double w1Sp[3];
+                    solveConstrainedOmegaSpatial(R1, b.J0, rFree, L1, w1Sp);
+                    mat3TVec(R1, w1Sp, w1Body);
+                }
                 for (int c = 0; c < 3; ++c) {
-                    const double wb = Pi1[c] / b.J0[c];
+                    const double wb = w1Body[c];
                     if (!std::isfinite(wb)) {
                         currentTime_ = tStart + static_cast<double>(step + 1) * dt;
                         opserr << "ERROR LadrunoAEMPattern3D::analyze -- non-finite omega at step "
@@ -918,6 +1005,15 @@ LadrunoAEMPattern3D::relax(int maxSteps, double dt, double tol, bool resetTime, 
         return maxRes / fExtMax;
     };
 
+    int crackedBefore = 0;
+    int cutBefore = 0;
+    for (const Interface3DData& ifc : ifaces_) {
+        for (const auto& sp : ifc.springs) {
+            if (sp.state.cracked) ++crackedBefore;
+            if (sp.state.cut) ++cutBefore;
+        }
+    }
+
     double relRes = evalForces(commitDamage);
     double kePrev = 0.0;
     int stepsTaken = 0;
@@ -939,22 +1035,30 @@ LadrunoAEMPattern3D::relax(int maxSteps, double dt, double tol, bool resetTime, 
             }
             double R0[9];
             matrixFromVersor(q_[ui], R0);
-            double mBody[3];
-            mat3TVec(R0, &fTotPrev_[6 * ui + 3], mBody);
-            for (int c = 0; c < 3; ++c) {
-                if (!fixedDofs_[6 * ui + 3 + static_cast<size_t>(c)]) {
-                    omegaBody_[3 * ui + static_cast<size_t>(c)] += dt * (mBody[c] / b.J0[c]);
-                } else {
-                    omegaBody_[3 * ui + static_cast<size_t>(c)] = 0.0;
+            const bool rFree[3] = {
+                !fixedDofs_[6 * ui + 3],
+                !fixedDofs_[6 * ui + 4],
+                !fixedDofs_[6 * ui + 5]};
+            if (rFree[0] || rFree[1] || rFree[2]) {
+                const double Pi0[3] = {
+                    b.J0[0] * omegaBody_[3 * ui + 0],
+                    b.J0[1] * omegaBody_[3 * ui + 1],
+                    b.J0[2] * omegaBody_[3 * ui + 2]};
+                double Lsp[3];
+                mat3Vec(R0, Pi0, Lsp);
+                for (int c = 0; c < 3; ++c) {
+                    Lsp[c] = rFree[c] ? (Lsp[c] + dt * fTotPrev_[6 * ui + 3 + static_cast<size_t>(c)]) : 0.0;
                 }
+                double wSp[3];
+                solveConstrainedOmegaSpatial(R0, b.J0, rFree, Lsp, wSp);
+                mat3TVec(R0, wSp, &omegaBody_[3 * ui]);
+                const double dth[3] = {dt * wSp[0], dt * wSp[1], dt * wSp[2]};
+                q_[ui] = versorNormalize(versorMul(versorFromVec(dth), q_[ui]));
+            } else {
+                omegaBody_[3 * ui + 0] = 0.0;
+                omegaBody_[3 * ui + 1] = 0.0;
+                omegaBody_[3 * ui + 2] = 0.0;
             }
-            double wSp[3];
-            mat3Vec(R0, &omegaBody_[3 * ui], wSp);
-            const double dth[3] = {
-                fixedDofs_[6 * ui + 3] ? 0.0 : dt * wSp[0],
-                fixedDofs_[6 * ui + 4] ? 0.0 : dt * wSp[1],
-                fixedDofs_[6 * ui + 5] ? 0.0 : dt * wSp[2]};
-            q_[ui] = versorNormalize(versorMul(versorFromVec(dth), q_[ui]));
         }
 
         const double keCur = kineticEnergy();
@@ -980,14 +1084,16 @@ LadrunoAEMPattern3D::relax(int maxSteps, double dt, double tol, bool resetTime, 
     if (!commitDamage) {
         evalForces(true);
     }
-    relaxCracked_ = 0;
-    relaxCut_ = 0;
+    int crackedAfter = 0;
+    int cutAfter = 0;
     for (const Interface3DData& ifc : ifaces_) {
         for (const auto& sp : ifc.springs) {
-            if (sp.state.cracked) ++relaxCracked_;
-            if (sp.state.cut) ++relaxCut_;
+            if (sp.state.cracked) ++crackedAfter;
+            if (sp.state.cut) ++cutAfter;
         }
     }
+    relaxCracked_ = std::max(0, crackedAfter - crackedBefore);
+    relaxCut_ = std::max(0, cutAfter - cutBefore);
     if (resetTime) {
         currentTime_ = 0.0;
         totalSteps_ = 0;
@@ -996,6 +1102,8 @@ LadrunoAEMPattern3D::relax(int maxSteps, double dt, double tol, bool resetTime, 
         contactWork_ = 0.0;
         dampingWork_ = 0.0;
         removedEnergy_ = 0.0;
+        initialKE_ = 0.0;
+        hasInitialKE_ = false;
     }
     stepped_ = false;
     return stepsTaken;
@@ -1078,8 +1186,10 @@ LadrunoAEMPattern3D::reset()
     for (size_t i = 0; i < blocks_.size(); ++i) {
         blockActive_[i] = 1;
         for (int c = 0; c < 3; ++c) {
-            v_[3 * i + static_cast<size_t>(c)] = initVel6_[6 * i + static_cast<size_t>(c)];
-            omegaBody_[3 * i + static_cast<size_t>(c)] = initVel6_[6 * i + 3 + static_cast<size_t>(c)];
+            v_[3 * i + static_cast<size_t>(c)] = fixedDofs_[6 * i + static_cast<size_t>(c)]
+                ? 0.0 : initVel6_[6 * i + static_cast<size_t>(c)];
+            omegaBody_[3 * i + static_cast<size_t>(c)] = fixedDofs_[6 * i + 3 + static_cast<size_t>(c)]
+                ? 0.0 : initVel6_[6 * i + 3 + static_cast<size_t>(c)];
         }
     }
     std::fill(fInt_.begin(), fInt_.end(), 0.0);
@@ -1107,6 +1217,8 @@ LadrunoAEMPattern3D::reset()
     contactWork_ = 0.0;
     dampingWork_ = 0.0;
     removedEnergy_ = 0.0;
+    initialKE_ = 0.0;
+    hasInitialKE_ = false;
     relaxCracked_ = 0;
     relaxCut_ = 0;
 }

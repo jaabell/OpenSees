@@ -31,9 +31,10 @@
 //     stick-slip friction
 //   - Block-block narrow phase: exact 3D SAT (face normals of A & B + unique
 //     edge-edge cross axes) + Sutherland-Hodgman 2D face-polygon clipping
-//     (up to 4-point contact manifold with split stiffness kn/nMan, ks/nMan)
+//     (up to 4-point max-area contact manifold with fixed per-slot stiffness
+//     kn/4, ks/4 for C0 continuity and world-space frame-invariant friction)
 //     + closest-point edge-edge fallback
-//   - Zero-energy bonded -> separated crush-offset handoff (markPairJustSeparated)
+//   - Non-explosive bonded -> separated crush-offset handoff scoped per face pair
 //
 // No OpenSees types — raw double[] + STL + <cmath> + LadrunoAEMKernel3D.h only.
 
@@ -85,8 +86,7 @@ struct BlockProxy3D {
 
 struct ContactSlotState3D {
     double delta_max = 0.0;
-    double ft1_prev = 0.0;
-    double ft2_prev = 0.0;
+    double ft_world[3] = {0.0, 0.0, 0.0};
     bool active_last = false;
 };
 
@@ -109,14 +109,15 @@ inline uint64_t packPairKey3D(int a, int b)
     return (static_cast<uint64_t>(lo) << 32) | static_cast<uint64_t>(hi);
 }
 
-// Pack (src[20b], feature[8b], dst+1[20b], refFace[8b]) into uint64_t.
+// Pack (src[18b], dst+1[18b], refFace[8b], feature[20b]) into uint64_t.
+// Supports up to 262,143 blocks, 255 faces, and 1,048,576 stable topological feature IDs.
 inline uint64_t packSlotKey3D(int src, int feat, int dst, int refFace)
 {
-    uint64_t s = static_cast<uint64_t>(src & 0xFFFFF);
-    uint64_t k = static_cast<uint64_t>(feat & 0xFF);
-    uint64_t d = static_cast<uint64_t>((dst + 1) & 0xFFFFF);
+    uint64_t s = static_cast<uint64_t>(src & 0x3FFFF);
+    uint64_t d = static_cast<uint64_t>((dst + 1) & 0x3FFFF);
     uint64_t f = static_cast<uint64_t>(refFace & 0xFF);
-    return (s << 36) | (k << 28) | (d << 8) | f;
+    uint64_t k = static_cast<uint64_t>(feat & 0xFFFFF);
+    return (s << 46) | (d << 28) | (f << 20) | k;
 }
 
 // Build an axis-aligned rectangular hexahedral BlockProxy3D centered at (cx,cy,cz)
@@ -256,15 +257,17 @@ public:
     double cellSize = 1.0;
     std::unordered_map<uint64_t, ContactSlotState3D> slots;
     std::unordered_set<uint64_t> justSeparatedPairs;
-    std::unordered_map<uint64_t, double> pairCrushOffset;
+    // Keyed by oriented face-pair feature packSlotKey3D(inc, incFace, ref, refFaceId)
+    // so an unrelated face pair on the same two blocks never inherits a prior crush offset.
+    std::unordered_map<uint64_t, double> faceCrushOffset;
 
     bool configure(const std::vector<BlockProxy3D>& blocks, const ContactParams3D& p)
     {
         params = p;
         slots.clear();
         justSeparatedPairs.clear();
-        pairCrushOffset.clear();
-        if (blocks.size() > 0xFFFFEULL) return false;
+        faceCrushOffset.clear();
+        if (blocks.size() > 0x3FFFEULL) return false;
         if (p.groundAxis < 0 || p.groundAxis > 2) return false;
 
         const size_t nb = blocks.size();
@@ -294,6 +297,7 @@ public:
         candPairs_.reserve(4 * std::max<size_t>(nb, 8));
         touchedSlots_.reserve(4 * std::max<size_t>(nb, 8));
         activeOverlapPairs_.reserve(2 * std::max<size_t>(nb, 8));
+        activeCrushKeys_.reserve(2 * std::max<size_t>(nb, 8));
 
         if (nb == 0) {
             cellSize = 1.0;
@@ -312,7 +316,7 @@ public:
     {
         slots.clear();
         justSeparatedPairs.clear();
-        pairCrushOffset.clear();
+        faceCrushOffset.clear();
     }
 
     void markPairJustSeparated(uint64_t pkey) { justSeparatedPairs.insert(pkey); }
@@ -393,14 +397,16 @@ public:
         int nActive = 0;
         touchedSlots_.clear();
         activeOverlapPairs_.clear();
+        activeCrushKeys_.clear();
 
         auto evalNormalHyst = [&](double delta, double deltaDot, double kn, double nReb,
                                   double mEff, ContactSlotState3D& slot, bool doCommit) -> double {
             ContactSlotState3D local = slot;
             if (delta <= 0.0) {
                 local.delta_max = 0.0;
-                local.ft1_prev = 0.0;
-                local.ft2_prev = 0.0;
+                local.ft_world[0] = 0.0;
+                local.ft_world[1] = 0.0;
+                local.ft_world[2] = 0.0;
                 local.active_last = false;
                 if (doCommit) slot = local;
                 return 0.0;
@@ -424,14 +430,12 @@ public:
             return fn;
         };
 
-        // 2. Vertex-to-Ground contact (Walton-Braun normal + 2D isotropic Coulomb)
+        // 2. Vertex-to-Ground contact (Walton-Braun normal + world-space Coulomb friction)
         if (params.hasGround) {
             const int gAx = params.groundAxis;
             const double gCoord = params.groundCoord;
             double ng[3] = {0.0, 0.0, 0.0};
             ng[gAx] = 1.0;
-            double t1g[3], t2g[3];
-            buildTangentBasis3D(ng, t1g, t2g);
 
             for (int i = 0; i < nb; ++i) {
                 if (!isActive(i)) continue;
@@ -465,8 +469,9 @@ public:
                             auto it = slots.find(key);
                             if (it != slots.end()) {
                                 it->second.delta_max = 0.0;
-                                it->second.ft1_prev = 0.0;
-                                it->second.ft2_prev = 0.0;
+                                it->second.ft_world[0] = 0.0;
+                                it->second.ft_world[1] = 0.0;
+                                it->second.ft_world[2] = 0.0;
                                 it->second.active_last = false;
                             }
                         }
@@ -493,26 +498,31 @@ public:
                     if (fn <= 0.0) continue;
                     ++nActive;
 
-                    const double vt1 = dot3(vp, t1g);
-                    const double vt2 = dot3(vp, t2g);
-                    double ft1 = slotPtr->ft1_prev - ks * (vt1 * dt);
-                    double ft2 = slotPtr->ft2_prev - ks * (vt2 * dt);
-                    const double ftMag = std::hypot(ft1, ft2);
+                    // World-space tangent projection (basis-independent)
+                    const double ftnPrev = dot3(slotPtr->ft_world, ng);
+                    const double vn = vp[gAx];
+                    double ft[3] = {
+                        (slotPtr->ft_world[0] - ftnPrev * ng[0]) - ks * ((vp[0] - vn * ng[0]) * dt),
+                        (slotPtr->ft_world[1] - ftnPrev * ng[1]) - ks * ((vp[1] - vn * ng[1]) * dt),
+                        (slotPtr->ft_world[2] - ftnPrev * ng[2]) - ks * ((vp[2] - vn * ng[2]) * dt)};
+                    const double ftMag = norm3(ft);
                     const double ftCap = mu * fn;
                     if (ftMag > ftCap && ftMag > 1.0e-30) {
                         const double sc = ftCap / ftMag;
-                        ft1 *= sc;
-                        ft2 *= sc;
+                        ft[0] *= sc;
+                        ft[1] *= sc;
+                        ft[2] *= sc;
                     }
                     if (commit) {
-                        slotPtr->ft1_prev = ft1;
-                        slotPtr->ft2_prev = ft2;
+                        slotPtr->ft_world[0] = ft[0];
+                        slotPtr->ft_world[1] = ft[1];
+                        slotPtr->ft_world[2] = ft[2];
                     }
 
                     const double fw[3] = {
-                        fn * ng[0] + ft1 * t1g[0] + ft2 * t2g[0],
-                        fn * ng[1] + ft1 * t1g[1] + ft2 * t2g[1],
-                        fn * ng[2] + ft1 * t1g[2] + ft2 * t2g[2]};
+                        fn * ng[0] + ft[0],
+                        fn * ng[1] + ft[1],
+                        fn * ng[2] + ft[2]};
                     double rxf[3];
                     cross3(ri, fw, rxf);
                     fConOut[6 * i + 0] += fw[0];
@@ -629,12 +639,13 @@ public:
             return (bestFaceOut >= 0);
         };
 
-        auto clipPoly3DAgainstPlane = [](double polyIn[][3], int nIn,
-                                         const double pNormal[3], double pOffset,
-                                         double polyOut[][3], int maxOut) -> int {
+        auto clipPoly3DAgainstPlane = [](double polyIn[][3], const int featIn[], const int edgeSrcIn[], int nIn,
+                                         const double pNormal[3], double pOffset, int refSideEdge,
+                                         double polyOut[][3], int featOut[], int edgeSrcOut[], int maxOut) -> int {
             if (nIn == 0) return 0;
             int nOut = 0;
             const double* prev = polyIn[nIn - 1];
+            int prevEdgeSrc = edgeSrcIn[nIn - 1];
             double dPrev = dot3(prev, pNormal) - pOffset;
             for (int i = 0; i < nIn; ++i) {
                 const double* cur = polyIn[i];
@@ -647,15 +658,22 @@ public:
                     polyOut[nOut][0] = prev[0] + alpha * (cur[0] - prev[0]);
                     polyOut[nOut][1] = prev[1] + alpha * (cur[1] - prev[1]);
                     polyOut[nOut][2] = prev[2] + alpha * (cur[2] - prev[2]);
+                    // Stable topological feature ID: intersection of incident edge
+                    // originating at prevEdgeSrc with reference side plane refSideEdge.
+                    featOut[nOut] = 0x10000 | ((prevEdgeSrc & 0xFF) << 8) | (refSideEdge & 0xFF);
+                    edgeSrcOut[nOut] = prevEdgeSrc;
                     ++nOut;
                 }
                 if (curIn && nOut < maxOut) {
                     polyOut[nOut][0] = cur[0];
                     polyOut[nOut][1] = cur[1];
                     polyOut[nOut][2] = cur[2];
+                    featOut[nOut] = featIn[i];
+                    edgeSrcOut[nOut] = edgeSrcIn[i];
                     ++nOut;
                 }
                 prev = cur;
+                prevEdgeSrc = edgeSrcIn[i];
                 dPrev = dCur;
             }
             return nOut;
@@ -746,7 +764,7 @@ public:
             const double bestFaceSep = std::max(sepA, sepB);
             const bool useEdgeEdge = (sepEdge > bestFaceSep * 0.99 + 1.0e-9);
 
-            int ref = ia, inc = ib, refFaceId = faceA;
+            int ref = ia, inc = ib, refFaceId = faceA, incFaceId = 250;
             double n[3] = {0.0, 0.0, 1.0};
             double manPts[4][3];
             double manPen[4];
@@ -781,17 +799,22 @@ public:
                         incFace = f;
                     }
                 }
+                incFaceId = incFace;
 
-                // Copy incident face vertices into stack buffer
+                // Copy incident face vertices + stable topological feature IDs into stack buffer
                 const int iOff0 = bInc.faceOffsets[static_cast<size_t>(incFace)];
                 const int iOff1 = bInc.faceOffsets[static_cast<size_t>(incFace + 1)];
                 double bufA[16][3], bufB[16][3];
+                int featA[16], featB[16];
+                int edgeSrcA[16], edgeSrcB[16];
                 int nPoly = std::min(iOff1 - iOff0, 16);
                 for (int k = 0; k < nPoly; ++k) {
                     const int vid = bInc.faceVerts[static_cast<size_t>(iOff0 + k)];
                     bufA[k][0] = vwInc[3 * vid + 0];
                     bufA[k][1] = vwInc[3 * vid + 1];
                     bufA[k][2] = vwInc[3 * vid + 2];
+                    featA[k] = vid;
+                    edgeSrcA[k] = vid;
                 }
 
                 // Clip against each side plane of reference face
@@ -812,19 +835,25 @@ public:
                     sideN[0] /= sLen; sideN[1] /= sLen; sideN[2] /= sLen;
                     const double sideOff = dot3(r0, sideN);
                     if (useA) {
-                        nPoly = clipPoly3DAgainstPlane(bufA, nPoly, sideN, sideOff, bufB, 16);
+                        nPoly = clipPoly3DAgainstPlane(
+                            bufA, featA, edgeSrcA, nPoly, sideN, sideOff, v0,
+                            bufB, featB, edgeSrcB, 16);
                     } else {
-                        nPoly = clipPoly3DAgainstPlane(bufB, nPoly, sideN, sideOff, bufA, 16);
+                        nPoly = clipPoly3DAgainstPlane(
+                            bufB, featB, edgeSrcB, nPoly, sideN, sideOff, v0,
+                            bufA, featA, edgeSrcA, 16);
                     }
                     useA = !useA;
                 }
                 const double (*clipped)[3] = useA ? bufA : bufB;
+                const int* clippedFeat = useA ? featA : featB;
                 const int rAnchor = bRef.faceVerts[static_cast<size_t>(rOff0)];
                 const double refOff = dot3(&vwRef[3 * rAnchor], n);
 
                 // Collect penetrating points (sd < 0), deduplicate, reduce to <= 4
                 double candPts[16][3];
                 double candPen[16];
+                int candIds[16];
                 int nCand = 0;
                 for (int k = 0; k < nPoly; ++k) {
                     const double sd = dot3(clipped[k], n) - refOff;
@@ -835,7 +864,10 @@ public:
                             const double dy = clipped[k][1] - candPts[qk][1];
                             const double dz = clipped[k][2] - candPts[qk][2];
                             if (dx * dx + dy * dy + dz * dz < 1.0e-16) {
-                                if (-sd > candPen[qk]) candPen[qk] = -sd;
+                                if (-sd > candPen[qk]) {
+                                    candPen[qk] = -sd;
+                                    candIds[qk] = clippedFeat[k];
+                                }
                                 dup = true;
                                 break;
                             }
@@ -845,6 +877,7 @@ public:
                             candPts[nCand][1] = clipped[k][1];
                             candPts[nCand][2] = clipped[k][2];
                             candPen[nCand] = -sd;
+                            candIds[nCand] = clippedFeat[k];
                             ++nCand;
                         }
                     }
@@ -855,21 +888,89 @@ public:
                         manPts[k][1] = candPts[k][1];
                         manPts[k][2] = candPts[k][2];
                         manPen[k] = candPen[k];
-                        manIds[k] = (incFace * 16 + k) & 0xFF;
+                        manIds[k] = candIds[k];
                     }
                     nMan = nCand;
                 } else {
-                    // Keep 4 deepest/spread manifold points
-                    int order[16];
-                    for (int k = 0; k < nCand; ++k) order[k] = k;
-                    std::sort(order, order + nCand, [&](int a, int b) { return candPen[a] > candPen[b]; });
+                    // Bullet/PhysX 4-point max-area manifold reduction (R4-3):
+                    //   1) i0: deepest point
+                    //   2) i1: farthest from i0 in contact plane (antipodal on symmetric patch)
+                    //   3) i2: max positive signed triangle area (i0, i1, k) along n
+                    //   4) i3: max negative signed triangle area (opposite side of i0->i1),
+                    //          breaking ties by max distance from i2 to preserve antipodal symmetry
+                    int i0 = 0;
+                    for (int k = 1; k < nCand; ++k) {
+                        if (candPen[k] > candPen[i0] + 1.0e-12) i0 = k;
+                    }
+                    int i1 = (i0 == 0) ? 1 : 0;
+                    double bestD1 = -1.0;
+                    for (int k = 0; k < nCand; ++k) {
+                        if (k == i0) continue;
+                        const double dv[3] = {
+                            candPts[k][0] - candPts[i0][0],
+                            candPts[k][1] - candPts[i0][1],
+                            candPts[k][2] - candPts[i0][2]};
+                        const double vn = dot3(dv, n);
+                        const double px = dv[0] - vn * n[0];
+                        const double py = dv[1] - vn * n[1];
+                        const double pz = dv[2] - vn * n[2];
+                        const double d2 = px * px + py * py + pz * pz;
+                        if (d2 > bestD1) {
+                            bestD1 = d2;
+                            i1 = k;
+                        }
+                    }
+                    const double chord[3] = {
+                        candPts[i1][0] - candPts[i0][0],
+                        candPts[i1][1] - candPts[i0][1],
+                        candPts[i1][2] - candPts[i0][2]};
+                    int i2 = -1;
+                    double bestPosArea = -1.0e300;
+                    for (int k = 0; k < nCand; ++k) {
+                        if (k == i0 || k == i1) continue;
+                        const double wk[3] = {
+                            candPts[k][0] - candPts[i0][0],
+                            candPts[k][1] - candPts[i0][1],
+                            candPts[k][2] - candPts[i0][2]};
+                        double cx[3];
+                        cross3(chord, wk, cx);
+                        const double sa = dot3(cx, n);
+                        if (sa > bestPosArea) {
+                            bestPosArea = sa;
+                            i2 = k;
+                        }
+                    }
+                    int i3 = -1;
+                    double bestNegArea = 1.0e300;
+                    double bestDist2 = -1.0;
+                    for (int k = 0; k < nCand; ++k) {
+                        if (k == i0 || k == i1 || k == i2) continue;
+                        const double wk[3] = {
+                            candPts[k][0] - candPts[i0][0],
+                            candPts[k][1] - candPts[i0][1],
+                            candPts[k][2] - candPts[i0][2]};
+                        double cx[3];
+                        cross3(chord, wk, cx);
+                        const double sa = dot3(cx, n);
+                        const double d2x = candPts[k][0] - candPts[i2][0];
+                        const double d2y = candPts[k][1] - candPts[i2][1];
+                        const double d2z = candPts[k][2] - candPts[i2][2];
+                        const double dist2 = d2x * d2x + d2y * d2y + d2z * d2z;
+                        if (sa < bestNegArea - 1.0e-12 ||
+                            (std::fabs(sa - bestNegArea) <= 1.0e-12 && dist2 > bestDist2)) {
+                            bestNegArea = sa;
+                            bestDist2 = dist2;
+                            i3 = k;
+                        }
+                    }
+                    const int picked[4] = {i0, i1, i2, i3};
                     for (int k = 0; k < 4; ++k) {
-                        const int idx = order[k];
+                        const int idx = picked[k];
                         manPts[k][0] = candPts[idx][0];
                         manPts[k][1] = candPts[idx][1];
                         manPts[k][2] = candPts[idx][2];
                         manPen[k] = candPen[idx];
-                        manIds[k] = (incFace * 16 + k) & 0xFF;
+                        manIds[k] = candIds[idx];
                     }
                     nMan = 4;
                 }
@@ -878,17 +979,19 @@ public:
                 ref = ia;
                 inc = ib;
                 refFaceId = 250;
+                incFaceId = 250;
                 n[0] = bestEdgeAxis[0];
                 n[1] = bestEdgeAxis[1];
                 n[2] = bestEdgeAxis[2];
 
                 // Support edge on A (max along +n) and on B (min along +n)
                 auto bestEdge = [](const double* vw, const std::vector<int>& eVerts,
-                                   const double dir[3], double sgn, int& v0Out, int& v1Out) {
+                                   const double dir[3], double sgn, int& v0Out, int& v1Out, int& eIdxOut) {
                     double bestScore = -1.0e300;
                     const int ne = static_cast<int>(eVerts.size() / 2);
                     v0Out = eVerts[0];
                     v1Out = eVerts[1];
+                    eIdxOut = 0;
                     for (int e = 0; e < ne; ++e) {
                         const int u0 = eVerts[static_cast<size_t>(2 * e)];
                         const int u1 = eVerts[static_cast<size_t>(2 * e + 1)];
@@ -897,25 +1000,29 @@ public:
                             bestScore = sc;
                             v0Out = u0;
                             v1Out = u1;
+                            eIdxOut = e;
                         }
                     }
                 };
-                int a0, a1, b0, b1;
-                bestEdge(vwA, bA.edgeVerts, n,  1.0, a0, a1);
-                bestEdge(vwB, bB.edgeVerts, n, -1.0, b0, b1);
+                int a0, a1, b0, b1, eIdxA, eIdxB;
+                bestEdge(vwA, bA.edgeVerts, n,  1.0, a0, a1, eIdxA);
+                bestEdge(vwB, bB.edgeVerts, n, -1.0, b0, b1, eIdxB);
                 double pA[3], pB[3];
                 closestPointsSegments3D(&vwA[3 * a0], &vwA[3 * a1], &vwB[3 * b0], &vwB[3 * b1], pA, pB);
                 manPts[0][0] = 0.5 * (pA[0] + pB[0]);
                 manPts[0][1] = 0.5 * (pA[1] + pB[1]);
                 manPts[0][2] = 0.5 * (pA[2] + pB[2]);
                 manPen[0] = -sepEdge;
-                manIds[0] = 250;
+                manIds[0] = 0x20000 | ((eIdxA & 0xFF) << 8) | (eIdxB & 0xFF);
                 nMan = 1;
             }
 
             if (nMan == 0) continue;
 
             activeOverlapPairs_.push_back(pkey);
+            // Scope crush offset to the specific separating face pair (R4-5)
+            const uint64_t fKey = packSlotKey3D(inc, incFaceId, ref, refFaceId);
+            activeCrushKeys_.push_back(fKey);
             double maxPen = manPen[0];
             for (int mp = 1; mp < nMan; ++mp) {
                 if (manPen[mp] > maxPen) maxPen = manPen[mp];
@@ -924,19 +1031,19 @@ public:
             if (justSeparatedPairs.count(pkey)) {
                 crushOffset = maxPen;
                 if (commit) {
-                    if (maxPen > 1.0e-12) pairCrushOffset[pkey] = maxPen;
+                    if (maxPen > 1.0e-12) faceCrushOffset[fKey] = maxPen;
                     justSeparatedPairs.erase(pkey);
                 }
             } else {
-                auto itOff = pairCrushOffset.find(pkey);
-                if (itOff != pairCrushOffset.end()) {
+                auto itOff = faceCrushOffset.find(fKey);
+                if (itOff != faceCrushOffset.end()) {
                     if (maxPen < itOff->second) {
                         crushOffset = maxPen;
                         if (commit) {
                             if (maxPen > 1.0e-12) {
                                 itOff->second = maxPen;
                             } else {
-                                pairCrushOffset.erase(itOff);
+                                faceCrushOffset.erase(itOff);
                             }
                         }
                     } else {
@@ -963,15 +1070,14 @@ public:
             const double Emin = std::min(bInc.E_contact, bRef.E_contact);
             const double Gmin = std::min(bInc.G_contact, bRef.G_contact);
             const double Lmin = std::min(bInc.charLen, bRef.charLen);
-            const double invMan = 1.0 / static_cast<double>(nMan);
-            const double kn = Emin * params.nf * Lmin * invMan;
-            const double ks = Gmin * params.sf * Lmin * invMan;
+            // Fixed per-slot stiffness (kn_face / 4) eliminates R4-2 / R4-8c
+            // discontinuity when manifold point count varies (1..4); flat 4-point
+            // cube-cube contact recovers exact total stiffness kn_face.
+            const double kn = 0.25 * Emin * params.nf * Lmin;
+            const double ks = 0.25 * Gmin * params.sf * Lmin;
             const double mu = std::min(bInc.mu_contact, bRef.mu_contact);
             const double nReb = std::max(bInc.rebound_n, bRef.rebound_n);
             const double mEff = (bInc.mass * bRef.mass) / (bInc.mass + bRef.mass);
-
-            double t1[3], t2[3];
-            buildTangentBasis3D(n, t1, t2);
 
             for (int mp = 0; mp < nMan; ++mp) {
                 const double delta = manPen[mp] - crushOffset;
@@ -1000,32 +1106,37 @@ public:
                     (vi[0] + wixr[0]) - (vr[0] + wrxr[0]),
                     (vi[1] + wixr[1]) - (vr[1] + wrxr[1]),
                     (vi[2] + wixr[2]) - (vr[2] + wrxr[2])};
-                const double deltaDot = -dot3(vRel, n);
+                const double vn = dot3(vRel, n);
+                const double deltaDot = -vn;
 
                 const double fn = evalNormalHyst(delta, deltaDot, kn, nReb, mEff, *slotPtr, commit);
                 if (fn <= 0.0) continue;
                 ++nActive;
 
-                const double vt1 = dot3(vRel, t1);
-                const double vt2 = dot3(vRel, t2);
-                double ft1 = slotPtr->ft1_prev - ks * (vt1 * dt);
-                double ft2 = slotPtr->ft2_prev - ks * (vt2 * dt);
-                const double ftMag = std::hypot(ft1, ft2);
+                // Basis-independent world-space friction projected onto current tangent plane (R4-8b)
+                const double ftnPrev = dot3(slotPtr->ft_world, n);
+                double ft[3] = {
+                    (slotPtr->ft_world[0] - ftnPrev * n[0]) - ks * ((vRel[0] - vn * n[0]) * dt),
+                    (slotPtr->ft_world[1] - ftnPrev * n[1]) - ks * ((vRel[1] - vn * n[1]) * dt),
+                    (slotPtr->ft_world[2] - ftnPrev * n[2]) - ks * ((vRel[2] - vn * n[2]) * dt)};
+                const double ftMag = norm3(ft);
                 const double ftCap = mu * fn;
                 if (ftMag > ftCap && ftMag > 1.0e-30) {
                     const double sc = ftCap / ftMag;
-                    ft1 *= sc;
-                    ft2 *= sc;
+                    ft[0] *= sc;
+                    ft[1] *= sc;
+                    ft[2] *= sc;
                 }
                 if (commit) {
-                    slotPtr->ft1_prev = ft1;
-                    slotPtr->ft2_prev = ft2;
+                    slotPtr->ft_world[0] = ft[0];
+                    slotPtr->ft_world[1] = ft[1];
+                    slotPtr->ft_world[2] = ft[2];
                 }
 
                 const double fw[3] = {
-                    fn * n[0] + ft1 * t1[0] + ft2 * t2[0],
-                    fn * n[1] + ft1 * t1[1] + ft2 * t2[1],
-                    fn * n[2] + ft1 * t1[2] + ft2 * t2[2]};
+                    fn * n[0] + ft[0],
+                    fn * n[1] + ft[1],
+                    fn * n[2] + ft[2]};
                 double rixf[3], rrxf[3];
                 cross3(ri, fw, rixf);
                 cross3(rr, fw, rrxf);
@@ -1057,7 +1168,7 @@ public:
                     }
                 }
             }
-            if (!justSeparatedPairs.empty() || !pairCrushOffset.empty()) {
+            if (!justSeparatedPairs.empty()) {
                 std::sort(activeOverlapPairs_.begin(), activeOverlapPairs_.end());
                 for (auto it = justSeparatedPairs.begin(); it != justSeparatedPairs.end(); ) {
                     if (!std::binary_search(activeOverlapPairs_.begin(), activeOverlapPairs_.end(), *it)) {
@@ -1066,9 +1177,12 @@ public:
                         ++it;
                     }
                 }
-                for (auto it = pairCrushOffset.begin(); it != pairCrushOffset.end(); ) {
-                    if (!std::binary_search(activeOverlapPairs_.begin(), activeOverlapPairs_.end(), it->first)) {
-                        it = pairCrushOffset.erase(it);
+            }
+            if (!faceCrushOffset.empty()) {
+                std::sort(activeCrushKeys_.begin(), activeCrushKeys_.end());
+                for (auto it = faceCrushOffset.begin(); it != faceCrushOffset.end(); ) {
+                    if (!std::binary_search(activeCrushKeys_.begin(), activeCrushKeys_.end(), it->first)) {
+                        it = faceCrushOffset.erase(it);
                     } else {
                         ++it;
                     }
@@ -1107,6 +1221,7 @@ private:
     std::vector<uint64_t> candPairs_;
     std::vector<uint64_t> touchedSlots_;
     std::vector<uint64_t> activeOverlapPairs_;
+    std::vector<uint64_t> activeCrushKeys_;
 };
 
 }  // namespace LadrunoAEMContact3DKernel

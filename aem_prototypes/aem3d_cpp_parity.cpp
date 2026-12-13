@@ -687,10 +687,118 @@ int main() {
     if (std::fabs(rNum - 0.5) > 0.01) ++failed;
   }
 
+  // ---- Test 8: Round 4 3D contact & barrier regression checks ----
+  //   8a) R4-3: 30 deg & 45 deg yawed cubes -> 4-point max-area reduction stays centered (zero torque)
+  //   8b) R4-8b: World-space friction continuity across |n_z| = 0.9 (25.8 deg normal tilt)
+  //   8c) R4-6: 3D concrete barrier onset (overshoot zero-jump + tension-cut closure at eps=0)
+  {
+    using namespace LadrunoAEMContact3DKernel;
+    const double pi = 3.14159265358979323846;
+    // 8a) Yawed cube face-on-face contact (30 deg and 45 deg)
+    const double yaws[2] = {30.0 * pi / 180.0, 45.0 * pi / 180.0};
+    for (int yi = 0; yi < 2; ++yi) {
+      BlockProxy3D bBot = makeBoxBlockProxy3D(0, 0.0, 0.0, 0.2, 0.4, 0.4, 0.4, 2400.0, 20.0e9, 8.3e9, 0.0, 1.0);
+      BlockProxy3D bTop = makeBoxBlockProxy3D(1, 0.0, 0.0, 0.6, 0.4, 0.4, 0.4, 2400.0, 20.0e9, 8.3e9, 0.0, 1.0);
+      std::vector<BlockProxy3D> pair = {bBot, bTop};
+      ContactParams3D cp;
+      cp.nf = 1.0e-2; cp.sf = 0.0; cp.hasGround = false; cp.viscRatio = 0.0;
+      ContactEngine3D ce;
+      ce.configure(pair, cp);
+      double uPair[6] = {0.0, 0.0, 0.0, 0.0, 0.0, -0.002};
+      const double rv[3] = {0.0, 0.0, yaws[yi]};
+      Versor qPair[2] = {versorIdentity(), versorFromVec(rv)};
+      double vPair[6] = {}, wPair[6] = {}, fPair[12] = {};
+      std::unordered_set<uint64_t> noBond;
+      const int nc = ce.computeForces(pair, uPair, qPair, vPair, wPair, 1.0e-4, noBond, fPair, true);
+      const double expFz = 20.0e9 * cp.nf * 0.4 * 0.002;
+      const double mXY = std::hypot(fPair[9], fPair[10]);
+      std::printf("[Test 8a/%ddeg] nMan=%d, Fz=%.1f (exp %.1f), |Mxy|=%.2e\n",
+                  yi == 0 ? 30 : 45, nc, fPair[8], expFz, mXY);
+      if (nc != 4 || std::fabs(fPair[8] - expFz) / expFz > 1.0e-12 || mXY > 1.0e-9) ++failed;
+    }
+
+    // 8b) R4-8b: World-space friction continuity across |n_z| = 0.9 (25.8 deg)
+    {
+      BlockProxy3D bBot = makeBoxBlockProxy3D(0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.4, 2400.0, 20.0e9, 8.3e9, 0.8, 1.0);
+      BlockProxy3D bTop = makeBoxBlockProxy3D(1, 0.0, 0.0, 0.4, 0.4, 0.4, 0.4, 2400.0, 20.0e9, 8.3e9, 0.8, 1.0);
+      std::vector<BlockProxy3D> pair = {bBot, bTop};
+      ContactParams3D cp;
+      cp.nf = 1.0e-2; cp.sf = 2.0e-3; cp.hasGround = false; cp.viscRatio = 0.0;
+      ContactEngine3D ce;
+      ce.configure(pair, cp);
+      std::unordered_set<uint64_t> noBond;
+      double prevFtY = 0.0;
+      bool ok8b = true;
+      for (int s = 0; s <= 10; ++s) {
+        // Tilt both blocks together about Y from 24 deg to 28 deg (crosses 25.84 deg where |n_z|=0.9)
+        const double tilt = (24.0 + 0.4 * static_cast<double>(s)) * pi / 180.0;
+        const double rv[3] = {0.0, tilt, 0.0};
+        Versor qt = versorFromVec(rv);
+        double Rt[9];
+        matrixFromVersor(qt, Rt);
+        // Normal is rotated +Z: n = (sin(tilt), 0, cos(tilt))
+        // Place top block at 0.398 * n relative to bottom block (2 mm penetration)
+        double uPair[6] = {
+            0.0, 0.0, 0.0,
+            0.398 * Rt[2] - 0.0, 0.398 * Rt[5] - 0.0, 0.398 * Rt[8] - 0.4};
+        Versor qPair[2] = {qt, qt};
+        // Constant tangential velocity along +Y (orthogonal to tilt plane -> purely tangential!)
+        double vPair[6] = {0.0, 0.0, 0.0, 0.0, 0.1, 0.0};
+        double wPair[6] = {}, fPair[12] = {};
+        ce.computeForces(pair, uPair, qPair, vPair, wPair, 1.0e-4, noBond, fPair, true);
+        // Friction opposes +Y motion -> fPair[7] < 0 and must decrease monotonically (no sign flip!)
+        if (s > 0 && !(fPair[7] < prevFtY)) {
+          ok8b = false;
+        }
+        prevFtY = fPair[7];
+      }
+      std::printf("[Test 8b] R4-8b 3D world-space friction across 25.8 deg: final Fy=%.1f N (%s)\n",
+                  prevFtY, ok8b ? "OK" : "FAIL");
+      if (!ok8b || prevFtY >= -100.0) ++failed;
+    }
+
+    // 8c) R4-6: 3D concrete barrier onset (overshoot zero-jump + tension-cut closure at eps=0)
+    {
+      MatrixMat3D m3;
+      m3.kind = MAT3D_CONCRETE;
+      m3.E = 25.0e9; m3.G = 10.4e9; m3.ft = 2.5e6; m3.fc = 30.0e6;
+      m3.eps_c0 = 0.002; m3.eps_cu = 0.006; m3.tau0 = 3.0e6; m3.mu = 0.7;
+      m3.res_shear_factor = 0.25; m3.eps_sep = 0.10; m3.Gf = 120.0; m3.w_sep = 0.0;
+      Spring3D sp;
+      sp.area = 0.04; sp.length = 0.4;
+      double dOver[3] = {-3.2 * m3.eps_cu * sp.length, 0.0, 0.0};
+      double fLoc[3], dMat[9];
+      evalSpring3D(m3, sp, dOver, fLoc, dMat, false, 0.1);
+      bool ok8c = sp.trial.cut && (std::fabs(fLoc[0]) < 1.0e-12);
+      sp.state = sp.trial;
+      double dDeep[3] = {(-3.2 * m3.eps_cu - 0.001) * sp.length, 0.0, 0.0};
+      evalSpring3D(m3, sp, dDeep, fLoc, dMat, false, 0.1);
+      const double expF = -0.1 * m3.E * 0.001 * sp.area;
+      ok8c = ok8c && (std::fabs(fLoc[0] - expF) / std::fabs(expF) < 1.0e-12);
+
+      // Tension cut after prior compression history -> closure starts at eps = 0
+      Spring3D spT;
+      spT.area = 0.04; spT.length = 0.4;
+      double dComp[3] = {-0.003 * spT.length, 0.0, 0.0};
+      evalSpring3D(m3, spT, dComp, fLoc, dMat, false, 0.1);
+      spT.state = spT.trial;
+      double dPull[3] = {0.12 * spT.length, 0.0, 0.0};
+      evalSpring3D(m3, spT, dPull, fLoc, dMat, false, 0.1);
+      spT.state = spT.trial;
+      double dClose[3] = {-0.001 * spT.length, 0.0, 0.0};
+      evalSpring3D(m3, spT, dClose, fLoc, dMat, false, 0.1);
+      ok8c = ok8c && spT.state.cut && (spT.state.eps_cut_c == 0.0) &&
+             (std::fabs(fLoc[0] - expF) / std::fabs(expF) < 1.0e-12);
+      std::printf("[Test 8c] R4-6 3D barrier onset (overshoot + tension-cut closure): %s\n",
+                  ok8c ? "OK" : "FAIL");
+      if (!ok8c) ++failed;
+    }
+  }
+
   if (failed != 0) {
     std::printf("FAILED: %d test(s)\n", failed);
     return 1;
   }
-  std::printf("ALL 7 C++ 3D SE(3) KERNEL & CONTACT PARITY TESTS PASSED!\n");
+  std::printf("ALL 8 C++ 3D SE(3) KERNEL & CONTACT PARITY TESTS PASSED!\n");
   return 0;
 }

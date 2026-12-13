@@ -724,6 +724,7 @@ struct AEMWriter::Impl {
     hid_t dsDisp = -1;
     hid_t dsVel = -1;
     hid_t dsEnergy = -1;
+    hid_t dsEnergyBal = -1;
     hid_t dsActCon = -1;
     // ON_AEM_INTERFACES datasets
     hid_t dsIStep = -1;
@@ -734,7 +735,7 @@ struct AEMWriter::Impl {
     void closeStage() {
         auto closeD = [](hid_t& d) { if (d >= 0) { H5Dclose(d); d = -1; } };
         closeD(dsBStep); closeD(dsBTime); closeD(dsDisp); closeD(dsVel);
-        closeD(dsEnergy); closeD(dsActCon);
+        closeD(dsEnergy); closeD(dsEnergyBal); closeD(dsActCon);
         closeD(dsIStep); closeD(dsITime); closeD(dsDamage); closeD(dsSep);
         stage = false;
         T = 0;
@@ -949,10 +950,12 @@ int AEMWriter::openStage(const LadrunoAEMPattern& pat, int step, double time, st
     impl_->dsDisp = createExtensibleDS(rb, "DISPLACEMENT", H5T_IEEE_F64LE, 3, tailDisp, chunkB, cmp);
     impl_->dsVel = createExtensibleDS(rb, "VELOCITY", H5T_IEEE_F64LE, 3, tailDisp, chunkB, cmp);
     impl_->dsEnergy = createExtensibleDS(rb, "ENERGY", H5T_IEEE_F64LE, 2, tailEnergy, 256, cmp);
+    impl_->dsEnergyBal = createExtensibleDS(rb, "ENERGY_BALANCE", H5T_IEEE_F64LE, 2, tailEnergy, 256, cmp);
     impl_->dsActCon = createExtensibleDS(rb, "ACTIVE_CONTACTS", H5T_STD_I32LE, 1, NULL, 256, 0);
     if (impl_->dsDisp >= 0) h5w::attribute::write(impl_->dsDisp, "COMPONENTS", std::string("ux,uy,rz"));
     if (impl_->dsVel >= 0) h5w::attribute::write(impl_->dsVel, "COMPONENTS", std::string("vx,vy,wz"));
     if (impl_->dsEnergy >= 0) h5w::attribute::write(impl_->dsEnergy, "COMPONENTS", std::string("kinetic,internal,gravityWork,contactWork"));
+    if (impl_->dsEnergyBal >= 0) h5w::attribute::write(impl_->dsEnergyBal, "COMPONENTS", std::string("dampingWork,removedEnergy,initialKE,residual"));
     H5Gclose(rb);
 
     // ---- RESULTS/ON_AEM_INTERFACES -----------------------------------------
@@ -1001,6 +1004,12 @@ int AEMWriter::writeOutput(int step, double time, const LadrunoAEMPattern& pat, 
         pat.gravityWork(),
         pat.contactWork()
     };
+    const double energyBalRow[4] = {
+        pat.dampingWork(),
+        pat.removedEnergy(),
+        pat.initialKineticEnergy(),
+        pat.totalEnergyResidual()
+    };
     const int nCon = pat.lastContacts();
 
     const auto& ifcs = pat.interfaces();
@@ -1014,6 +1023,7 @@ int AEMWriter::writeOutput(int step, double time, const LadrunoAEMPattern& pat, 
     if (appendSlab(impl_->dsDisp, H5T_NATIVE_DOUBLE, 3, tailDisp, t, pat.displacements().data()) < 0 ||
         appendSlab(impl_->dsVel, H5T_NATIVE_DOUBLE, 3, tailDisp, t, pat.velocities().data()) < 0 ||
         appendSlab(impl_->dsEnergy, H5T_NATIVE_DOUBLE, 2, tailEnergy, t, energyRow) < 0 ||
+        appendSlab(impl_->dsEnergyBal, H5T_NATIVE_DOUBLE, 2, tailEnergy, t, energyBalRow) < 0 ||
         appendSlab(impl_->dsActCon, H5T_NATIVE_INT, 1, NULL, t, &nCon) < 0 ||
         appendSlab(impl_->dsDamage, H5T_NATIVE_DOUBLE, 2, tailI, t, dmg.data()) < 0 ||
         appendSlab(impl_->dsSep, H5T_NATIVE_UINT8, 2, tailI, t, sep.data()) < 0) {
@@ -1155,10 +1165,12 @@ int AEMWriter::openStage3D(const LadrunoAEMPattern3D& pat, int step, double time
     impl_->dsDisp = createExtensibleDS(rb, "DISPLACEMENT", H5T_IEEE_F64LE, 3, tailDisp, chunkB, cmp);
     impl_->dsVel = createExtensibleDS(rb, "VELOCITY", H5T_IEEE_F64LE, 3, tailDisp, chunkB, cmp);
     impl_->dsEnergy = createExtensibleDS(rb, "ENERGY", H5T_IEEE_F64LE, 2, tailEnergy, 256, cmp);
+    impl_->dsEnergyBal = createExtensibleDS(rb, "ENERGY_BALANCE", H5T_IEEE_F64LE, 2, tailEnergy, 256, cmp);
     impl_->dsActCon = createExtensibleDS(rb, "ACTIVE_CONTACTS", H5T_STD_I32LE, 1, NULL, 256, 0);
     if (impl_->dsDisp >= 0) h5w::attribute::write(impl_->dsDisp, "COMPONENTS", std::string("ux,uy,uz,rx,ry,rz"));
     if (impl_->dsVel >= 0) h5w::attribute::write(impl_->dsVel, "COMPONENTS", std::string("vx,vy,vz,wx,wy,wz"));
     if (impl_->dsEnergy >= 0) h5w::attribute::write(impl_->dsEnergy, "COMPONENTS", std::string("kinetic,internal,gravityWork,contactWork"));
+    if (impl_->dsEnergyBal >= 0) h5w::attribute::write(impl_->dsEnergyBal, "COMPONENTS", std::string("dampingWork,removedEnergy,initialKE,residual"));
     H5Gclose(rb);
 
     // ---- RESULTS/ON_AEM_INTERFACES (3D, optional when ni == 0) -------------
@@ -1215,11 +1227,18 @@ int AEMWriter::writeOutput3D(int step, double time, const LadrunoAEMPattern3D& p
         pat.gravityWork(),
         pat.contactWork()
     };
+    const double energyBalRow[4] = {
+        pat.dampingWork(),
+        pat.removedEnergy(),
+        pat.initialKineticEnergy(),
+        pat.totalEnergyResidual()
+    };
     const int nCon = pat.lastContacts();
 
     if (appendSlab(impl_->dsDisp, H5T_NATIVE_DOUBLE, 3, tailDisp, t, disp6.data()) < 0 ||
         appendSlab(impl_->dsVel, H5T_NATIVE_DOUBLE, 3, tailDisp, t, vel6.data()) < 0 ||
         appendSlab(impl_->dsEnergy, H5T_NATIVE_DOUBLE, 2, tailEnergy, t, energyRow) < 0 ||
+        appendSlab(impl_->dsEnergyBal, H5T_NATIVE_DOUBLE, 2, tailEnergy, t, energyBalRow) < 0 ||
         appendSlab(impl_->dsActCon, H5T_NATIVE_INT, 1, NULL, t, &nCon) < 0) {
         err = "failed to append 3D AEM block payload slabs";
         return -1;

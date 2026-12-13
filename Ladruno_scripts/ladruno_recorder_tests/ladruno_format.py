@@ -1593,6 +1593,13 @@ def _validate_aem_interfaces_model(
                 f"got {fs.dtype} {fs.shape}")
         elif ni > 0 and not np.all(np.isfinite(fs[...])):
             err(f"C2-AEM-MODEL: {ctx}/FACE_SEGMENTS has non-finite values")
+    elif ndim == 3 and "FACE_QUADS" in mi:
+        fq = mi["FACE_QUADS"]
+        if not isinstance(fq, h5py.Dataset) or not _dtype_is(fq, "<f8") or fq.shape != (ni, 12):
+            err(f"C2-AEM-MODEL: {ctx}/FACE_QUADS must be float64 ({ni}, 12), "
+                f"got {getattr(fq, 'dtype', None)} {getattr(fq, 'shape', None)}")
+        elif ni > 0 and not np.all(np.isfinite(fq[...])):
+            err(f"C2-AEM-MODEL: {ctx}/FACE_QUADS has non-finite values")
 
     ns = mi["NUM_SPRINGS"]
     if not _dtype_is(ns, "<i4") or ns.shape != (ni,):
@@ -1656,6 +1663,14 @@ def _validate_aem_blocks_results(
         err(f"C2-AEM-RES: {ctx}/ENERGY must be float64 ({T}, 4), got {ds_en.dtype} {ds_en.shape}")
     elif not np.all(np.isfinite(ds_en[...])):
         err(f"C2-AEM-RES: {ctx}/ENERGY has non-finite values")
+
+    if "ENERGY_BALANCE" in rb:
+        ds_eb = rb["ENERGY_BALANCE"]
+        if not isinstance(ds_eb, h5py.Dataset) or not _dtype_is(ds_eb, "<f8") or ds_eb.shape != (T, 4):
+            err(f"C2-AEM-RES: {ctx}/ENERGY_BALANCE must be float64 ({T}, 4), "
+                f"got {getattr(ds_eb, 'dtype', None)} {getattr(ds_eb, 'shape', None)}")
+        elif not np.all(np.isfinite(ds_eb[...])):
+            err(f"C2-AEM-RES: {ctx}/ENERGY_BALANCE has non-finite values")
 
     ds_ac = rb["ACTIVE_CONTACTS"]
     if not _dtype_is(ds_ac, "<i4") or ds_ac.shape != (T,):

@@ -89,12 +89,21 @@ def test_mode_f_3d_dzhanibekov_symplectic_tumbling():
 
     assert flips >= 4, f"Expected >= 4 Dzhanibekov flips in 12 s, got {flips}"
     assert max_dL < 1.0e-10, f"Spatial angular momentum drifted: {max_dL:.3e}"
-    assert max_dKE < 1.0e-4, f"Symplectic rotational KE drifted: {max_dKE:.3e}"
+    assert max_dKE < 1.0e-5, f"Symplectic rotational KE drifted: {max_dKE:.3e}"
+    # R4-9: energyResidual subtracts initial KE0, so a torque-free top reports ~0 residual
+    er = float(ops.aem("info", "energyResidual"))
+    assert abs(er) < 1.0e-4 * ke0, f"Torque-free top energyResidual left out KE0: {er:.4e} (KE0={ke0:.2f})"
 
-    # Verify reset determinism
+    # Verify reset determinism by actually re-running a chunk and comparing trajectory
     ops.aem("reset")
     L_reset = np.asarray(ops.aem("info", "angularMomentum"), dtype=float)
     assert np.allclose(L_reset, L0, atol=1e-12, rtol=1e-12)
+    assert ops.aem("analyze", 500, dt) == 0
+    qv_run1 = np.asarray(ops.aem("blockData", "versor", 0), dtype=float)
+    ops.aem("reset")
+    assert ops.aem("analyze", 500, dt) == 0
+    qv_run2 = np.asarray(ops.aem("blockData", "versor", 0), dtype=float)
+    assert np.allclose(qv_run1, qv_run2, atol=1e-14, rtol=1e-14)
     ops.wipe()
 
 
@@ -181,7 +190,7 @@ def test_mode_f_3d_cube_cube_sat_face_impact_no_pass_through():
 
     gw = float(ops.aem("info", "gravityWork"))
     er = float(ops.aem("info", "energyResidual"))
-    assert abs(er) < 1e-3 * max(abs(gw), 1.0)
+    assert abs(er) < 1e-4 * max(abs(gw), 1.0)
     ops.wipe()
 
 
@@ -305,9 +314,129 @@ def test_mode_f_3d_rc_frame_column_removal_collapse_and_contract2(tmp_path):
     gw = float(ops.aem("info", "gravityWork"))
     er = float(ops.aem("info", "energyResidual"))
     assert gw > 10.0e3
-    assert abs(er) / abs(gw) < 1.0e-3, f"3D collapse energy residual too large: {er} / {gw}"
+    assert abs(er) / abs(gw) < 1.0e-4, f"3D collapse energy residual too large: {er} / {gw}"
 
-    # 4. Validate Contract 2 3D .ladruno against executable spec
+    # 4. Validate Contract 2 3D .ladruno against executable spec + R4-9 file-only energy closure
     problems = ac.validate_aem_results(str(out_path))
     assert problems == [], f"3D Contract 2 validation failed: {problems}"
+    import h5py
+    with h5py.File(out_path, "r") as f:
+        rb = f["MODEL_STAGE[0]/RESULTS/ON_AEM_BLOCKS"]
+        en = np.asarray(rb["ENERGY"][...], dtype=float)
+        eb = np.asarray(rb["ENERGY_BALANCE"][...], dtype=float)
+        # (kinetic - initialKE) + internal + contactWork + dampingWork + removedEnergy - gravityWork == residual
+        closed_res = (en[-1, 0] - eb[-1, 2]) + en[-1, 1] + en[-1, 3] + eb[-1, 0] + eb[-1, 1] - en[-1, 2]
+        assert abs(closed_res - eb[-1, 3]) < 1.0e-9
+        assert abs(closed_res) / abs(en[-1, 2]) < 1.0e-4
+    ops.wipe()
+
+
+def test_mode_f_3d_partial_rotational_fixity_conserves_energy():
+    """R4-1 regression: non-spherical 0.8x0.4x0.2 box with rz fixed only and
+    w0=(5, 3, 0) under zero torque over 10 s must conserve KE and keep |wz| < 1e-12."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.aem(
+        "init", 1,
+        "-nf", 0.0, "-sf", 0.0,
+        "-visc", 0.0, "-stiffDamp", 0.0, "-massDamp", 0.0,
+        "-gravity", 0.0, 0.0, 0.0,
+    )
+    ops.aem(
+        "block", 0, 2400.0,
+        "-box", 0.0, 0.0, 0.0, 0.8, 0.4, 0.2,
+        "-vel", 0.0, 0.0, 0.0, 5.0, 3.0, 0.0,
+    )
+    ops.aem("fix", 0, 1, 1, 1, 0, 0, 1)  # rz fixed only!
+
+    ke0 = float(ops.aem("info", "kineticEnergy"))
+    assert ke0 > 10.0
+
+    dt = 1.0e-3
+    max_dke = 0.0
+    max_wz = 0.0
+    for _ in range(100):
+        assert ops.aem("analyze", 100, dt) == 0  # 10 s total
+        ke = float(ops.aem("info", "kineticEnergy"))
+        vel = np.asarray(ops.aem("blockData", "vel", 0), dtype=float)
+        max_dke = max(max_dke, abs(ke - ke0) / ke0)
+        max_wz = max(max_wz, abs(float(vel[5])))
+
+    assert max_dke < 1.0e-4, f"R4-1 partial fixity KE drifted: {max_dke:.3e}"
+    assert max_wz < 1.0e-12, f"R4-1 fixed wz leaked: {max_wz:.3e}"
+    er = float(ops.aem("info", "energyResidual"))
+    assert abs(er) / ke0 < 1.0e-4
+    ops.wipe()
+
+
+@pytest.mark.parametrize("yaw_deg", [30.0, 45.0])
+def test_mode_f_3d_yawed_cube_drop_centered_manifold(yaw_deg: float):
+    """R4-3 regression: 30 deg and 45 deg yawed cube-on-cube face drop uses
+    max-area 4-point reduction so contact stays centered with zero wobble."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    b = 0.4
+    ops.aem(
+        "init", 1,
+        "-nf", 5.0e-3, "-sf", 0.0,
+        "-visc", 0.0, "-stiffDamp", 0.0, "-massDamp", 0.0,
+        "-gravity", 0.0, 0.0, -9.81,
+    )
+    ops.aem(
+        "block", 0, 2400.0,
+        "-box", 0.0, 0.0, 0.2, b, b, b,
+        "-E", 20.0e9, "-G", 8.3e9, "-mu", 0.0, "-reboundN", 1.0,
+    )
+    ops.aem("fix", 0, 1, 1, 1, 1, 1, 1)
+    # Give top cube initial yaw via brief torque-free spin before dropping onto base cube
+    yaw_rad = math.radians(yaw_deg)
+    ops.aem(
+        "block", 1, 2400.0,
+        "-box", 0.0, 0.0, 0.6 + 0.05, b, b, b,
+        "-E", 20.0e9, "-G", 8.3e9, "-mu", 0.0, "-reboundN", 1.0,
+        "-vel", 0.0, 0.0, 0.0, 0.0, 0.0, yaw_rad / 0.1,
+    )
+    # At t = 0.1 s, free-fall dz = 0.5*9.81*0.01 = 0.04905 m -> contacts right near yaw_deg!
+    dt = 2.0e-5
+    assert ops.aem("analyze", 9000, dt) == 0  # 0.18 s (through impact + rebound)
+    vel = np.asarray(ops.aem("blockData", "vel", 1), dtype=float)
+    w_xy = math.hypot(float(vel[3]), float(vel[4]))
+    assert int(ops.aem("info", "peakContacts")) == 4
+    assert w_xy < 1.0e-10, f"R4-3 yaw={yaw_deg} deg induced wobble |w_xy|={w_xy:.3e}"
+    ops.wipe()
+
+
+def test_mode_f_3d_tilted_drop_continuous_contact():
+    """R4-2 regression in 3D: slight tilt (0.002 rad) elastic cube drop onto a
+    fixed cube conserves energy across 1 -> 2 -> 4 -> 2 -> 1 point transitions."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    b = 0.4
+    ops.aem(
+        "init", 1,
+        "-nf", 2.0e-3, "-sf", 0.0,
+        "-visc", 0.0, "-stiffDamp", 0.0, "-massDamp", 0.0,
+        "-gravity", 0.0, 0.0, -9.81,
+    )
+    ops.aem(
+        "block", 0, 2400.0,
+        "-box", 0.0, 0.0, 0.2, b, b, b,
+        "-E", 20.0e9, "-G", 8.3e9, "-mu", 0.0, "-reboundN", 1.0,
+    )
+    ops.aem("fix", 0, 1, 1, 1, 1, 1, 1)
+    # Spin gently about X so block arrives at ~0.002 rad tilt on impact
+    ops.aem(
+        "block", 1, 2400.0,
+        "-box", 0.0, 0.0, 0.6 + 0.02, b, b, b,
+        "-E", 20.0e9, "-G", 8.3e9, "-mu", 0.0, "-reboundN", 1.0,
+        "-vel", 0.0, 0.0, 0.0, 0.03, 0.0, 0.0,
+    )
+    dt = 2.0e-5
+    assert ops.aem("analyze", 10000, dt) == 0  # 0.20 s through impact + bounce
+    assert int(ops.aem("info", "peakContacts")) >= 2
+    gw = float(ops.aem("info", "gravityWork"))
+    ke = float(ops.aem("info", "kineticEnergy"))
+    er = float(ops.aem("info", "energyResidual"))
+    e_scale = max(abs(gw), abs(ke), 30.0)
+    assert abs(er) / e_scale < 1.0e-4, f"R4-2 3D tilted drop energy drift: {er:.4e} / {e_scale:.2f}"
     ops.wipe()

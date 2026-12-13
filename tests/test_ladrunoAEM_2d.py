@@ -434,8 +434,9 @@ def test_mode_f_portal_frame_sudden_column_removal_collapse():
 
     n_sep = int(ops.aem("info", "numSeparated"))
     tip_c = ops.aem("blockData", "centroid", c2b[(10, 5)])
-    assert n_sep == 3
-    assert 0.15 < tip_c[1] < 0.28
+    assert n_sep == 4
+    # Tip block (height 0.40 m) rests flat on y = 0 with ~0.8 mm elastic ground indentation (0.1992 m)
+    assert 0.18 < tip_c[1] < 0.28
 
     # Exact SAT non-interpenetration guard: no block pair may pass through another (< 10 mm)
     local_v = np.array([[-0.2, -0.2], [0.2, -0.2], [0.2, 0.2], [-0.2, 0.2]])
@@ -1195,3 +1196,90 @@ def test_mode_f_equal_height_face_impact_and_no_pass_through():
     er = float(ops.aem("info", "energyResidual"))
     assert abs(er) < 1e-3 * max(abs(gw), 1.0)
     ops.wipe()
+
+
+def test_mode_f_2d_tilted_drop_and_rocking_energy_conservation():
+    """R4-2 regression: elastic 0.002 rad tilted block drop onto a fixed block
+    (1 -> 2 -> 1 manifold transitions, mu=0, reboundN=1, visc=0) conserves
+    mechanical energy to < 1e-4 with zero stiffness-jump loss or rocking injection."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+
+    b = 0.4
+    T = 0.3
+    rho = 2400.0
+    ops.aem(
+        "init", 1,
+        "-nf", 2.0e-3, "-sf", 0.0,
+        "-visc", 0.0, "-stiffDamp", 0.0, "-massDamp", 0.0,
+        "-gravity", 0.0, -9.81,
+    )
+    # Fixed base block at y in [0.0, 0.4]
+    ops.aem(
+        "block", 0, T, rho,
+        "-verts", 4, 0.0, 0.0, b, 0.0, b, b, 0.0, b,
+        "-E", 20.0e9, "-G", 8.3e9, "-mu", 0.0, "-reboundN", 1.0,
+    )
+    ops.aem("fix", 0, 1, 1, 1)
+
+    # Dropped block slightly tilted by 0.002 rad, starting 20 mm above base block
+    th = 0.002
+    c, s = math.cos(th), math.sin(th)
+    cx, cy = 0.2, 0.4 + 0.02 + 0.2
+    lv = [(-0.2, -0.2), (0.2, -0.2), (0.2, 0.2), (-0.2, 0.2)]
+    wv = []
+    for lx, ly in lv:
+        wv.extend([cx + c * lx - s * ly, cy + s * lx + c * ly])
+    ops.aem(
+        "block", 1, T, rho,
+        "-verts", 4, *wv,
+        "-E", 20.0e9, "-G", 8.3e9, "-mu", 0.0, "-reboundN", 1.0,
+    )
+
+    dt = 2.0e-5
+    # Run through multiple bounce/rocking cycles (0.35 s = 17,500 steps)
+    assert ops.aem("analyze", 17500, dt) == 0
+    assert int(ops.aem("info", "peakContacts")) == 2
+    ke = float(ops.aem("info", "kineticEnergy"))
+    gw = float(ops.aem("info", "gravityWork"))
+    er = float(ops.aem("info", "energyResidual"))
+    # Total mechanical energy scale ~ m*g*h ~ 115.2 * 9.81 * 0.02 ~ 22.6 J
+    e_scale = max(abs(gw), abs(ke), 22.6)
+    assert abs(er) / e_scale < 1.0e-4, f"R4-2 tilted drop/rocking energy drift: er={er:.4e}, scale={e_scale:.2f}"
+    ops.wipe()
+
+
+def test_mode_f_2d_contract1_gf_changes_response(tmp_path):
+    """R3-1 live regression: loading two Contract 1 .aem.h5 files that differ
+    ONLY in fracture energy G_f produces measurably different post-peak tensile
+    response and separation timing in Mode-F."""
+    import aem_contracts as ac
+
+    def _run_pull(gf_val: float) -> tuple[int, float]:
+        h5_path = tmp_path / f"pull_gf_{int(gf_val)}.aem.h5"
+        ac.write_valid_aem_model(
+            h5_path, ndm=2, include_rebars=False, gf=gf_val, w_sep=0.02
+        )
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.aem(
+            "init", 1,
+            "-nf", 0.0, "-sf", 0.0,
+            "-visc", 0.0, "-stiffDamp", 0.0, "-massDamp", 0.0,
+            "-gravity", 0.0, 2000.0,  # strong upward pull > ft*A/m to drive past cracking
+        )
+        ops.aem("model", "-file", str(h5_path))
+        dt = 1.0e-5
+        assert ops.aem("analyze", 1200, dt) == 0
+        n_sep = int(ops.aem("info", "numSeparated"))
+        disp = np.asarray(ops.aem("blockData", "disp", 1), dtype=float)
+        ops.wipe()
+        return n_sep, float(disp[1])
+
+    sep_low, uy_low = _run_pull(150.0)
+    sep_high, uy_high = _run_pull(2000.0)
+    # Higher G_f absorbs more fracture energy -> smaller upward displacement at same time
+    assert uy_low > uy_high * 1.05, (
+        f"Contract 1 G_f had no measurable effect: uy(Gf=150)={uy_low:.6e}, uy(Gf=2000)={uy_high:.6e}, "
+        f"sep=({sep_low}, {sep_high})"
+    )

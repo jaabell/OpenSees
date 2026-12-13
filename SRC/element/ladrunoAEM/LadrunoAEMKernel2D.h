@@ -185,6 +185,7 @@ struct MatrixSpringState {
     double eps_max_t = 0.0;
     double eps_max_c = 0.0;
     double eps_p_c = 0.0;
+    double eps_cut_c = 0.0;  // exact compressive onset strain when cut (0 if cut in tension/shear)
     double sig_c = 0.0;
     double tau_c = 0.0;
 };
@@ -379,12 +380,10 @@ inline SpringResponse evalMatrixSpring(
         } else if (cutCompBarrierRatio > 0.0 && eps < 0.0) {
             // Mode-F continuous solid-body compression barrier on cut springs while
             // the parent interface is still bonded (before ContactEngine2D takes over).
-            // Starts at zero stress at the crushing/closing onset (-epsOnset) so cutting
-            // never injects upward elastic jump energy into explicit Velocity-Verlet.
-            const double epsOnset = (tr.eps_max_c > 0.0)
-                ? std::min(tr.eps_max_c, 2.5 * mat.eps_cu)
-                : 0.0;
-            const double eOver = (-eps) - epsOnset;
+            // Starts at exact zero stress at the recorded cut onset (-tr.eps_cut_c):
+            //   - crushing cut: eps_cut_c = -eps at the cut step (zero jump even on overshoot)
+            //   - tension/shear cut: eps_cut_c = 0.0 (resists closure at eps = 0)
+            const double eOver = (-eps) - tr.eps_cut_c;
             if (eOver > 0.0) {
                 const double eBar = cutCompBarrierRatio * mat.E;
                 res.sig = -eBar * eOver;
@@ -406,8 +405,13 @@ inline SpringResponse evalMatrixSpring(
         ? (sepNorm * springL >= mat.w_sep)
         : (sepNorm >= mat.eps_sep);
     if (sepReached || (-eps) >= 2.5 * mat.eps_cu) {
-        if ((-eps) >= 2.5 * mat.eps_cu && tr.eps_max_c < 2.5 * mat.eps_cu) {
-            tr.eps_max_c = 2.5 * mat.eps_cu;
+        if ((-eps) >= 2.5 * mat.eps_cu) {
+            tr.eps_cut_c = -eps;
+            if (tr.eps_max_c < -eps) {
+                tr.eps_max_c = -eps;
+            }
+        } else {
+            tr.eps_cut_c = 0.0;
         }
         return cutResponse();
     }

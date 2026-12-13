@@ -323,7 +323,7 @@ LadrunoAEMInterface3D::buildInterfaceFromDomain(Domain* theDomain)
     const double rotNormJ = std::sqrt(
         dispJ(3) * dispJ(3) + dispJ(4) * dispJ(4) + dispJ(5) * dispJ(5));
     if (rotNormI > 1.0e-12 || rotNormJ > 1.0e-12) {
-      opserr << "WARNING LadrunoAEMInterface3D " << this->getTag()
+      opserr << "ERROR LadrunoAEMInterface3D " << this->getTag()
              << ": cannot attach fresh 3D SE(3) interface mid-analysis to already-rotated "
                 "node(s) (|rotI|=" << rotNormI << ", |rotJ|=" << rotNormJ
              << "); additive nodal rotation DOFs are path-dependent on SO(3)\n";
@@ -376,17 +376,20 @@ LadrunoAEMInterface3D::commitState(void)
     return retVal;
   }
 
-  if (valid_) {
-    qCommit_[0] = qTrial_[0];
-    qCommit_[1] = qTrial_[1];
-    for (int k = 0; k < 3; ++k) {
-      alphaCommit_[0][k] = alphaTrial_[0][k];
-      alphaCommit_[1][k] = alphaTrial_[1][k];
-    }
-    const bool justSeparated = LadrunoAEMKernel3D::commitInterface3D(iface_);
-    if (justSeparated) {
-      this->update();
-    }
+  if (!valid_) {
+    opserr << "ERROR LadrunoAEMInterface3D " << this->getTag()
+           << "::commitState - element is not validly initialized\n";
+    return -1;
+  }
+  qCommit_[0] = qTrial_[0];
+  qCommit_[1] = qTrial_[1];
+  for (int k = 0; k < 3; ++k) {
+    alphaCommit_[0][k] = alphaTrial_[0][k];
+    alphaCommit_[1][k] = alphaTrial_[1][k];
+  }
+  const bool justSeparated = LadrunoAEMKernel3D::commitInterface3D(iface_);
+  if (justSeparated) {
+    this->update();
   }
   return 0;
 }
@@ -431,7 +434,9 @@ LadrunoAEMInterface3D::update(void)
   if (!valid_ || theNodes_[0] == nullptr || theNodes_[1] == nullptr) {
     K_.Zero();
     P_.Zero();
-    return 0;
+    opserr << "ERROR LadrunoAEMInterface3D " << this->getTag()
+           << "::update - element is not validly initialized (see prior setDomain error)\n";
+    return -1;
   }
 
   const Vector& dispI = theNodes_[0]->getTrialDisp();
@@ -655,7 +660,7 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
   // so FileDatastore (which keys by (dbTag, commitTag, size)) can never clobber
   // same-sized sub-vectors (e.g., when nSprings == nRebars or == 3).
   const int payloadSize =
-      27 + nRebars * 15 + ((stateFlag > 0) ? (14 + nSprings * 9 + nRebars * 9) : 0);
+      27 + nRebars * 15 + ((stateFlag > 0) ? (14 + nSprings * 10 + nRebars * 9) : 0);
   Vector payload(payloadSize);
   int idx = 0;
 
@@ -729,6 +734,7 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
       payload(idx++) = st.eps_max_t;
       payload(idx++) = st.eps_max_c;
       payload(idx++) = st.eps_p_c;
+      payload(idx++) = st.eps_cut_c;
       payload(idx++) = st.sig_c;
       payload(idx++) = st.tau1_c;
       payload(idx++) = st.tau2_c;
@@ -791,7 +797,7 @@ LadrunoAEMInterface3D::recvSelf(
   const int nSprings = n1_ * n2_;
   const bool hasState = (stateFlag > 0 && nSprings > 0);
   const int payloadSize =
-      27 + nRebars * 15 + (hasState ? (14 + nSprings * 9 + nRebars * 9) : 0);
+      27 + nRebars * 15 + (hasState ? (14 + nSprings * 10 + nRebars * 9) : 0);
   Vector payload(payloadSize);
   if (theChannel.recvVector(dbTag, commitTag, payload) < 0) {
     opserr << "LadrunoAEMInterface3D::recvSelf - failed to receive payload\n";
@@ -883,6 +889,7 @@ LadrunoAEMInterface3D::recvSelf(
       st.eps_max_t = payload(idx++);
       st.eps_max_c = payload(idx++);
       st.eps_p_c = payload(idx++);
+      st.eps_cut_c = payload(idx++);
       st.sig_c = payload(idx++);
       st.tau1_c = payload(idx++);
       st.tau2_c = payload(idx++);

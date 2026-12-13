@@ -627,7 +627,88 @@ static void test6_nonlinear_tangents_and_review_fixes()
         const double expInc = bA.E_contact * cpSat.nf * bA.thickness * 0.002;
         require(nSep1 == 2 && std::fabs(fSep1[0] + expInc) / expInc < 1.0e-12,
                 "Incremental overlap past separation offset resisted at exact kn");
-        std::printf("  [6h] Zero-energy bonded->separated handoff verified (f0=0, fInc=%.1f N)\n", -fSep1[0]);
+        std::printf("  [6h] Non-explosive bonded->separated handoff verified (f0=0, fInc=%.1f N)\n", -fSep1[0]);
+
+        // 6i) R4-2: Continuous force across 1<->2 manifold points when sweeping tilt at 1 mm pen
+        //     Corner 1 (+0.2,-0.2) held at x = 0.401 (1 mm pen); corner 2 (+0.2,+0.2) crosses
+        //     x = 0.400 (sd2 = 0) at sin(th) = 0.001 / 0.4 = 0.0025 rad.
+        //     With dth = 1e-5 rad, smooth slope change is 0.4*1e-5/0.001 = 0.004 per step
+        //     (old 1/nMan jumped by 0.5000 across the single crossing step!).
+        ContactEngine2D ceTilt;
+        require(ceTilt.configure(pairVec, cpSat), "Tilt continuity configure");
+        const double knSlot = 0.5 * bA.E_contact * cpSat.nf * bA.thickness;
+        double prevFx = 0.0;
+        double maxJump = 0.0;
+        int minN = 99, maxN = 0;
+        for (int ti = 0; ti <= 10; ++ti) {
+            const double th = 0.00255 - 1.0e-5 * static_cast<double>(ti);
+            const double c = std::cos(th), s = std::sin(th);
+            const double ux = (0.4 + 0.001 - (0.2 * c + 0.2 * s)) - bA.centroid0[0];
+            double qT[6] = {ux, 0.0, th, 0.0, 0.0, 0.0};
+            double vT[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+            double fT[6] = {};
+            const int nT = ceTilt.computeForces(pairVec, qT, vT, 1.0e-4, noBond, fT, false);
+            if (nT < minN) minN = nT;
+            if (nT > maxN) maxN = nT;
+            if (ti > 0) {
+                const double jump = std::fabs(fT[0] - prevFx) / (knSlot * 0.001);
+                if (jump > maxJump) maxJump = jump;
+            }
+            prevFx = fT[0];
+        }
+        std::printf("  [6i] R4-2 2D tilt sweep (nMan %d->%d): max step change = %.4f (exp <= 0.005; old invMan = 0.500)\n",
+                    minN, maxN, maxJump);
+        require(minN == 1 && maxN == 2 && maxJump < 0.005,
+                "2D contact force continuous across 1<->2 manifold transition");
+
+        // 6j) R4-6: Crushed barrier onset is exact zero stress even on single-step overshoot,
+        //     and tension-cut spring with earlier compression history closes at eps = 0.
+        {
+            MatrixSpringState stC, trC;
+            const double epsOvershoot = -3.2 * matC.eps_cu;  // overshoots 2.5*eps_cu in 1 step
+            SpringResponse rCut = evalMatrixSpring(epsOvershoot, 0.0, matC, stC, trC, false, 0.4, 0.1);
+            require(trC.cut && std::fabs(rCut.sig) < 1.0e-12,
+                    "R4-6 crushing overshoot cut starts barrier at exact zero stress");
+            stC = trC;
+            SpringResponse rDeeper = evalMatrixSpring(epsOvershoot - 0.001, 0.0, matC, stC, trC, false, 0.4, 0.1);
+            const double expBar = -0.1 * matC.E * 0.001;
+            require(std::fabs(rDeeper.sig - expBar) / std::fabs(expBar) < 1.0e-12,
+                    "R4-6 crushed barrier resists deeper compression past exact cut onset");
+
+            // Tension cut after prior compression history: must close at eps = 0, NOT eps_max_c
+            MatrixSpringState stT, trT;
+            evalMatrixSpring(-0.003, 0.0, matC, stT, trT, false, 0.4, 0.1);
+            stT = trT;
+            require(!stT.cut && stT.eps_max_c >= 0.0029, "Prior compression history recorded");
+            evalMatrixSpring(matC.eps_sep * 1.1, 0.0, matC, stT, trT, false, 0.4, 0.1);
+            stT = trT;
+            require(stT.cut && stT.eps_cut_c == 0.0, "Tension cut resets barrier onset to 0");
+            SpringResponse rClose = evalMatrixSpring(-0.001, 0.0, matC, stT, trT, false, 0.4, 0.1);
+            const double expClose = -0.1 * matC.E * 0.001;
+            require(std::fabs(rClose.sig - expClose) / std::fabs(expClose) < 1.0e-12,
+                    "Tension-cut spring resists closure immediately at eps < 0");
+            std::printf("  [6j] R4-6 2D barrier onset (overshoot + tension-cut closure) verified\n");
+        }
+
+        // 6k) R4-5: Face-pair-scoped crush offset does NOT leak to an unrelated edge pair
+        {
+            ContactEngine2D ceScope;
+            require(ceScope.configure(pairVec, cpSat), "Scope configure");
+            ceScope.markPairJustSeparated(packPairKey(0, 1));
+            double qRight[6] = {0.005, 0.0, 0.0, 0.0, 0.0, 0.0};
+            double vZero[6] = {};
+            double fTmpS[6] = {};
+            ceScope.computeForces(pairVec, qRight, vZero, 1.0e-4, noBond, fTmpS, true);
+            require(std::fabs(fTmpS[0]) < 1.0e-12, "Separating edge pair absorbs pre-existing overlap");
+            // Now move block 0 onto the TOP face of block 1 with 2 mm penetration (unrelated edge pair!)
+            double qTop[6] = {0.4, 0.4 - 0.002, 0.0, 0.0, 0.0, 0.0};
+            double fTop[6] = {};
+            int nTop = ceScope.computeForces(pairVec, qTop, vZero, 1.0e-4, noBond, fTop, true);
+            const double expTop = bA.E_contact * cpSat.nf * bA.thickness * 0.002;
+            require(nTop == 2 && std::fabs(fTop[1] - expTop) / expTop < 1.0e-12,
+                    "R4-5 unrelated edge pair does not inherit old crush offset");
+            std::printf("  [6k] R4-5 face-pair-scoped crush offset verified\n");
+        }
     }
 
     std::printf("  PASS C++ Test 6\n");
