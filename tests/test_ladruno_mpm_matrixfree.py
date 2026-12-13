@@ -15,6 +15,9 @@ import time
 from pathlib import Path
 
 import numpy as np
+import pytest
+
+pytestmark = pytest.mark.zone_a
 
 REPO = Path(__file__).resolve().parent.parent
 BIN_DIR = Path(os.environ.get("LADRUNO_BIN", REPO / "dist" / "bin"))
@@ -22,6 +25,22 @@ if str(BIN_DIR) not in sys.path:
     sys.path.insert(0, str(BIN_DIR))
 
 import opensees as ops
+
+
+def _has_pardiso():
+    """Pardiso needs MKL; the Zone-A Ubuntu runner has none (BUILD_GOTCHAS 4c)."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 1, "-ndf", 1)
+    try:
+        ops.system("Pardiso")
+        return True
+    except Exception:
+        return False
+    finally:
+        ops.wipe()
+
+
+HAS_PARDISO = _has_pardiso()
 
 
 def _run_2d_elastic(matrix_free: bool, quasi_static: bool = False):
@@ -207,7 +226,8 @@ def test_3d_dp_parity_and_speedup():
     print("\n=== REAL OPENSEESPY 3D NON-ASSOCIATED DRUCKER-PRAGER FOOTING: MODE A vs MATRIX-FREE ===")
     for nxy, nz, basis in [(6, 4, "bspline2"), (8, 5, "bspline2"), (10, 6, "bspline2"), (8, 5, "bspline3")]:
         u_s, s_s, cf_s, inf_s = _run_3d_dp_footing("umfpack", nxy=nxy, nz=nz, basis=basis)
-        u_p, s_p, cf_p, inf_p = _run_3d_dp_footing("pardiso", nxy=nxy, nz=nz, basis=basis)
+        # Parity is asserted against UmfPack only; the Pardiso leg is timing info, run where MKL is.
+        inf_p = _run_3d_dp_footing("pardiso", nxy=nxy, nz=nz, basis=basis)[3] if HAS_PARDISO else None
         u_m, s_m, cf_m, inf_m = _run_3d_dp_footing("matrixFree", nxy=nxy, nz=nz, basis=basis)
         du = np.linalg.norm(u_m - u_s) / max(np.linalg.norm(u_s), 1e-12)
         ds = np.linalg.norm(s_m - s_s) / max(np.linalg.norm(s_s), 1.0)
@@ -215,8 +235,9 @@ def test_3d_dp_parity_and_speedup():
         print(
             f"[PASS 3D {basis:8s} {nxy:2d}x{nxy:2d}x{nz}] P={inf_m['P']:5d}, DOFs={inf_m['dofs']:5d} | "
             f"du={du:.2e} ds={ds:.2e} dcf={dcf:.2e} | "
-            f"UmfPack={inf_s['wall']:.3f}s, Pardiso={inf_p['wall']:.3f}s, MF={inf_m['wall']:.3f}s "
-            f"(vs UmfPack: {inf_s['wall']/inf_m['wall']:.2f}x, vs Pardiso: {inf_p['wall']/inf_m['wall']:.2f}x | kry={inf_m['kry']})"
+            f"UmfPack={inf_s['wall']:.3f}s, MF={inf_m['wall']:.3f}s (vs UmfPack: {inf_s['wall']/inf_m['wall']:.2f}x"
+            + (f", vs Pardiso: {inf_p['wall']/inf_m['wall']:.2f}x" if inf_p else ", Pardiso n/a")
+            + f" | kry={inf_m['kry']})"
         )
         assert du < 1e-6 and ds < 1e-5 and dcf < 1e-5
 
