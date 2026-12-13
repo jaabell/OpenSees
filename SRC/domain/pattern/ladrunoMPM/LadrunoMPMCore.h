@@ -526,10 +526,12 @@ inline double imageCutoffMass(const Grid &g, Basis b, const FaceConditions &fc, 
 // grad W (nd); the per-component S'_{.,a} = S + s_a S_ghost (nd values) and
 // grad S'_{.,a} (nd x nd, component-major). For GIMP / linear, or with no `fix`
 // face in reach, W = S'_a = S. Returns true when any sign is -1.
+// WP-298: when wantSc is true (default), always appends oSc/odSc; when false,
+// appends them only when odd == true (eliminating interior odd-fold scratch).
 inline bool foldedSupport(const Grid &g, Basis b, const FaceConditions &fc, const double *x,
                           const double *lp, std::vector<long> &oNode, std::vector<double> &oW,
                           std::vector<double> &odW, std::vector<double> &oSc,
-                          std::vector<double> &odSc)
+                          std::vector<double> &odSc, bool wantSc = true)
 {
   const int nd = g.ndm;
   // per axis: own targets, unsigned and per-component 1D factors
@@ -578,17 +580,19 @@ inline bool foldedSupport(const Grid &g, Basis b, const FaceConditions &fc, cons
           for (int d = 0; d < nd; d++) if (d != e) gW *= w[d][kk[d]];
           odW.push_back(gW);
         }
-        for (int a = 0; a < nd; a++) {
-          double S = 1.0;
-          for (int d = 0; d < nd; d++) S *= sc[d][kk[d]][a];
-          oSc.push_back(S);
-        }
-        for (int a = 0; a < nd; a++)
-          for (int e = 0; e < nd; e++) {
-            double gS = dsc[e][kk[e]][a];
-            for (int d = 0; d < nd; d++) if (d != e) gS *= sc[d][kk[d]][a];
-            odSc.push_back(gS);
+        if (wantSc || odd) {
+          for (int a = 0; a < nd; a++) {
+            double S = 1.0;
+            for (int d = 0; d < nd; d++) S *= sc[d][kk[d]][a];
+            oSc.push_back(S);
           }
+          for (int a = 0; a < nd; a++)
+            for (int e = 0; e < nd; e++) {
+              double gS = dsc[e][kk[e]][a];
+              for (int d = 0; d < nd; d++) if (d != e) gS *= sc[d][kk[d]][a];
+              odSc.push_back(gS);
+            }
+        }
       }
   return odd;
 }

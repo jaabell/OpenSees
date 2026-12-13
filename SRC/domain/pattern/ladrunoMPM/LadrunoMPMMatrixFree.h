@@ -271,80 +271,6 @@ inline void invertNodeBlock(int nd, const double *A, const char *fixedComp,
   }
 }
 
-// WP-298 B1: identical to ladruno_mpm::foldedSupport, except oSc/odSc are only computed
-// and appended when `odd == true` (boundary particles touching a fixed B-spline face,
-// typically < 8% of a 3D volume). Interior particles append 0 entries to oSc/odSc,
-// eliminating ~92%+ of P2G odd-fold scratch allocation, page-fault traffic, and copies
-// while keeping every floating-point op bit-identical (0 ULP).
-inline bool foldedSupportOddOnly(const Grid &g, Basis b, const FaceConditions &fc,
-                                 const double *x, const double *lp,
-                                 std::vector<long> &oNode, std::vector<double> &oW,
-                                 std::vector<double> &odW, std::vector<double> &oSc,
-                                 std::vector<double> &odSc)
-{
-  const int nd = g.ndm;
-  int nt[3] = {1, 1, 1}, tgt[3][4];
-  double w[3][4], dw[3][4], sc[3][4][3], dsc[3][4][3];
-  bool odd = false;
-  for (int d = 0; d < nd; d++) {
-    AxisSupport ax;
-    axisSupport(g, b, d, x[d], lp[d], ax);
-    nt[d] = 0;
-    for (int k = 0; k < ax.count; k++) {
-      int i = ax.idx[k], f = -1;
-      if (isBSpline(b)) {
-        if (i < 0 && fc.fixMask[2 * d] != 0u) { i = -i; f = 2 * d; }
-        else if (i > g.n[d] && fc.fixMask[2 * d + 1] != 0u) { i = 2 * g.n[d] - i; f = 2 * d + 1; }
-      }
-      int j = 0;
-      while (j < nt[d] && tgt[d][j] != i) j++;
-      if (j == nt[d]) {
-        tgt[d][j] = i; w[d][j] = dw[d][j] = 0.0;
-        for (int a = 0; a < 3; a++) sc[d][j][a] = dsc[d][j][a] = 0.0;
-        nt[d]++;
-      }
-      w[d][j] += ax.S[k];
-      dw[d][j] += ax.dS[k];
-      for (int a = 0; a < nd; a++) {
-        const double s = (f >= 0 && (fc.fixMask[f] & (1u << a))) ? -1.0 : 1.0;
-        odd = odd || s < 0.0;
-        sc[d][j][a] += s * ax.S[k];
-        dsc[d][j][a] += s * ax.dS[k];
-      }
-    }
-  }
-  const int nz = (nd == 3) ? nt[2] : 1;
-  for (int kz = 0; kz < nz; kz++)
-    for (int ky = 0; ky < nt[1]; ky++)
-      for (int kx = 0; kx < nt[0]; kx++) {
-        const int kk[3] = {kx, ky, kz};
-        int ijk[3] = {tgt[0][kx], tgt[1][ky], (nd == 3) ? tgt[2][kz] : 0};
-        oNode.push_back(g.extId(ijk));
-        double W = 1.0;
-        for (int d = 0; d < nd; d++) W *= w[d][kk[d]];
-        oW.push_back(W);
-        for (int e = 0; e < nd; e++) {
-          double gW = dw[e][kk[e]];
-          for (int d = 0; d < nd; d++) if (d != e) gW *= w[d][kk[d]];
-          odW.push_back(gW);
-        }
-        if (odd) {
-          for (int a = 0; a < nd; a++) {
-            double S = 1.0;
-            for (int d = 0; d < nd; d++) S *= sc[d][kk[d]][a];
-            oSc.push_back(S);
-          }
-          for (int a = 0; a < nd; a++)
-            for (int e = 0; e < nd; e++) {
-              double gS = dsc[e][kk[e]][a];
-              for (int d = 0; d < nd; d++) if (d != e) gS *= sc[d][kk[d]][a];
-              odSc.push_back(gS);
-            }
-        }
-      }
-  return odd;
-}
-
 }  // namespace mf_detail
 
 // --------------------------------------------------------------------------- //
@@ -429,9 +355,9 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   std::vector<char> oddP(N, 0);
 
   if (useXferPar && N >= 2) {
-    // WP-298: threaded foldedSupportOddOnly / particleSupport per particle block, concatenated in
-    // ascending block order -> bit-identical arrays to serial at every thread count (TSan-clean).
-    // Odd-fold arrays (blkSc/blkdSc, rawSc/rawdSc) store ONLY odd-fold particles (B1).
+    // WP-298: threaded foldedSupport(wantSc=false) / particleSupport per particle block,
+    // concatenated in ascending block order -> bit-identical arrays to serial at every thread count.
+    // Odd-fold arrays (blkSc/blkdSc, rawSc/rawdSc) store ONLY odd-fold particles.
     const int nbS = mfBlocksFor(N);
     std::vector<std::vector<long>>   blkNode(nbS);
     std::vector<std::vector<double>> blkW(nbS), blkdW(nbS), blkSc(nbS), blkdSc(nbS);
@@ -445,8 +371,9 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       for (int p = (int)lo; p < (int)hi; p++) {
         const size_t n0 = blkNode[b].size();
         if (bspl) {
-          oddP[p] = mf_detail::foldedSupportOddOnly(grid, par.basis, fc, &P.x[nd * p], &P.lp[nd * p],
-                                                    blkNode[b], blkW[b], blkdW[b], blkSc[b], blkdSc[b]) ? 1 : 0;
+          oddP[p] = foldedSupport(grid, par.basis, fc, &P.x[nd * p], &P.lp[nd * p],
+                                  blkNode[b], blkW[b], blkdW[b], blkSc[b], blkdSc[b],
+                                  /*wantSc=*/false) ? 1 : 0;
         } else {
           particleSupport(grid, par.basis, &P.x[nd * p], &P.lp[nd * p],
                           blkNode[b], blkW[b], blkdW[b]);
@@ -499,8 +426,8 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     for (int p = 0; p < N; p++) {
       if (bspl) {
         const long oddStart = (long)(rawSc.size() / (size_t)nd);
-        if (mf_detail::foldedSupportOddOnly(grid, par.basis, fc, &P.x[nd * p], &P.lp[nd * p],
-                                            rawNode, rawW, rawdW, rawSc, rawdSc)) {
+        if (foldedSupport(grid, par.basis, fc, &P.x[nd * p], &P.lp[nd * p],
+                          rawNode, rawW, rawdW, rawSc, rawdSc, /*wantSc=*/false)) {
           oddP[p] = 1;
           rawOddOff[p] = oddStart;
         }
