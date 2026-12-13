@@ -106,6 +106,31 @@ job ids or "resume here" notes. Something learned that must not be
 rediscovered graduates from an issue into a ledger quirk or a lint rule.
 Protocol, labels and templates: [Ladruno_internal/ISSUES.md](Ladruno_internal/ISSUES.md).
 
+## Waiting for CI — once, never poll
+
+Every wake-up re-reads the whole conversation, so in a long session each poll
+costs as much as a full turn. A 2026-12-13 usage audit found that CI waiting
+took about 7–10% of session usage, mostly through polling loops.
+
+- Read CI with the app's `ccd_pr` tools (`get_status`; `bind_pr` if the PR is
+  not listed). Turn on the PR's Auto-fix monitor where the app offers it: it
+  wakes the session only on a failure, a conflict or a review comment.
+- No `sleep`, no `for`/`until`/`while` loops over `gh pr checks`,
+  `gh pr view` or `gh run view`, and no repeated foreground checks.
+- When the next step needs green, start **one** background watch on the
+  actual Zone-A run, never `gh pr checks --watch`, which can exit before
+  Zone-A registers:
+  `RID=$(gh run list --commit <head-sha> --workflow ladruno.yml --limit 1 --json databaseId -q '.[0].databaseId'); gh run watch $RID --exit-status >/dev/null 2>&1; gh run view $RID --json conclusion`
+  (`run_in_background`). `--commit` pins the run to the head you pushed; an
+  empty `RID` means the run has not registered yet, so read `get_status`
+  later rather than looping. Start no second watch while one runs. A long local
+  build or test is the same: one background command, never `sleep N; cat <log>`.
+- A turn may end while every open PR has its monitor on or one watch running.
+  Never end a turn with a PR that nothing is watching. Check once at the start
+  of the next turn.
+- Past about 300k tokens of context, if only CI and landing remain, post the
+  handoff and leave the landing to a fresh session.
+
 ## Splash-banner feature list — keep it in sync
 
 The splash banner prints an active-feature list under the LADRUNO ASCII art.
