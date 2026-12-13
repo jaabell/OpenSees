@@ -553,10 +553,10 @@ def test_r28_threaded_trial_refusal_lowest_index():
     n_high = min(8, hw)
     if n_high < 2:
         return
-    repo = str(REPO)
+    bin_dir = str(BIN_DIR)
     script = f"""
 import sys, os
-sys.path.insert(0, os.path.join({repo!r}, 'dist', 'bin'))
+sys.path.insert(0, {bin_dir!r})
 import opensees as ops
 nt = int(sys.argv[1])
 ops.wipe()
@@ -582,9 +582,12 @@ except Exception:
     rc = -1
 print('RC=', rc, flush=True)
 """
+    env = os.environ.copy()
+    prev_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{bin_dir}{os.pathsep}{prev_pp}" if prev_pp else bin_dir
     outs = {}
     for nt in (1, n_high):
-        p = subprocess.run([sys.executable, "-c", script, str(nt)], capture_output=True, text=True, check=False)
+        p = subprocess.run([sys.executable, "-c", script, str(nt)], capture_output=True, text=True, check=False, env=env)
         combined = p.stdout + "\n" + p.stderr
         assert "RC= -1" in combined, f"Expected failure at {nt}T, got:\n{combined}"
         err_lines = [ln.strip() for ln in combined.splitlines() if "ERROR mpm analyze (matrixFree)" in ln]
