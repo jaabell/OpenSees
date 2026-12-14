@@ -28,7 +28,7 @@
 
 //null constructor
 DruckerPrager3D ::  DruckerPrager3D( ) : 
-DruckerPrager( )
+DruckerPrager(ND_TAG_DruckerPrager3D)   // Ladruno WP-301: was DruckerPrager(), class tag 0 after a broker restore
 {  }
 
 
