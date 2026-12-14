@@ -3054,9 +3054,12 @@ LadrunoSANISAND::sendSelf(int commitTag, Channel &theChannel)
     // stress (:2764-2765) or its converged sub-step's nCe (:3066). mCe is what
     // getInitialTangent() hands out (mode F's criticalTimeStep) and what the next
     // integrate()'s loading-reversal test reads. The two cumulative censuses cross for
-    // the WP-127 reason. The dual's Valid/Capped/Pending do NOT: they describe the last
-    // update's record (mCepDual, mLadrunoDualRec; WP-279 transient), rewritten by the
-    // next update before anything reads them.
+    // the WP-127 reason. The dual's RECORD does not (mCepDual, mLadrunoDualRec, Valid,
+    // Capped: WP-279 transient, ~1.1 kB a point): a received point never holds an owed
+    // record. But the flags that the NEXT update's census reads do cross (LWX_DFLAGS):
+    // an owed record or an unread eager pass is retired AT the restore (census [9] /
+    // [11], what ladrunoDualBeginUpdate would count one update later), and the two
+    // read flags (the adaptive strategy's eager decision) are restored verbatim.
     // LADRUNO_SANISAND_WIRE_EXT=0 omits it on a DATASTORE only, so a test can write the
     // pre-WP-301 record; a stream channel always carries it (recvSelf reads it there).
     const char *ext = std::getenv("LADRUNO_SANISAND_WIRE_EXT");               // Ladruno WP-301
@@ -3072,6 +3075,10 @@ LadrunoSANISAND::sendSelf(int commitTag, Channel &theChannel)
     ladrunoExt(LWX_COMMIT + 2) = mLadrunoCommitDAlphaIn;
     for (int i = 0; i < LDUAL_STATS_N; i++)
         ladrunoExt(LWX_DSTATS + i) = mLadrunoDualStats[i];
+    ladrunoExt(LWX_DFLAGS + 0) = (double)mLadrunoDualPending;
+    ladrunoExt(LWX_DFLAGS + 1) = mLadrunoDualEagerUnread ? 1.0 : 0.0;
+    ladrunoExt(LWX_DFLAGS + 2) = mLadrunoDualReadSinceUpdate ? 1.0 : 0.0;
+    ladrunoExt(LWX_DFLAGS + 3) = mLadrunoDualReadThisStep ? 1.0 : 0.0;
     res = theChannel.sendVector(this->getDbTag(), commitTag, ladrunoExt);
     if (res < 0) {
         opserr << "WARNING: LadrunoSANISAND::sendSelf - failed to send the WP-301 extension"
@@ -3291,6 +3298,16 @@ LadrunoSANISAND::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker &
             mLadrunoCommitDAlphaIn = ladrunoExt(LWX_COMMIT + 2);
             for (int i = 0; i < LDUAL_STATS_N; i++)
                 mLadrunoDualStats[i] = ladrunoExt(LWX_DSTATS + i);
+            // The sender's owed record / unread eager pass is not carried: the restore
+            // retires it, counted as ladrunoDualDrop / ladrunoDualBeginUpdate count it.
+            if (ladrunoExt(LWX_DFLAGS + 0) != 0.0)
+                mLadrunoDualStats[9] += 1.0;
+            if (ladrunoExt(LWX_DFLAGS + 1) != 0.0)
+                mLadrunoDualStats[11] += 1.0;
+            mLadrunoDualPending = 0;
+            mLadrunoDualEagerUnread = false;
+            mLadrunoDualReadSinceUpdate = (ladrunoExt(LWX_DFLAGS + 2) != 0.0);
+            mLadrunoDualReadThisStep    = (ladrunoExt(LWX_DFLAGS + 3) != 0.0);
         } else if (!theChannel.isDatastore()) {
             opserr << "WARNING: LadrunoSANISAND::recvSelf - the WP-301 extension did not arrive"
                    << " on a stream channel (the sender is another build)" << endln;

@@ -23,5 +23,5 @@ SEPARATE extension Vector (`LWX_*`, its own tag 301.1, a size unlike 97 and `LWI
 datastore keys vectors by size). `recvSelf` tries it last; a record without it restores the
 pre-WP-301 way, with no refusal. **A pre-WP-301 restore prints**
 `FileDatastore::recvVector() - failed` once per SANISAND point (and FileDatastore creates an
-empty `<db>.VECs.52.<commitTag>` file): that line is the expected miss, not an error. Growing
+empty `<db>.VECs.56.<commitTag>` file): that line is the expected miss, not an error. Growing
 the LWIRE block instead (WP-151, WP-272) refuses every older database.

@@ -703,7 +703,9 @@ class LadrunoSANISAND : public ManzariDafalias
         LWX_CE     = 1,                          // mCe, 36 entries row by row
         LWX_COMMIT = LWX_CE + 36,                // commitStats (WP-153): 3
         LWX_DSTATS = LWX_COMMIT + 3,             // mLadrunoDualStats: LDUAL_STATS_N
-        LWX_SIZE   = LWX_DSTATS + LDUAL_STATS_N
+        LWX_DFLAGS = LWX_DSTATS + LDUAL_STATS_N, // dual record flags: Pending, EagerUnread,
+                                                 // ReadSinceUpdate, ReadThisStep (4)
+        LWX_SIZE   = LWX_DFLAGS + 4
     };
     static_assert(LWX_SIZE != 97 && LWX_SIZE != LWIRE_SIZE,
                   "LadrunoSANISAND WP-301 extension Vector must differ in size from "
