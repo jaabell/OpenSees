@@ -451,13 +451,22 @@ def test_r9_2_r7_b3c_parallel_numberers_memcmp(numberer, tmp_path):
         deck = wd / "deck.tcl"
         deck.write_text(_MP_DECK % {"numberer": numberer}, encoding="utf-8")
         env = dict(os.environ)
+        env["LADRUNO_OPENSEES_QUIET"] = "1"
         env["LADRUNO_BULK_GRAPH"] = "1" if bulk_on else "0"
+        env["PATH"] = str(Path(MPIEXEC).parent) + os.pathsep + env.get("PATH", "")
+        if "TCL_LIBRARY" not in env:
+            tcl_lib = REPO / "dist" / "lib" / "tcl8.6"
+            if tcl_lib.exists():
+                env["TCL_LIBRARY"] = str(tcl_lib)
         if dump_prefix is not None:
             env["LADRUNO_DUMP_GRAPH"] = str(dump_prefix)
         else:
             env.pop("LADRUNO_DUMP_GRAPH", None)
-        cmd = [MPIEXEC, "-n", str(np_ranks), MP_EXE, str(deck)]
-        proc = subprocess.run(cmd, cwd=wd, env=env, capture_output=True, text=True, timeout=120)
+        cmd = [MPIEXEC, "-n", str(np_ranks), MP_EXE, deck.name]
+        proc = subprocess.run(
+            cmd, stdin=subprocess.DEVNULL, cwd=wd, env=env,
+            capture_output=True, text=True, timeout=120,
+        )
         assert proc.returncode == 0, f"MP failed ({proc.returncode}):\n{proc.stdout}\n{proc.stderr}"
         return wd
 
