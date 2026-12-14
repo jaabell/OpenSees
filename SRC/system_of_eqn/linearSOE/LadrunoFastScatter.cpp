@@ -28,6 +28,7 @@
 // Ladruno WP-260f2 (Contract #4, ADR-260 §4.5): LadrunoFastScatter.
 
 #include <LadrunoFastScatter.h>
+#include <LadrunoProfiler.h>
 #include <LadrunoThreads.h>
 #include <LinearSOE.h>
 #include <AnalysisModel.h>
@@ -35,6 +36,8 @@
 #include <FE_EleIter.h>
 #include <ID.h>
 
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
@@ -43,13 +46,27 @@
 namespace {
 
 struct FastScatterConfig {
-  bool enabled;
-  bool forceCollision;
+  bool   enabled;
+  bool   forceCollision;
+  bool   stats;
+  size_t maxPoolBytes;
   FastScatterConfig() {
     const char *e = std::getenv("LADRUNO_FAST_SCATTER");
     enabled = !(e != nullptr && e[0] == '0' && e[1] == '\0');
     const char *fc = std::getenv("LADRUNO_FAST_SCATTER_FORCE_COLLISION");
     forceCollision = (fc != nullptr && fc[0] == '1' && fc[1] == '\0');
+    const char *st = std::getenv("LADRUNO_FAST_SCATTER_STATS");
+    stats = (st != nullptr && st[0] == '1' && st[1] == '\0');
+    // Default 256 MB cap protects huge unstructured meshes (R9-1); 0 = unlimited.
+    size_t mb = 256;
+    const char *cap = std::getenv("LADRUNO_FAST_SCATTER_MAX_MB");
+    if (cap != nullptr && cap[0] != '\0') {
+      char *endp = nullptr;
+      unsigned long long v = std::strtoull(cap, &endp, 10);
+      if (endp != cap)
+        mb = static_cast<size_t>(v);
+    }
+    maxPoolBytes = mb * (size_t(1024) * size_t(1024));
   }
 };
 
@@ -132,7 +149,11 @@ ladrunoGetFastScatterPlan(AnalysisModel *theModel, const LinearSOE *theSOE)
 
   LadrunoFastScatterPlan &plan = g_fastScatterPlan;
   if (plan.soe == theSOE && plan.model == theModel && plan.generation == gen)
-    return &plan;
+    return plan.capped ? nullptr : &plan;
+
+  OPS_PROFILE_SCOPE("fastScatter.build");
+  const auto t0 = g_fastScatterCfg.stats ? std::chrono::steady_clock::now()
+                                         : std::chrono::steady_clock::time_point{};
 
   plan.clear();
   plan.soe = theSOE;
@@ -162,6 +183,7 @@ ladrunoGetFastScatterPlan(AnalysisModel *theModel, const LinearSOE *theSOE)
 
   size_t totalMapEntries = 0;
   const bool forceCol = g_fastScatterCfg.forceCollision;
+  const size_t maxBytes = g_fastScatterCfg.maxPoolBytes;
 
   for (size_t idx = 0; idx < nFE; ++idx) {
     const ID &id = plan.fes[idx]->getID();
@@ -203,6 +225,25 @@ ladrunoGetFastScatterPlan(AnalysisModel *theModel, const LinearSOE *theSOE)
       totalMapEntries += static_cast<size_t>(nr) * static_cast<size_t>(nr);
       bucket.push_back(u);
       plan.feStencilIdx[idx] = u;
+      if (maxBytes > 0 && totalMapEntries * sizeof(int32_t) > maxBytes) {
+        // Exceeded LADRUNO_FAST_SCATTER_MAX_MB (R9-1): release tables and cache
+        // capped=true for this (soe, model, gen) so subsequent calls fall back to addA in O(1).
+        const int nUniqueSoFar = static_cast<int>(plan.uniqueNr.size());
+        plan.fes.clear();
+        plan.feStencilIdx.clear();
+        plan.uniqueNr.clear();
+        plan.uniqueMapOff.clear();
+        plan.mapPool.clear();
+        plan.capped = true;
+        if (g_fastScatterCfg.stats) {
+          const double ms = std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - t0).count();
+          std::fprintf(stderr,
+              "fastScatter: nFE=%zu nUnique>=%d mapPoolBytes>=%zu buildMs=%.3f capped=1\n",
+              nFE, nUniqueSoFar, totalMapEntries * sizeof(int32_t), ms);
+        }
+        return nullptr;
+      }
     }
   }
 
@@ -224,6 +265,14 @@ ladrunoGetFastScatterPlan(AnalysisModel *theModel, const LinearSOE *theSOE)
       for (int u = 0; u < nUnique; ++u)
         fillStencilBody(u, &ctx);
     }
+  }
+
+  if (g_fastScatterCfg.stats) {
+    const double ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - t0).count();
+    std::fprintf(stderr,
+        "fastScatter: nFE=%zu nUnique=%d mapPoolBytes=%zu buildMs=%.3f capped=0\n",
+        nFE, nUnique, totalMapEntries * sizeof(int32_t), ms);
   }
 
   return &plan;

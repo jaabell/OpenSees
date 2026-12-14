@@ -48,6 +48,7 @@ struct LadrunoFastScatterPlan {
   const LinearSOE     *soe        = nullptr;
   const AnalysisModel *model      = nullptr;
   uint64_t             generation = 0;
+  bool                 capped     = false; // true if mapPool exceeded LADRUNO_FAST_SCATTER_MAX_MB
 
   std::vector<FE_Element *> fes;           // exact AnalysisModel::getFEs() order
   std::vector<int32_t>      feStencilIdx;  // per-FE index into unique tables (-1 if nr==0)
@@ -69,6 +70,7 @@ struct LadrunoFastScatterPlan {
     soe = nullptr;
     model = nullptr;
     generation = 0;
+    capped = false;
     fes.clear();
     feStencilIdx.clear();
     uniqueNr.clear();

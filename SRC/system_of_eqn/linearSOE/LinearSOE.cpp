@@ -79,7 +79,8 @@ int
 LinearSOE::setSize(Graph &theGraph)
 {
   int res = this->doSetSize(theGraph);
-  patternGeneration_ = g_ladrunoPatternGen.fetch_add(1, std::memory_order_relaxed);
+  if (res >= 0)
+    patternGeneration_ = g_ladrunoPatternGen.fetch_add(1, std::memory_order_relaxed);
   return res;
 }
 
