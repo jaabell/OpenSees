@@ -770,9 +770,10 @@ public:
 
             int ref = ia, inc = ib, refFaceId = faceA, incFaceId = 250;
             double n[3] = {0.0, 0.0, 1.0};
-            double manPts[4][3];
-            double manPen[4];
-            int manIds[4];
+            double manPts[16][3];
+            double manPen[16];
+            int manIds[16];
+            double manW[16];
             int nMan = 0;
 
             if (!useEdgeEdge) {
@@ -854,129 +855,125 @@ public:
                 const int rAnchor = bRef.faceVerts[static_cast<size_t>(rOff0)];
                 const double refOff = dot3(&vwRef[3 * rAnchor], n);
 
-                // Collect penetrating points (sd < 0), deduplicate, reduce to <= 4
-                double candPts[16][3];
-                double candPen[16];
-                int candIds[16];
-                int nCand = 0;
+                // Deduplicate adjacent coincident vertices on the FULL clipped polygon
+                // (before sd < 0 filtering) and assign exact dual-area vertex weights
+                // w_k = (A_{k-1} + A_k) / (2 * A_P) (R5-2 / R4-2 3D / R4-3 / R4-8c):
+                //   1) sum w_k = 1 -> flat contact recovers exact kn_face
+                //   2) sum w_k * v_k_perp = centroid(P) -> zero spurious torque at ALL yaw angles
+                //   3) w_k depends only on the full overlap polygon P (not on how many
+                //      vertices have sd < 0) -> C0 continuous force across 1..16 points,
+                //      eliminating the >4-point force jump and 1..15 deg centroid offset.
+                double polyPts[16][3];
+                double polySd[16];
+                int polyIds[16];
+                int mPoly = 0;
                 for (int k = 0; k < nPoly; ++k) {
                     const double sd = dot3(clipped[k], n) - refOff;
-                    if (sd < 0.0) {
-                        bool dup = false;
-                        for (int qk = 0; qk < nCand; ++qk) {
-                            const double dx = clipped[k][0] - candPts[qk][0];
-                            const double dy = clipped[k][1] - candPts[qk][1];
-                            const double dz = clipped[k][2] - candPts[qk][2];
-                            if (dx * dx + dy * dy + dz * dz < 1.0e-16) {
-                                if (-sd > candPen[qk]) {
-                                    candPen[qk] = -sd;
-                                    candIds[qk] = clippedFeat[k];
-                                }
-                                dup = true;
-                                break;
+                    if (mPoly > 0) {
+                        const double dx = clipped[k][0] - polyPts[mPoly - 1][0];
+                        const double dy = clipped[k][1] - polyPts[mPoly - 1][1];
+                        const double dz = clipped[k][2] - polyPts[mPoly - 1][2];
+                        if (dx * dx + dy * dy + dz * dz < 1.0e-16) {
+                            if (sd < polySd[mPoly - 1]) {
+                                polySd[mPoly - 1] = sd;
+                                polyIds[mPoly - 1] = clippedFeat[k];
                             }
+                            continue;
                         }
-                        if (!dup && nCand < 16) {
-                            candPts[nCand][0] = clipped[k][0];
-                            candPts[nCand][1] = clipped[k][1];
-                            candPts[nCand][2] = clipped[k][2];
-                            candPen[nCand] = -sd;
-                            candIds[nCand] = clippedFeat[k];
-                            ++nCand;
-                        }
+                    }
+                    if (mPoly < 16) {
+                        polyPts[mPoly][0] = clipped[k][0];
+                        polyPts[mPoly][1] = clipped[k][1];
+                        polyPts[mPoly][2] = clipped[k][2];
+                        polySd[mPoly] = sd;
+                        polyIds[mPoly] = clippedFeat[k];
+                        ++mPoly;
                     }
                 }
-                if (nCand <= 4) {
-                    for (int k = 0; k < nCand; ++k) {
-                        manPts[k][0] = candPts[k][0];
-                        manPts[k][1] = candPts[k][1];
-                        manPts[k][2] = candPts[k][2];
-                        manPen[k] = candPen[k];
-                        manIds[k] = candIds[k];
+                if (mPoly > 1) {
+                    const double dx = polyPts[mPoly - 1][0] - polyPts[0][0];
+                    const double dy = polyPts[mPoly - 1][1] - polyPts[0][1];
+                    const double dz = polyPts[mPoly - 1][2] - polyPts[0][2];
+                    if (dx * dx + dy * dy + dz * dz < 1.0e-16) {
+                        if (polySd[mPoly - 1] < polySd[0]) {
+                            polySd[0] = polySd[mPoly - 1];
+                            polyIds[0] = polyIds[mPoly - 1];
+                        }
+                        --mPoly;
                     }
-                    nMan = nCand;
+                }
+
+                double polyW[16];
+                double totalA2 = 0.0;
+                double cP[3] = {0.0, 0.0, 0.0};
+                if (mPoly >= 3) {
+                    for (int k = 1; k + 1 < mPoly; ++k) {
+                        const double e1[3] = {
+                            polyPts[k][0] - polyPts[0][0],
+                            polyPts[k][1] - polyPts[0][1],
+                            polyPts[k][2] - polyPts[0][2]};
+                        const double e2[3] = {
+                            polyPts[k + 1][0] - polyPts[0][0],
+                            polyPts[k + 1][1] - polyPts[0][1],
+                            polyPts[k + 1][2] - polyPts[0][2]};
+                        double cx[3];
+                        cross3(e1, e2, cx);
+                        const double a2 = dot3(cx, n);
+                        totalA2 += a2;
+                        cP[0] += a2 * (polyPts[0][0] + polyPts[k][0] + polyPts[k + 1][0]);
+                        cP[1] += a2 * (polyPts[0][1] + polyPts[k][1] + polyPts[k + 1][1]);
+                        cP[2] += a2 * (polyPts[0][2] + polyPts[k][2] + polyPts[k + 1][2]);
+                    }
+                }
+                if (mPoly >= 3 && std::fabs(totalA2) > 1.0e-14) {
+                    const double inv3A = 1.0 / (3.0 * totalA2);
+                    cP[0] *= inv3A;
+                    cP[1] *= inv3A;
+                    cP[2] *= inv3A;
+                    const double orient = (totalA2 >= 0.0) ? 1.0 : -1.0;
+                    double triA[16];
+                    double sumTri = 0.0;
+                    for (int k = 0; k < mPoly; ++k) {
+                        const int knxt = (k + 1) % mPoly;
+                        const double v0[3] = {
+                            polyPts[k][0] - cP[0],
+                            polyPts[k][1] - cP[1],
+                            polyPts[k][2] - cP[2]};
+                        const double v1[3] = {
+                            polyPts[knxt][0] - cP[0],
+                            polyPts[knxt][1] - cP[1],
+                            polyPts[knxt][2] - cP[2]};
+                        double cx[3];
+                        cross3(v0, v1, cx);
+                        const double ak = std::max(0.0, orient * dot3(cx, n));
+                        triA[k] = ak;
+                        sumTri += ak;
+                    }
+                    if (sumTri > 1.0e-14) {
+                        const double inv2Sum = 0.5 / sumTri;
+                        for (int k = 0; k < mPoly; ++k) {
+                            const int kprv = (k + mPoly - 1) % mPoly;
+                            polyW[k] = (triA[kprv] + triA[k]) * inv2Sum;
+                        }
+                    } else {
+                        const double wu = 1.0 / static_cast<double>(std::max(mPoly, 4));
+                        for (int k = 0; k < mPoly; ++k) polyW[k] = wu;
+                    }
                 } else {
-                    // Bullet/PhysX 4-point max-area manifold reduction (R4-3):
-                    //   1) i0: deepest point
-                    //   2) i1: farthest from i0 in contact plane (antipodal on symmetric patch)
-                    //   3) i2: max positive signed triangle area (i0, i1, k) along n
-                    //   4) i3: max negative signed triangle area (opposite side of i0->i1),
-                    //          breaking ties by max distance from i2 to preserve antipodal symmetry
-                    int i0 = 0;
-                    for (int k = 1; k < nCand; ++k) {
-                        if (candPen[k] > candPen[i0] + 1.0e-12) i0 = k;
+                    const double wu = 1.0 / static_cast<double>(std::max(mPoly, 4));
+                    for (int k = 0; k < mPoly; ++k) polyW[k] = wu;
+                }
+
+                for (int k = 0; k < mPoly; ++k) {
+                    if (polySd[k] < 0.0) {
+                        manPts[nMan][0] = polyPts[k][0];
+                        manPts[nMan][1] = polyPts[k][1];
+                        manPts[nMan][2] = polyPts[k][2];
+                        manPen[nMan] = -polySd[k];
+                        manIds[nMan] = polyIds[k];
+                        manW[nMan] = polyW[k];
+                        ++nMan;
                     }
-                    int i1 = (i0 == 0) ? 1 : 0;
-                    double bestD1 = -1.0;
-                    for (int k = 0; k < nCand; ++k) {
-                        if (k == i0) continue;
-                        const double dv[3] = {
-                            candPts[k][0] - candPts[i0][0],
-                            candPts[k][1] - candPts[i0][1],
-                            candPts[k][2] - candPts[i0][2]};
-                        const double vn = dot3(dv, n);
-                        const double px = dv[0] - vn * n[0];
-                        const double py = dv[1] - vn * n[1];
-                        const double pz = dv[2] - vn * n[2];
-                        const double d2 = px * px + py * py + pz * pz;
-                        if (d2 > bestD1) {
-                            bestD1 = d2;
-                            i1 = k;
-                        }
-                    }
-                    const double chord[3] = {
-                        candPts[i1][0] - candPts[i0][0],
-                        candPts[i1][1] - candPts[i0][1],
-                        candPts[i1][2] - candPts[i0][2]};
-                    int i2 = -1;
-                    double bestPosArea = -1.0e300;
-                    for (int k = 0; k < nCand; ++k) {
-                        if (k == i0 || k == i1) continue;
-                        const double wk[3] = {
-                            candPts[k][0] - candPts[i0][0],
-                            candPts[k][1] - candPts[i0][1],
-                            candPts[k][2] - candPts[i0][2]};
-                        double cx[3];
-                        cross3(chord, wk, cx);
-                        const double sa = dot3(cx, n);
-                        if (sa > bestPosArea) {
-                            bestPosArea = sa;
-                            i2 = k;
-                        }
-                    }
-                    int i3 = -1;
-                    double bestNegArea = 1.0e300;
-                    double bestDist2 = -1.0;
-                    for (int k = 0; k < nCand; ++k) {
-                        if (k == i0 || k == i1 || k == i2) continue;
-                        const double wk[3] = {
-                            candPts[k][0] - candPts[i0][0],
-                            candPts[k][1] - candPts[i0][1],
-                            candPts[k][2] - candPts[i0][2]};
-                        double cx[3];
-                        cross3(chord, wk, cx);
-                        const double sa = dot3(cx, n);
-                        const double d2x = candPts[k][0] - candPts[i2][0];
-                        const double d2y = candPts[k][1] - candPts[i2][1];
-                        const double d2z = candPts[k][2] - candPts[i2][2];
-                        const double dist2 = d2x * d2x + d2y * d2y + d2z * d2z;
-                        if (sa < bestNegArea - 1.0e-12 ||
-                            (std::fabs(sa - bestNegArea) <= 1.0e-12 && dist2 > bestDist2)) {
-                            bestNegArea = sa;
-                            bestDist2 = dist2;
-                            i3 = k;
-                        }
-                    }
-                    const int picked[4] = {i0, i1, i2, i3};
-                    for (int k = 0; k < 4; ++k) {
-                        const int idx = picked[k];
-                        manPts[k][0] = candPts[idx][0];
-                        manPts[k][1] = candPts[idx][1];
-                        manPts[k][2] = candPts[idx][2];
-                        manPen[k] = candPen[idx];
-                        manIds[k] = candIds[idx];
-                    }
-                    nMan = 4;
                 }
             } else {
                 // Edge-edge contact: normal points from ref (A) -> inc (B)
@@ -1018,6 +1015,7 @@ public:
                 manPts[0][2] = 0.5 * (pA[2] + pB[2]);
                 manPen[0] = -sepEdge;
                 manIds[0] = 0x20000 | ((eIdxA & 0xFF) << 8) | (eIdxB & 0xFF);
+                manW[0] = 0.25;
                 nMan = 1;
             }
 
@@ -1070,10 +1068,9 @@ public:
                             crushOffset = itOff->second.offset;
                         }
                     } else {
+                        // Misaligned normal (>60 deg): ignore crush offset for this face
+                        // (R4-5) without erasing the entry (N2) — erased only on full separation.
                         crushOffset = 0.0;
-                        if (commit) {
-                            pairCrushOffset.erase(itOff);
-                        }
                     }
                 }
             }
@@ -1096,11 +1093,8 @@ public:
             const double Emin = std::min(bInc.E_contact, bRef.E_contact);
             const double Gmin = std::min(bInc.G_contact, bRef.G_contact);
             const double Lmin = std::min(bInc.charLen, bRef.charLen);
-            // Fixed per-slot stiffness (kn_face / 4) eliminates R4-2 / R4-8c
-            // discontinuity when manifold point count varies (1..4); flat 4-point
-            // cube-cube contact recovers exact total stiffness kn_face.
-            const double kn = 0.25 * Emin * params.nf * Lmin;
-            const double ks = 0.25 * Gmin * params.sf * Lmin;
+            const double knFace = Emin * params.nf * Lmin;
+            const double ksFace = Gmin * params.sf * Lmin;
             const double mu = std::min(bInc.mu_contact, bRef.mu_contact);
             const double nReb = std::max(bInc.rebound_n, bRef.rebound_n);
             const double mEff = (bInc.mass * bRef.mass) / (bInc.mass + bRef.mass);
@@ -1108,6 +1102,9 @@ public:
             for (int mp = 0; mp < nMan; ++mp) {
                 const double delta = manPen[mp] - crushOffset;
                 if (delta <= 0.0) continue;
+                const double kn = manW[mp] * knFace;
+                const double ks = manW[mp] * ksFace;
+                if (kn <= 0.0) continue;
 
                 const double* p = manPts[mp];
                 const uint64_t key = packSlotKey3D(inc, manIds[mp], ref, refFaceId);

@@ -308,8 +308,9 @@ def test_mode_f_3d_rc_frame_column_removal_collapse_and_contract2(tmp_path):
 
     wing_tip_disp = np.asarray(ops.aem("blockData", "disp", c2b[(5, 3, 4)]), dtype=float)
     assert wing_tip_disp[2] < -1.0, f"Expected 3D wing tip to fall > 1.0 m, got uz={wing_tip_disp[2]:.3f}"
-    # Out-of-plane 3D torsional/biaxial rotation must be non-trivial
-    assert abs(wing_tip_disp[3]) > 0.05 or abs(wing_tip_disp[4]) > 0.05
+    # Wing tip tumbles in 3D and settles on Z=0 with substantial yaw (|rot| > 0.2 rad);
+    # mid-collapse biaxial/torsional tumble (rx, ry) is verified on the recorded trajectory below.
+    assert float(np.linalg.norm(wing_tip_disp[3:6])) > 0.20
 
     gw = float(ops.aem("info", "gravityWork"))
     er = float(ops.aem("info", "energyResidual"))
@@ -322,6 +323,11 @@ def test_mode_f_3d_rc_frame_column_removal_collapse_and_contract2(tmp_path):
     import h5py
     with h5py.File(out_path, "r") as f:
         rb = f["MODEL_STAGE[0]/RESULTS/ON_AEM_BLOCKS"]
+        disp_hist = np.asarray(rb["DISPLACEMENT"][...], dtype=float)
+        wt_hist = disp_hist[:, c2b[(5, 3, 4)], :]
+        # Genuine 3D biaxial + torsional tumble during collapse before flat ground settlement
+        assert float(np.max(np.abs(wt_hist[:, 3]))) > 0.05
+        assert float(np.max(np.abs(wt_hist[:, 4]))) > 0.50
         en = np.asarray(rb["ENERGY"][...], dtype=float)
         eb = np.asarray(rb["ENERGY_BALANCE"][...], dtype=float)
         # (kinetic - initialKE) + internal + contactWork + dampingWork + removedEnergy - gravityWork == residual
@@ -369,10 +375,11 @@ def test_mode_f_3d_partial_rotational_fixity_conserves_energy():
     ops.wipe()
 
 
-@pytest.mark.parametrize("yaw_deg", [30.0, 45.0])
+@pytest.mark.parametrize("yaw_deg", [1.0, 5.0, 10.0, 15.0, 30.0, 45.0])
 def test_mode_f_3d_yawed_cube_drop_centered_manifold(yaw_deg: float):
-    """R4-3 regression: 30 deg and 45 deg yawed cube-on-cube face drop uses
-    max-area 4-point reduction so contact stays centered with zero wobble."""
+    """R5-2 / R4-3 regression: 1, 5, 10, 15, 30, and 45 deg yawed cube-on-cube face
+    drops use exact dual-area full-polygon weighting so contact stays centered with
+    zero spurious wobble at every yaw angle."""
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 6)
     b = 0.4
@@ -401,8 +408,8 @@ def test_mode_f_3d_yawed_cube_drop_centered_manifold(yaw_deg: float):
     assert ops.aem("analyze", 9000, dt) == 0  # 0.18 s (through impact + rebound)
     vel = np.asarray(ops.aem("blockData", "vel", 1), dtype=float)
     w_xy = math.hypot(float(vel[3]), float(vel[4]))
-    assert int(ops.aem("info", "peakContacts")) == 4
-    assert w_xy < 1.0e-10, f"R4-3 yaw={yaw_deg} deg induced wobble |w_xy|={w_xy:.3e}"
+    assert int(ops.aem("info", "peakContacts")) == 8
+    assert w_xy < 1.0e-10, f"R5-2/R4-3 yaw={yaw_deg} deg induced wobble |w_xy|={w_xy:.3e}"
     ops.wipe()
 
 

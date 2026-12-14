@@ -1347,3 +1347,157 @@ def test_mode_f_2d_crush_offset_ref_flip_no_energy_spike():
     e_scale = max(abs(gw), abs(ke), 100.0)
     assert abs(er) / e_scale < 0.01, f"R5-1 2D crush handoff energy spike: er={er:.3e}, gw={gw:.3e}, ke={ke:.3e}"
     ops.wipe()
+
+
+@pytest.mark.parametrize("n_reb", [1.0, 4.0])
+def test_mode_f_2d_analytic_two_block_impact_rebound(n_reb: float):
+    """R5-3 / R4-7 independent closed-form verification: a free block dropped from
+    height h0 onto a fixed identical block (2-point SAT face-on-face contact,
+    zero friction/damping) compared against the exact hand-derived Walton-Braun
+    solutions for peak penetration d_max, rebound height h1, and dissipated contact
+    work W_con."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    b = 0.4
+    T = 0.3
+    rho = 2400.0
+    E = 20.0e9
+    nf = 2.0e-3
+    g = 9.81
+    h0 = 0.05
+
+    m = rho * b * b * T
+    kn = E * nf * T
+    # Exact closed-form peak penetration from 0.5*kn*d^2 = m*g*(h0 + d)
+    mg_kn = (m * g) / kn
+    d_max_exact = mg_kn + math.sqrt(mg_kn * mg_kn + 2.0 * mg_kn * h0)
+    # Exact closed-form rebound height from unloading work (1/(2n))*kn*d_max^2 = m*g*(h1 + d_max)
+    h1_exact = (h0 - (n_reb - 1.0) * d_max_exact) / n_reb
+    w_con_exact = m * g * (h0 - h1_exact)
+
+    ops.aem(
+        "init", 1,
+        "-nf", nf, "-sf", 0.0,
+        "-visc", 0.0, "-stiffDamp", 0.0, "-massDamp", 0.0,
+        "-gravity", 0.0, -g,
+    )
+    ops.aem(
+        "block", 0, T, rho,
+        "-verts", 4, 0.0, 0.0, b, 0.0, b, b, 0.0, b,
+        "-E", E, "-G", 8.3e9, "-mu", 0.0, "-reboundN", n_reb,
+    )
+    ops.aem("fix", 0, 1, 1, 1)
+    y0_bot = b + h0
+    ops.aem(
+        "block", 1, T, rho,
+        "-verts", 4, 0.0, y0_bot, b, y0_bot, b, y0_bot + b, 0.0, y0_bot + b,
+        "-E", E, "-G", 8.3e9, "-mu", 0.0, "-reboundN", n_reb,
+    )
+
+    dt = 2.0e-5
+    y_min = h0
+    y_reb_max = -1.0
+    hit = False
+    for _ in range(250):  # 0.25 s total (drop ~0.101 s, rebound apex ~0.15-0.20 s)
+        assert ops.aem("analyze", 50, dt) == 0
+        uy = float(ops.aem("blockData", "disp", 1)[1])
+        gap = h0 + uy
+        if gap < y_min:
+            y_min = gap
+        if gap < 0.0:
+            hit = True
+        if hit and gap > y_reb_max:
+            y_reb_max = gap
+            if float(ops.aem("blockData", "vel", 1)[1]) < 0.0 and gap > 0.005:
+                break
+
+    d_max_num = -y_min
+    w_con_num = float(ops.aem("info", "contactWork"))
+    er = float(ops.aem("info", "energyResidual"))
+    assert hit and int(ops.aem("info", "peakContacts")) == 2
+    assert abs(d_max_num - d_max_exact) / d_max_exact < 5.0e-3
+    assert abs(y_reb_max - h1_exact) / max(h1_exact, 1e-6) < 5.0e-3
+    if n_reb > 1.0:
+        assert abs(w_con_num - w_con_exact) / w_con_exact < 5.0e-3
+    else:
+        assert abs(w_con_num) < 1.0e-3 * (m * g * h0)
+    assert abs(er) / (m * g * h0) < 1.0e-3
+    ops.wipe()
+
+
+def test_mode_f_2d_oracle_vs_cpp_trajectory_parity():
+    """R5-3 / R4-7 numeric parity: run a 3-block concrete cracking + separating +
+    ground-impacting trajectory identically in Python aem2d_oracle.py and live C++
+    opensees.pyd, verifying block displacements & velocities match tightly."""
+    import sys
+    from pathlib import Path
+
+    proto_dir = str(Path(__file__).resolve().parents[1] / "aem_prototypes")
+    if proto_dir not in sys.path:
+        sys.path.insert(0, proto_dir)
+    import aem2d_oracle as ora
+
+    b = 0.4
+    T = 0.3
+    rho = 2400.0
+    E, G = 20.0e9, 8.3e9
+    gx, gy = 0.0, -300.0  # strong gravity fractures cantilever & separates root interface
+    dt = 2.0e-5
+    n_steps = 1000
+
+    # 1. Python oracle model
+    m_ora = ora.AEMModel2D()
+    b0 = m_ora.add_block(ora.Block2D.from_polygon(0, np.array([[0.0, 0.8], [b, 0.8], [b, 1.2], [0.0, 1.2]]), T, rho, E, G, 0.5, 4.0))
+    b1 = m_ora.add_block(ora.Block2D.from_polygon(1, np.array([[b, 0.8], [2*b, 0.8], [2*b, 1.2], [b, 1.2]]), T, rho, E, G, 0.5, 4.0))
+    b2 = m_ora.add_block(ora.Block2D.from_polygon(2, np.array([[2*b, 0.8], [3*b, 0.8], [3*b, 1.2], [2*b, 1.2]]), T, rho, E, G, 0.5, 4.0))
+    m_ora.fix_block(b0)
+    mat_c = ora.MatrixMaterial2D(
+        kind="concrete", E=E, G=G, ft=1.0e6, fc=25.0e6, eps_c0=0.002, eps_cu=0.006,
+        tau0=1.5e6, mu=0.65, res_shear_factor=0.2, eps_sep=0.01, tension_softening_eps=0.001,
+    )
+    m_ora.add_interface(b0, b1, np.array([b, 0.8]), np.array([b, 1.2]), 4, mat_c)
+    m_ora.add_interface(b1, b2, np.array([2*b, 0.8]), np.array([2*b, 1.2]), 4, mat_c)
+    m_ora.contact = ora.ContactEngine2D(
+        m_ora.blocks, nf=5.0e-3, sf=1.0e-3, ground_y=0.0,
+        ground_E=E, ground_mu=0.5, ground_rebound_n=4.0, visc_ratio=0.1,
+    )
+    fg_ora = m_ora.gravity_vector(gy)
+    m_ora.run_explicit(
+        t_end=n_steps * dt, dt=dt, f_ext_fn=lambda _t: fg_ora,
+        mass_damping=0.0, stiff_damping=0.0, record_every=n_steps,
+    )
+    q_ora = m_ora.q.copy()
+    v_ora = m_ora.v.copy()
+    sep_ora = sum(1 for ifc in m_ora.interfaces if ifc.separated)
+
+    # 2. Live C++ opensees.pyd model (identical inputs)
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.aem(
+        "init", 1,
+        "-nf", 5.0e-3, "-sf", 1.0e-3,
+        "-ground", 0.0, E, 0.5, 4.0,
+        "-visc", 0.1, "-stiffDamp", 0.0, "-massDamp", 0.0,
+        "-gravity", gx, gy,
+    )
+    ops.aem("block", 0, T, rho, "-verts", 4, 0.0, 0.8, b, 0.8, b, 1.2, 0.0, 1.2, "-E", E, "-G", G, "-mu", 0.5, "-reboundN", 4.0)
+    ops.aem("block", 1, T, rho, "-verts", 4, b, 0.8, 2*b, 0.8, 2*b, 1.2, b, 1.2, "-E", E, "-G", G, "-mu", 0.5, "-reboundN", 4.0)
+    ops.aem("block", 2, T, rho, "-verts", 4, 2*b, 0.8, 3*b, 0.8, 3*b, 1.2, 2*b, 1.2, "-E", E, "-G", G, "-mu", 0.5, "-reboundN", 4.0)
+    ops.aem("fix", 0, 1, 1, 1)
+    c_args = ["-concrete", 1.0e6, 25.0e6, 0.002, 0.006, 1.5e6, 0.65, 0.2, 0.01, 0.001]
+    ops.aem("interface", 0, 1, b, 0.8, b, 1.2, 4, "-E", E, "-G", G, *c_args)
+    ops.aem("interface", 1, 2, 2*b, 0.8, 2*b, 1.2, 4, "-E", E, "-G", G, *c_args)
+    assert ops.aem("analyze", n_steps, dt) == 0
+    q_cpp = np.asarray(ops.aem("blockData", "disp"), dtype=float)
+    v_cpp = np.asarray(ops.aem("blockData", "vel"), dtype=float)
+    sep_cpp = int(ops.aem("info", "numSeparated"))
+    ops.wipe()
+
+    assert sep_cpp >= 1 and sep_cpp == sep_ora
+    # Phase-0 Python oracle uses the original concrete spring law (before C++ R3/R4
+    # eps_cut_c & shear-crack secant refinements), so across 1000 nonlinear fracture +
+    # post-separation contact steps the two independent implementations agree within ~2%
+    # on displacements and tip fall velocity.
+    assert np.allclose(q_cpp, q_ora, atol=2.0e-3, rtol=0.05), f"Oracle vs C++ disp diff: {np.max(np.abs(q_cpp - q_ora)):.3e}"
+    assert np.allclose(v_cpp, v_ora, atol=0.4, rtol=0.08), f"Oracle vs C++ vel diff: {np.max(np.abs(v_cpp - v_ora)):.3e}"
+    assert abs(v_cpp[7] - v_ora[7]) / abs(v_ora[7]) < 0.03

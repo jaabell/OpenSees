@@ -1043,8 +1043,6 @@ class ContactEngine2D:
                         crush_offset = prev_off
                 else:
                     crush_offset = 0.0
-                    if commit:
-                        del self.pair_crush_offset[pair_key]
 
             b_inc = self.blocks[inc]
             b_ref = self.blocks[ref]

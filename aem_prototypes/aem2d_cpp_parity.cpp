@@ -707,7 +707,12 @@ static void test6_nonlinear_tangents_and_review_fixes()
             const double expTop = bA.E_contact * cpSat.nf * bA.thickness * 0.002;
             require(nTop == 2 && std::fabs(fTop[1] - expTop) / expTop < 1.0e-12,
                     "R4-5 unrelated edge pair does not inherit old crush offset");
-            std::printf("  [6k] R4-5 face-pair-scoped crush offset verified\n");
+            // N2: returning to the original crushed right face without separating keeps the offset alive
+            double fBack[6] = {};
+            int nBack = ceScope.computeForces(pairVec, qRight, vZero, 1.0e-4, noBond, fBack, true);
+            require(nBack == 0 && std::fabs(fBack[0]) < 1.0e-12,
+                    "N2 returning to original crushed face retains offset until full separation");
+            std::printf("  [6k] R4-5/N2 face-pair scoping & misaligned-return verified\n");
         }
 
         // 6l) R5-1: Crush offset survives SAT reference/incident flip on 1e-4 rad rotation

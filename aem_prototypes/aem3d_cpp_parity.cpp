@@ -694,9 +694,11 @@ int main() {
   {
     using namespace LadrunoAEMContact3DKernel;
     const double pi = 3.14159265358979323846;
-    // 8a) Yawed cube face-on-face contact (30 deg and 45 deg)
-    const double yaws[2] = {30.0 * pi / 180.0, 45.0 * pi / 180.0};
-    for (int yi = 0; yi < 2; ++yi) {
+    // 8a) R5-2 / R4-3: Yawed cube face-on-face contact across 1, 5, 10, 15, 30, 45 deg.
+    //     Dual-area full-polygon weighting preserves exact total force kn_face*pen
+    //     and exact centered resultant (|Mxy| < 1e-9) at EVERY yaw angle (no 0.05 m offset!).
+    const int yawDegs[6] = {1, 5, 10, 15, 30, 45};
+    for (int yi = 0; yi < 6; ++yi) {
       BlockProxy3D bBot = makeBoxBlockProxy3D(0, 0.0, 0.0, 0.2, 0.4, 0.4, 0.4, 2400.0, 20.0e9, 8.3e9, 0.0, 1.0);
       BlockProxy3D bTop = makeBoxBlockProxy3D(1, 0.0, 0.0, 0.6, 0.4, 0.4, 0.4, 2400.0, 20.0e9, 8.3e9, 0.0, 1.0);
       std::vector<BlockProxy3D> pair = {bBot, bTop};
@@ -705,7 +707,7 @@ int main() {
       ContactEngine3D ce;
       ce.configure(pair, cp);
       double uPair[6] = {0.0, 0.0, 0.0, 0.0, 0.0, -0.002};
-      const double rv[3] = {0.0, 0.0, yaws[yi]};
+      const double rv[3] = {0.0, 0.0, static_cast<double>(yawDegs[yi]) * pi / 180.0};
       Versor qPair[2] = {versorIdentity(), versorFromVec(rv)};
       double vPair[6] = {}, wPair[6] = {}, fPair[12] = {};
       std::unordered_set<uint64_t> noBond;
@@ -713,8 +715,8 @@ int main() {
       const double expFz = 20.0e9 * cp.nf * 0.4 * 0.002;
       const double mXY = std::hypot(fPair[9], fPair[10]);
       std::printf("[Test 8a/%ddeg] nMan=%d, Fz=%.1f (exp %.1f), |Mxy|=%.2e\n",
-                  yi == 0 ? 30 : 45, nc, fPair[8], expFz, mXY);
-      if (nc != 4 || std::fabs(fPair[8] - expFz) / expFz > 1.0e-12 || mXY > 1.0e-9) ++failed;
+                  yawDegs[yi], nc, fPair[8], expFz, mXY);
+      if (nc != 8 || std::fabs(fPair[8] - expFz) / expFz > 1.0e-12 || mXY > 1.0e-9) ++failed;
     }
 
     // 8b) R4-8b: World-space friction continuity across |n_z| = 0.9 (25.8 deg)
@@ -847,19 +849,70 @@ int main() {
       const double expReimp = cA.E_contact * cp3.nf * cA.charLen * 0.002;
       ok8d = ok8d && (std::fabs(fReimp[0] + expReimp) / expReimp < 1.0e-12);
 
-      // Unrelated top face does NOT inherit old crush offset (R4-5)
+      // Unrelated top face does NOT inherit old crush offset (R4-5), AND returning to
+      // the original crushed face while still overlapping retains the offset (N2)!
       ContactEngine3D ceScope;
       ceScope.configure(pair3, cp3);
       ceScope.markPairJustSeparated(packPairKey3D(0, 1));
-      double fS0[12] = {}, fTop[12] = {};
+      double fS0[12] = {}, fTop[12] = {}, fBack[12] = {};
       ceScope.computeForces(pair3, u0, qId2, vZ, wZ, 1.0e-4, noBond, fS0, true);
       const double uTop[6] = {0.4, 0.0, 0.4 - 0.002, 0.0, 0.0, 0.0};
       int nTop = ceScope.computeForces(pair3, uTop, qId2, vZ, wZ, 1.0e-4, noBond, fTop, true);
       ok8d = ok8d && (nTop == 4) && (std::fabs(fTop[2] - expReimp) / expReimp < 1.0e-12);
+      // Return to original right face without separating -> N2 keeps offset alive (fBack == 0)
+      int nBack = ceScope.computeForces(pair3, u0, qId2, vZ, wZ, 1.0e-4, noBond, fBack, true);
+      ok8d = ok8d && (nBack == 0) && (std::fabs(fBack[0]) < 1.0e-12);
 
-      std::printf("[Test 8d] R5-1 3D crush-offset ref-flip & unrelated-face scoping: |Fx(+1e-4)|=%.1f N, |Fx(-1e-4)|=%.1f N (%s)\n",
+      std::printf("[Test 8d] R5-1/N2 3D crush-offset ref-flip & misaligned-return: |Fx(+1e-4)|=%.1f N, |Fx(-1e-4)|=%.1f N (%s)\n",
                   fxPos, fxNeg, ok8d ? "OK" : "FAIL");
       if (!ok8d) ++failed;
+    }
+
+    // 8e) R5-2 / R4-2 3D: 10 deg yaw + 0.01 rad tilt vertical sweep across 1..8
+    //     penetrating octagon vertices must be strictly C0 continuous (zero x1.5 force step!).
+    {
+      BlockProxy3D bBot = makeBoxBlockProxy3D(0, 0.0, 0.0, 0.2, 0.4, 0.4, 0.4, 2400.0, 20.0e9, 8.3e9, 0.0, 1.0);
+      BlockProxy3D bTop = makeBoxBlockProxy3D(1, 0.0, 0.0, 0.6, 0.4, 0.4, 0.4, 2400.0, 20.0e9, 8.3e9, 0.0, 1.0);
+      std::vector<BlockProxy3D> pair = {bBot, bTop};
+      ContactParams3D cp;
+      cp.nf = 1.0e-2; cp.sf = 0.0; cp.hasGround = false; cp.viscRatio = 0.0;
+      ContactEngine3D ce;
+      ce.configure(pair, cp);
+      const double rvYaw[3] = {0.0, 0.0, 10.0 * pi / 180.0};
+      const double rvTilt[3] = {0.01, 0.0, 0.0};
+      Versor qTop = versorMul(versorFromVec(rvTilt), versorFromVec(rvYaw));
+      Versor qPair[2] = {versorIdentity(), qTop};
+      double vZ[6] = {}, wZ[6] = {};
+      std::unordered_set<uint64_t> noBond;
+      const double knFace = 20.0e9 * cp.nf * 0.4;
+      const double dzStep = 5.0e-5;
+      double prevFz = 0.0;
+      double maxStepRatio = 0.0;
+      int minN = 99, maxN = 0;
+      bool mono = true;
+      for (int s = 0; s <= 120; ++s) {
+        // Sweep top block downward from +0.003 m to -0.003 m so nMan crosses 0 -> 1..8
+        const double uz = 0.003 - static_cast<double>(s) * dzStep;
+        double uPair[6] = {0.0, 0.0, 0.0, 0.0, 0.0, uz};
+        double fPair[12] = {};
+        const int nc = ce.computeForces(pair, uPair, qPair, vZ, wZ, 1.0e-4, noBond, fPair, false);
+        const double fz = fPair[8];
+        if (nc > 0) {
+          if (nc < minN) minN = nc;
+          if (nc > maxN) maxN = nc;
+        }
+        if (s > 0) {
+          if (fz + 1.0e-9 < prevFz) mono = false;
+          // Physical max slope is 1.0 * knFace * dzStep (when all 8 vertices penetrate)
+          const double ratio = (fz - prevFz) / (knFace * dzStep);
+          if (ratio > maxStepRatio) maxStepRatio = ratio;
+        }
+        prevFz = fz;
+      }
+      const bool ok8e = mono && (minN <= 2) && (maxN == 8) && (maxStepRatio <= 1.0001);
+      std::printf("[Test 8e] R5-2 3D 10deg-yaw + 0.01rad-tilt sweep (nMan %d..%d): max dF/(kn*dz)=%.4f (%s)\n",
+                  minN, maxN, maxStepRatio, ok8e ? "OK" : "FAIL");
+      if (!ok8e) ++failed;
     }
   }
 

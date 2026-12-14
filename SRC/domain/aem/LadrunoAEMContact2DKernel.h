@@ -585,10 +585,9 @@ public:
                             crushOffset = itOff->second.offset;
                         }
                     } else {
+                        // Misaligned normal (>60 deg): ignore crush offset for this face
+                        // (R4-5) without erasing the entry (N2) — erased only on full separation.
                         crushOffset = 0.0;
-                        if (commit) {
-                            pairCrushOffset.erase(itOff);
-                        }
                     }
                 }
             }
