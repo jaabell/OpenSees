@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -371,6 +372,108 @@ def test_r7_2_r7_3_r7_5_pardiso_threaded_csr_and_symguard():
     assert r_a1["csr_hash"] == r_a0["csr_hash"]
     assert r_a1["state_hash"] == r_a0["state_hash"]
     assert r_a1["sym_guard"] == r_a0["sym_guard"]
+
+
+    # 4. R9-1 memory cap fallback (LADRUNO_FAST_SCATTER_MAX_MB=1): falls back cleanly to addA, 0-ULP identical
+    r_cap = _run_child(
+        _MPM_MODEA_SCRIPT,
+        {
+            "TEST_NT": "4",
+            "LADRUNO_FAST_SCATTER": "1",
+            "LADRUNO_FAST_SCATTER_MAX_MB": "1",
+            "LADRUNO_BULK_GRAPH": "1",
+        },
+    )
+    assert r_cap["csr_hash"] == r0["csr_hash"]
+    assert r_cap["state_hash"] == r0["state_hash"]
+
+
+def _find_mp():
+    exe = os.environ.get("LADRUNO_MP_EXE")
+    mpi = os.environ.get("LADRUNO_MPIEXEC")
+    if not exe:
+        cand = REPO / "dist" / "bin" / ("OpenSeesMP.exe" if os.name == "nt" else "OpenSeesMP")
+        exe = str(cand) if cand.exists() else None
+    if not mpi:
+        cand = REPO / "dist" / "openseesmp" / ("mpiexec.exe" if os.name == "nt" else "mpiexec")
+        mpi = str(cand) if cand.exists() else shutil.which("mpiexec")
+    return exe, mpi
+
+
+MP_EXE, MPIEXEC = _find_mp()
+
+_MP_DECK = r"""
+set pid [getPID]
+set np  [getNP]
+set EPR 5
+model BasicBuilder -ndm 2 -ndf 2
+uniaxialMaterial Elastic 1 1000.0
+set n0 [expr {$pid * $EPR}]
+set n1 [expr {($pid + 1) * $EPR}]
+for {set i $n0} {$i <= $n1} {incr i} {
+    node [expr {$i + 1}] [expr {double($i)}] 0.0
+    mass [expr {$i + 1}] 1.0 1.0
+}
+if {$pid == 0} { fix 1 1 1 }
+for {set e [expr {$n0 + 1}]} {$e <= $n1} {incr e} {
+    element truss $e $e [expr {$e + 1}] 1.0 1
+}
+pattern Plain 1 Linear {
+    load [expr {$n1 + 1}] 1.0 0.0
+}
+constraints Transformation
+numberer %(numberer)s
+system Mumps
+test NormDispIncr 1.0e-12 6
+algorithm Newton
+integrator Newmark 0.5 0.25
+analysis Transient
+if {[analyze 1 0.01] != 0} { exit 2 }
+ladrunoNumbering numbering_[getPID].txt
+set fd [open disp_[getPID].txt w]
+puts $fd [format "%%.17g" [nodeDisp [expr {$n1 + 1}] 1]]
+close $fd
+"""
+
+
+@pytest.mark.skipif(
+    MP_EXE is None or MPIEXEC is None,
+    reason="OpenSeesMP / mpiexec not found (set LADRUNO_MP_EXE / LADRUNO_MPIEXEC)",
+)
+@pytest.mark.parametrize("numberer", ["ParallelRCM", "LadrunoParallelRCM"])
+def test_r9_2_r7_b3c_parallel_numberers_memcmp(numberer, tmp_path):
+    """R9-2 / R7-B3(c): Exact Graph & global numbering memcmp for ParallelRCM
+    and LadrunoParallelRCM under LADRUNO_BULK_GRAPH=0 vs 1."""
+    def run_mp(tag, np_ranks, bulk_on, dump_prefix=None):
+        wd = tmp_path / f"{numberer}_{tag}_np{np_ranks}"
+        wd.mkdir()
+        deck = wd / "deck.tcl"
+        deck.write_text(_MP_DECK % {"numberer": numberer}, encoding="utf-8")
+        env = dict(os.environ)
+        env["LADRUNO_BULK_GRAPH"] = "1" if bulk_on else "0"
+        if dump_prefix is not None:
+            env["LADRUNO_DUMP_GRAPH"] = str(dump_prefix)
+        else:
+            env.pop("LADRUNO_DUMP_GRAPH", None)
+        cmd = [MPIEXEC, "-n", str(np_ranks), MP_EXE, str(deck)]
+        proc = subprocess.run(cmd, cwd=wd, env=env, capture_output=True, text=True, timeout=120)
+        assert proc.returncode == 0, f"MP failed ({proc.returncode}):\n{proc.stdout}\n{proc.stderr}"
+        return wd
+
+    # 1. Multi-rank (np=2): byte-identical global numbering & displacements on every rank
+    w0 = run_mp("stock", 2, False)
+    w1 = run_mp("bulk", 2, True)
+    for r in range(2):
+        assert (w1 / f"numbering_{r}.txt").read_bytes() == (w0 / f"numbering_{r}.txt").read_bytes()
+        assert (w1 / f"disp_{r}.txt").read_bytes() == (w0 / f"disp_{r}.txt").read_bytes()
+
+    # 2. Single-rank (np=1): literal byte-identical group & dof graph dumps (incl. numEdge)
+    p0 = tmp_path / f"{numberer}_g_stock"
+    p1 = tmp_path / f"{numberer}_g_bulk"
+    run_mp("stock_g", 1, False, dump_prefix=p0)
+    run_mp("bulk_g", 1, True, dump_prefix=p1)
+    for kind in ("group", "dof"):
+        assert Path(f"{p1}_{kind}.txt").read_bytes() == Path(f"{p0}_{kind}.txt").read_bytes()
 
 
 @pytest.mark.skipif(not HAS_PARDISO, reason="Pardiso requires MKL")
