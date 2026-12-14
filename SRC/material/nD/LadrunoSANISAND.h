@@ -555,7 +555,8 @@ class LadrunoSANISAND : public ManzariDafalias
     bool   mLadrunoDualEagerUnread;       // Ladruno WP-279
     ladruno_sanisand_kernel::DualRecord mLadrunoDualRec;   // Ladruno WP-279 (~1.1 kB per point)
     // Ladruno WP-272 census (per instance, since revertToStart; on the wire since
-    // WP-301, LWIRE_DSTATS -- the counters only: Valid/Capped/Pending stay transient).
+    // WP-301 in the extension Vector, LWX_DSTATS -- the counters only: Valid/Capped/
+    // Pending stay transient).
     // The `dualTangentStats` response's slots are given at its definition
     // (LadrunoSANISAND::getResponse); the internal indices:
     //   [0] plastic-stage updates for which the dual tangent was WANTED (the dual is
@@ -682,10 +683,7 @@ class LadrunoSANISAND : public ManzariDafalias
                                // + WP-152's tcPsep, tcPcontact, tcP0Max (b+9..b+11)
         LWIRE_SEP       = LWIRE_SAS + LWIRE_SAS_OPT_N + LSAS_COUNT,   // Ladruno WP-152: sep_n, sepTr_n
         LWIRE_DUAL      = LWIRE_SEP + 2,                              // Ladruno WP-272: -dualTangent (WP-278: 3 = mode 2, armed)
-        LWIRE_CE        = LWIRE_DUAL + 1,                             // Ladruno WP-301: mCe, 36 entries row by row
-        LWIRE_COMMIT    = LWIRE_CE + 36,                              // Ladruno WP-301: commitStats (WP-153), 3
-        LWIRE_DSTATS    = LWIRE_COMMIT + 3,                           // Ladruno WP-301: mLadrunoDualStats, LDUAL_STATS_N
-        LWIRE_TAG       = LWIRE_DSTATS + LDUAL_STATS_N,               // Ladruno WP-151: layout tag
+        LWIRE_TAG       = LWIRE_DUAL + 1,                             // Ladruno WP-151: layout tag
         LWIRE_SIZE      = LWIRE_TAG + 1
     };
     // Ladruno WP-151: FE_Datastore keys a sent Vector by its SIZE, so a block of the
@@ -693,6 +691,23 @@ class LadrunoSANISAND : public ManzariDafalias
     // commitTag (LEDGER_quirks, WP-151).
     static_assert(LWIRE_SIZE != 97, "LadrunoSANISAND wire block must not be the size of "
                   "ManzariDafalias::sendSelf's Vector(97): the datastore keys vectors by size");
+
+    // Ladruno WP-301: the EXTENSION Vector, sent after the LWIRE block under the same
+    // dbTag and commitTag. The LWIRE block keeps its pre-WP-301 layout, size and tag
+    // (272.1), so a database written before WP-301 still restores; recvSelf then
+    // finds no extension and keeps the pre-WP-301 behaviour (mCe rebuilt from mK, mG;
+    // the two censuses as before). Its size must differ from every other Vector this
+    // class sends under the dbTag (the datastore keys by size): 97 and LWIRE_SIZE.
+    enum {
+        LWX_TAG    = 0,                          // layout tag, kLadrunoSanWireExtTag
+        LWX_CE     = 1,                          // mCe, 36 entries row by row
+        LWX_COMMIT = LWX_CE + 36,                // commitStats (WP-153): 3
+        LWX_DSTATS = LWX_COMMIT + 3,             // mLadrunoDualStats: LDUAL_STATS_N
+        LWX_SIZE   = LWX_DSTATS + LDUAL_STATS_N
+    };
+    static_assert(LWX_SIZE != 97 && LWX_SIZE != LWIRE_SIZE,
+                  "LadrunoSANISAND WP-301 extension Vector must differ in size from "
+                  "ManzariDafalias's Vector(97) and the LWIRE block: the datastore keys vectors by size");
 
     // Ladruno ADR-92 P2-5: absolute strain-increment threshold below which
     // ManzariDafalias::integrate()'s unconditional loading-reversal reset
@@ -988,8 +1003,9 @@ class LadrunoSANISAND : public ManzariDafalias
     // alpha_in, and the summed ||alpha_in - alpha_in_n|| over them. Updated in
     // ladrunoNoteCommitAlphaIn() just before ManzariDafalias::commitState(), on
     // both commit paths. Per instance; copied by getCopy; reset by revertToStart
-    // (the sasStats rule). On the wire since WP-301 (LWIRE_COMMIT): cumulative, so
-    // a restored point that restarted it from zero would misreport the history.
+    // (the sasStats rule). On the wire since WP-301, in the extension Vector
+    // (LWX_COMMIT): cumulative, so a restored point that restarted it from zero
+    // would misreport the history. A pre-WP-301 record restores it as before.
     double mLadrunoCommits;          // Ladruno WP-153
     double mLadrunoCommitReseats;    // Ladruno WP-153
     double mLadrunoCommitDAlphaIn;   // Ladruno WP-153

@@ -398,6 +398,76 @@ def test_g3_tcl_j2_one_exe():
     _check(ref, got)
 
 
+_PRE301_CHILD = r"""
+import json, os, sys, tempfile
+sys.path.insert(0, {tests!r})
+from _testbed import ops
+import test_ladruno_mpm_modef_restart as T
+setup, staged = T._soil(T.SAN)
+st = dict(staged)
+def run(cmds):
+    for c, a in cmds:
+        getattr(ops, c)(*a)
+def lst(v):
+    return list(v) if isinstance(v, (list, tuple)) else [v]
+def snap():
+    return dict(crit=float(ops.mpm("criticalTimeStep")),
+                **{{t: lst(ops.mpm("particleResponse", t))
+                   for t in ("elasticTangent", "stress", "state", "commitStats", "sasStats")}})
+run(setup)
+for k in range(16):
+    ops.mpm("analyze", 1, 0.25 * float(ops.mpm("criticalTimeStep")))
+    if k + 1 in st:
+        run(st[k + 1])
+live = snap()
+db = os.path.join({td!r}, "db")
+ops.database("File", db)
+ops.save(16)
+ops.wipe()
+ops.model("basic", "-ndm", 2, "-ndf", 2)
+ops.database("File", db)
+ops.restore(16)
+rest = snap()
+print("PRE301 " + json.dumps(dict(live=live, rest=rest)), flush=True)
+"""
+
+
+@pytest.mark.parametrize("ext", ["0", "1"], ids=["pre301-record", "wp301-record"])
+def test_g3_sanisand_record_without_the_wp301_extension_restores(ext, tmp_path, monkeypatch):
+    """WP-301 (coordinator ruling): LadrunoSANISAND's pre-WP-301 wire block is unchanged (tag
+    272.1), and mCe plus the two censuses travel in a SEPARATE extension Vector. A database
+    written WITHOUT it (LADRUNO_SANISAND_WIRE_EXT=0 omits it on save, i.e. the pre-WP-301
+    record) must still restore -- no refusal -- with the pre-WP-301 behaviour: committed state
+    identical, mCe rebuilt from mK, mG (so it differs from the live one at this deck: the test
+    is not vacuous), censuses as a pre-WP-301 restore leaves them; FileDatastore prints its
+    miss. The `1` row is the control: the extension restores mCe, crit and both censuses."""
+    _ops()
+    import json
+    from _testbed.subprocess_run import run_python_script
+    monkeypatch.setenv("LADRUNO_SANISAND_WIRE_EXT", ext)
+    rc, out = run_python_script(_PRE301_CHILD.format(tests=str(TESTS), td=str(tmp_path)),
+                                cwd=str(tmp_path), timeout=600, merge_stderr=True)
+    line = next((ln for ln in out.splitlines() if ln.startswith("PRE301 ")), None)
+    log = "\n".join(ln for ln in out.splitlines() if not ln.startswith("PRE301 "))[-3000:]
+    assert rc == 0 and line is not None, log
+    r = json.loads(line[len("PRE301 "):])
+    live, rest = r["live"], r["rest"]
+    for key in ("stress", "state", "sasStats"):
+        assert rest[key] == live[key], key
+    if ext == "0":
+        assert "FileDatastore::recvVector() - failed" in out, log
+        assert rest["elasticTangent"] != live["elasticTangent"], \
+            "VACUOUS: the rebuilt mCe equals the live one at this deck"
+        assert rest["crit"] != live["crit"]
+        assert all(v == 0.0 for v in rest["commitStats"]), rest["commitStats"][:6]
+        assert any(v != 0.0 for v in live["commitStats"])
+    else:
+        assert "FileDatastore::recvVector() - failed" not in out, log
+        assert rest["elasticTangent"] == live["elasticTangent"]
+        assert rest["crit"] == live["crit"]
+        assert rest["commitStats"] == live["commitStats"]
+
+
 # --------------------------------------------------------------------------- #
 #  G4: pack v6 beside v5 (mode A), D3's refusal and upgrades                   #
 # --------------------------------------------------------------------------- #
