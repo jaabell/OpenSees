@@ -49,6 +49,9 @@ class LinearSOESolver : public MovableObject
     virtual int solve(void) = 0;
     virtual int setSize(void) = 0;
     virtual double getDeterminant(void) {return 1.0;};
+    // Ladruno WP-260f2 (Contract #4, ADR-260 §4.5): Eisenstat-Walker hook;
+    // direct solvers ignore it.
+    virtual void setRelativeTolerance(double) {}
     
   protected:
     
