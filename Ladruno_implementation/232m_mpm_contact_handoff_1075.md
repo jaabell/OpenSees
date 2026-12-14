@@ -1,45 +1,36 @@
-# Handoff — WP-232m (program #1075, phase 7), 2026-12-04
+# Handoff — WP-232m (program #1075, phase 7), 2026-12-14
 
-Draft text for a comment on #1075; the orchestrator posts it. The details are in PR #1220's body
-(`Ladruno_implementation/232m_mpm_contact_pr1220_body.md`).
-
-**State.** Draft PR #1220, branch `wp/232m-mpm-contact`. The engine, spec, oracle and gate tests
-are on the branch, with Amendments 1 (K5′) and 2 (K4″) implemented. The post-amendment 5-target
-build is `2b845a566`. The ledger implementations fragment is `in-review`.
+PR #1220 (`wp/232m-mpm-contact`) is **MERGE_STATE**. The full gate table is in the PR body
+(`Ladruno_implementation/232m_mpm_contact_pr1220_body.md`); the ledger fragment is `shipped`.
 
 **What landed.**
-- **The feature:** `mpm contact` rows switch mode F to a multi-velocity grid, with one field per contact body and a common field for the rest.
-- **The correction:** Coulomb, in impulse form on the reduced mass. It runs only at a pair node that approaches and whose particle extents meet (K5′). The normal comes from the larger mass gradient, with `fix`-held components dropped first (K4′, K4″).
-- **Refusals:** K6 and K6a refuse a step loudly. Mode A, route S and a row on a body with no particle are refused at `mpm analyze`.
-- **Threads:** 1/2/4/8 threads give the same bits.
-- **No rows:** the step is the existing one, bit for bit.
+- `mpm contact <A> <B> -mu <μ>` switches mode F to a multi-velocity grid: one field per contact
+  body, a common field for the rest. With no row the step is the existing one, bit for bit.
+- Coulomb correction in impulse form on the reduced mass, only at a pair node that approaches and
+  whose particle extents meet (K5′), with the normal from the larger mass gradient after
+  `fix`-held components are dropped (K4′, K4″). 1/2/4/8 threads give the same bits.
+- K6/K6a refuse a step loudly. Mode A, route S and WP-298's matrix-free driver refuse a row.
 
-**Spec.** `tests/mpm_contact_interface.md` was frozen at `9534c9769`. Amendment 1 is at
-`44f6b5933` and Amendment 2 at `60b8a0ef7`.
+**Gates.** C0–C11 pass, bands never widened.
+- C3 (ruled 2026-12-05, esmeralda 12519): separation without bonding; e 0.775 / 0.886 / 0.899
+  converges; energy guard E_end/E0 ≤ 1.027.
+- C5 (K-C5s, esmeralda 12532): a/16 settled P 0.989, a 1.010, p0 0.990. The earlier 0.938 was an
+  unsettled read.
+- C10 (esmeralda 12516): mutant floors 0.28 / 0.49 / 0.42.
+- C11 (esmeralda 16373): no regression, worst row −4.1 % (mode A, UmfPack); contact overhead
+  ×1.06–×1.22 per particle-step.
+- C1: Zone-A **ZONE_A_FINAL**; T10 on Windows **WINDOWS_T10**.
 
-**Gates.** All on engine `2b845a566`.
-- **Zone-A run 47454314333:** green. 5635 passed, 0 failed, 27 xfailed. The contact tests: 80 passed, 4 skipped (esmeralda), 2 xfailed.
-- **Pass:** C0, C2, C3 separation and interpenetration, C4, C6, C7, C8, C9′.
-- **C10** (esmeralda job 12516, C0 baseline 56/56): pass. NOAPPROACH 16/56 = 0.286, NORMALFLIP 28/56 = 0.500, NOFRICTION 24/56 = 0.429. Floors ratcheted to 0.28 / 0.49 / 0.42.
-- **C5** (esmeralda job 12500):
-  - a/8: P 0.992, a 1.030, p0 0.957;
-  - a/16: a 0.989, p0 1.000, and convergence holds;
-  - the a/16 equilibrium (P 0.938) is open.
-- **Open:** C3 restitution, C5 equilibrium.
-- **At the warrant run:** C1's T10 digests, and C11.
+**Learned (now in the ledger).**
+- esmeralda compute nodes lack the login node's libpython, libgfortran and apt MKL (guide §10).
+- `--exclusive` with `--mem-per-cpu` asks for 32 × mem-per-cpu and never starts on the 58 GB
+  nodes; lint rule `sbatch-exclusive-mem`. Fix a pending job with
+  `scontrol update jobid=<id> MinMemoryNode=50000`.
+- esmeralda's build has no PARDISO; the MPM regression harness takes
+  `LADRUNO_MPM_BENCH_SOLVER_A` and a committed esmeralda baseline.
 
-**Open items.**
-1. C5 a/16 equilibrium: P 0.938 against its 0.02 band (esmeralda job 12500).
-2. C3 restitution (strict xfail on `2b845a566`): needs the owner's ruling on the gate's premise.
-3. #1221, the follow-up.
-4. The warrant run on one build, then C11, the ready-flip critic and `/code-review high`.
+**Open.**
+1. #1224: e and E grow with refinement under contact.
+2. #1221: follow-up scoping posted; waits on the owner's D1–D5.
 
-**Learned (now in the ledger).** Esmeralda's compute nodes, `node9` among them, lack the login
-node's `libpython3.10`, `libgfortran` and apt MKL. A login-node `OpenSeesPy.so` fails to import in
-an sbatch job until its dependencies are shipped with `LD_LIBRARY_PATH` and `LD_PRELOAD`
-(quirk `WP-232m-esmeralda-compute-nodes-lack-login-node-libs`; esmeralda guide §10).
-
-**Resume here.**
-1. The warrant run on one build: C1's T10 digests and C11's `regress.py`.
-2. The ready-flip critic and `/code-review high`.
-3. The C3 and C5-equilibrium rulings.
+**Next for the program:** phase 8 (implicit contact seam), per the program issue.

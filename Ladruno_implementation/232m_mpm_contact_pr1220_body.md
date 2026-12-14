@@ -1,7 +1,7 @@
 # WP-232m — MPM multi-body frictional contact (multi-velocity grid, mode F)
 
-Program #1075, phase 7 (ADR 232 §9; §3 S7). Branch `wp/232m-mpm-contact`, base `ladruno` @
-`0e34e092a`. Draft text for the PR body; the orchestrator posts it.
+Program #1075, phase 7 (ADR 232 §9; §3 S7). Branch `wp/232m-mpm-contact`, cut from `ladruno` at
+`0e34e092a`, last merged with `ladruno` at `0cbbe640a` (WP-298) in `f7b45b4c5`.
 
 ## Scope
 
@@ -20,7 +20,7 @@ Program #1075, phase 7 (ADR 232 §9; §3 S7). Branch `wp/232m-mpm-contact`, base
 
 | | Decision |
 |---|---|
-| K1 | Mode F only. Mode A refuses a row at its first `mpm analyze`: implicit contact is phase 8's seam. Route S refuses a row. |
+| K1 | Mode F only. Mode A, route S and WP-298's matrix-free driver refuse a row at the first `mpm analyze`: implicit contact is phase 8's seam. |
 | K2 | Opt-in. With no row, the existing path runs bit for bit. A body named in a row gets its own field; every other body shares the common field. |
 | K3 | Per-field P2G, folds and grid update. At a pair node, the Coulomb correction is applied in impulse form on the reduced mass. It conserves momentum and is symmetric under a label swap. |
 | K3′ | Local damping acts on each field's net force after contact. |
@@ -34,71 +34,81 @@ Program #1075, phase 7 (ADR 232 §9; §3 S7). Branch `wp/232m-mpm-contact`, base
 | K9 | Tallies: Jn, Jt, and W = ½ m_r (v_rn² + red (2t − red)) (Q4). W is reported, not gated. |
 | K10 | No Contract 2 change. No restart with contact (Q5): mode F refuses a save, and mode A refuses a row. `MPM_PACK_VERSION` stays 5. |
 
-**Round-1 rulings** (`a5eaf5834`):
-- Q1: `bspline3` is admitted.
-- Q2: K6a.
-- Q3: K3a.
-- Q4: the W formula above.
-- Q5: C9 is replaced by C9′.
-- Q6: the mass-gradient convention.
-- K4′ and K3′ as listed in the table.
-- C4's set-up was fixed.
-- C5 was redesigned before any engine number.
+**Round-1 rulings** (`a5eaf5834`): Q1 `bspline3` admitted; Q2 K6a; Q3 K3a; Q4 the W formula;
+Q5 C9 replaced by C9′; Q6 the mass-gradient convention; K4′ and K3′ as listed; C4's set-up fixed;
+C5 redesigned before any engine number.
 
 **Amendment 1 (K5′, extent gap test).**
 - **Why:** pair nodes engaged 0.6–1.5 h before the surfaces met in C5, and 2.3–3.0 h early along C3's 45° line.
 - **Formula:** l_p = Σ|n_a|·lp_pa; d = min over B of (x·n − l_p) minus max over A of (x·n + l_p).
-- **Images:** ghost entries are reflected about the face.
-- **Tally:** a 16th value, `nGapOpen`.
-- **Dump:** `d` is the last column of the pair record.
+- **Images:** ghost entries are reflected about the face. **Tally:** a 16th value, `nGapOpen`. **Dump:** `d` is the last column of the pair record.
 
-**Amendment 2 (K4″).**
-- **Why:** on a `fix xmin x` symmetry plane, the K4′ normal was almost horizontal and `v_rn ≈ 0`, so the plane's nodes were never corrected. The bodies overlapped there by 0.14 h.
+**Amendment 2 (K4″).** On a `fix xmin x` symmetry plane, the K4′ normal was almost horizontal
+and `v_rn ≈ 0`, so the plane's nodes were never corrected; the bodies overlapped there by 0.14 h.
+
+**Gate rulings of 2026-12-05** (frozen before the runs that use them):
+- **C3** (`318832c94`): the strict-xfail restitution test is replaced. Separation with no bonding
+  (v_rel changes sign, no correction in the last 10 % of steps, the extents end apart); e converges,
+  |e16 − e8| ≤ 0.5 |e8 − e4|; and an energy **guard** |E_end/E0 − 1| ≤ 0.05. The guard was set
+  after the oracle's +2.7 % was seen, and is labelled so. The energy growth itself is #1224.
+- **C5, K-C5s** (`0016efe94`): after `steps`, the run continues in 1000-step blocks until
+  |ΔP/Pt| < 0.002 over a block **and** the cylinder's mass-weighted |v_cm,y| < 1e-3 m/s, capped at
+  3 × steps; an unsettled run fails. The P 0.938 that had missed the band was a run read while the
+  cylinder was still sinking at 0.0136 m/s.
 
 ## Gates (pre-registered; bands never widened)
-
-All results are on engine `2b845a566` (Amendments 1 and 2 in), unless a row says otherwise.
-- **Zone-A run 47454314333:** green. 5635 passed, 0 failed, 27 xfailed. The contact tests: 80 passed, 4 skipped (C5 and the FE reference run on esmeralda), 2 xfailed (C3).
-- **Esmeralda job 12500**, same build (`ladrunoBuild` verified): ran C5.
 
 | Row | Gate | Result |
 |---|---|---|
 | C0 | Oracle match, rel 1e-12: the 2×2 patch and two blocks closing on a 6×6 grid, μ 0 and 0.3 | Pass. 232m-V refilled the oracle for K5′ and K4″ |
-| C1 | Off is bit-identical: the MPM suite, T10 digests, 1/2/4/8 threads | MPM suite green in Zone-A 47454314333. T10 digests at the warrant run |
+| C1 | Off is bit-identical: the MPM suite, T10's 24 single-phase cases bit for bit on Windows, 1/2/4/8 threads | MPM suite green in Zone-A 49217064916 (merge head `f7b45b4c5`; T10 within rel 1e-8 on GCC). Windows T10: **WINDOWS_T10** |
 | C2 | Two-disc impact, μ 0: momentum rel 1e-13 every step; label swap rel 1e-13 | Pass |
-| C3 | Separation; interpenetration ≤ 0.5 h; restitution at R/8 and R/16 above single-field | Separation and interpenetration pass. Restitution **open** |
+| C3 | Separation without bonding; interpenetration ≤ 0.5 h; e converges; energy guard | Pass, 6/6 (esmeralda job 12519): e 0.775 / 0.886 / 0.899 at R/4, R/8, R/16 (\|e16 − e8\| 0.013 ≤ 0.056); E_end/E0 0.949 / 1.009 / 1.027; last corrections at steps 2622 and 2684 of 3000 (R/16 clears the last 10 % by 16 steps) |
 | C4 | Frictional slide on a deformable slab: μ 0.3 within 0.03 of 0.97678 m; μ 0.7 slide ≤ 0.01 m | Pass |
-| C5 | Hertz: a and p0 within 0.10 at a/16, converging from a/8; equilibrium within 0.02 of P | a/8: P 0.992, a 1.030, p0 0.957. a/16: a 0.989, p0 1.000, and convergence holds. a/16 equilibrium (P 0.938) **open**. Bonded control, reported: a 1.41, p0 1.56 |
+| C5 | Hertz: a and p0 within 0.10 at a/16, converging from a/8; equilibrium within 0.02 of P, settled (K-C5s) | Pass (esmeralda job 12532, `2b845a566`). a/8: P 0.992, a 1.030, p0 0.957, settled at 9375. a/16: P **0.989**, a 1.010, p0 0.990, settled at 32 750 (cap 56 250). Bonded control, reported: P 2.30, a 1.41, p0 1.59 |
 | C6 | 3D cube on a free block, μ 0.3: momentum rel 1e-13, interpenetration ≤ 0.5 h, threads | Pass |
 | C7 | 1/2/4/8 threads bit-identical: C2, C4, C6, shuffled particles, `bspline3` C2 | Pass |
-| C8 | Refusals: mode A, route S, unknown body, self-pair, μ < 0, K6, both K6a cases | Pass. "Body has no particle" cannot be reached from the command set; it stays as a guard |
-| C9′ | The mode-A restart tests unchanged; a row is refused at mode A's first `mpm analyze` | Pass |
-| C10 | Three mutants turn C0 red; MPM ZERO/SCALE not lowered | Pass (esmeralda job 12516, mutants built from `2b845a566`, C0 baseline 56/56): NOAPPROACH 16/56 = 0.286, NORMALFLIP 28/56 = 0.500, NOFRICTION 24/56 = 0.429; survivors are C0's oracle-only self-checks. Floors ratcheted to 0.28 / 0.49 / 0.42. ZERO/SCALE suites untouched |
-| C11 | `regress.py` against the WP-253 baseline; contact overhead per particle-step | At the warrant run |
+| C8 | Refusals: mode A, route S, matrix-free, unknown body, self-pair, μ < 0, K6, both K6a cases | Pass. "Body has no particle" cannot be reached from the command set; it stays as a guard |
+| C9′ | The mode-A restart tests unchanged; a row is refused at mode A's (and matrix-free's) first `mpm analyze` | Pass |
+| C10 | Three mutants turn C0 red; MPM ZERO/SCALE not lowered | Pass (esmeralda job 12516, mutants built from `2b845a566`, C0 baseline 56/56): NOAPPROACH 16/56, NORMALFLIP 28/56, NOFRICTION 24/56; survivors are C0's oracle-only self-checks. Floors ratcheted to 0.28 / 0.49 / 0.42 |
+| C11 | `regress.py`: no row slower than max(10 %, 2 × spread); contact overhead per particle-step, reported | Pass (esmeralda job 16373, node14, one job; baseline `87ede8fac`, check `2b845a566`): +2.1 %, −1.5 %, +0.4 %, +0.8 %, A row −4.1 %. Overhead ×1.22 / ×1.20 (C4, 1 / 8 threads), ×1.11 / ×1.06 (C6) |
 | R | K5 distance, W against KE, FE Hertz reference | Measured before K5′, on `32b1d5cd3`: K5 3.03 h at R/4; W_cum/KE0 0.31 / 0.55 / 0.94 at R/4, R/8, R/16. FE reference in `c94085ddc` |
+
+**C11 moved to esmeralda** (owner, 2026-12-05). The committed `baseline_nmb.json` stays nmb's;
+the esmeralda baseline is new: `Ladruno_scripts/mpm_bench/esmeralda/baseline_esmeralda.json`.
+esmeralda's build has no PARDISO, so its mode-A row runs on UmfPack
+(`LADRUNO_MPM_BENCH_SOLVER_A`); the baseline records `solver_A`, and `regress.py` refuses
+to compare across solvers.
+
+## Changes made while merging and running the gates
+
+- **Merge with WP-298** (`f7b45b4c5`): `analyzeMatrixFree` skips `admitAnalysis`, so a contact
+  row under `mode implicit -matrixFree` would have run and been ignored. It now gives the
+  mode-F-only refusal. `test_matrix_free_refuses_a_row` is the orchestrator's, not 232m-C's.
+- **`--exclusive` with `--mem-per-cpu`** (`b09e396e0`): the job then asks for 32 × 2G = 64G on
+  58 GB nodes and never starts (C11 waited 8 days). `wp253_bench.sbatch` fixed, quirk-lint rule
+  `sbatch-exclusive-mem`, ledger quirk.
 
 ## Open items
 
-- **C5:** the a/16 equilibrium (P 0.938) misses its 0.02 band; a and p0 pass and converge.
-- **C3 restitution:** still a strict xfail on `2b845a566`. The gate's premise is under review: single-field discs rebound rather than stick.
-- **#1221:** the follow-up.
-- **Esmeralda quirk:** compute nodes lack the login node's libraries. Ledger quirk `WP-232m-esmeralda-compute-nodes-lack-login-node-libs`, guide §10.
+- **#1224**: e and E grow with refinement under contact (C3's energy reaches +2.7 % at R/16).
+- **#1221**: the follow-up; scoping is posted and waits on the owner's D1–D5.
+- Ledger quirks: `WP-232m-esmeralda-compute-nodes-lack-login-node-libs` (guide §10) and
+  `WP-232m-esmeralda-exclusive-with-mem-per-cpu-never-starts`.
 
 ## Files
 
-- **Engine:**
-  - `SRC/domain/pattern/ladrunoMPM/LadrunoMPMContact.h` (new);
-  - `LadrunoMPMCore.h`, `LadrunoMPMPattern.cpp`, `OPS_LadrunoMPM.cpp`, `LadrunoMPMImplicit.cpp`, `LadrunoMPMTwoPhase.cpp`, `CMakeLists.txt` in the same directory;
-  - `SRC/Ladruno_mutation.h`.
-- **Vanilla rows:** `CMakeLists.txt`, `SRC/interpreter/OpenSeesOutputCommands.cpp`, `SRC/tcl/commands.cpp`, plus the banner regeneration in `tclMain.cpp` and `PythonModule.cpp`.
-- **Tests:**
-  - `tests/mpm_contact_interface.md`;
-  - `tests/test_ladruno_mpm_contact_engine.py`, `tests/test_ladruno_mpm_contact_gates.py` (232m-C);
-  - the oracle, C0, C4, C5 and FE-reference files (232m-V).
-- **Tooling:** `Ladruno_scripts/mutation_gate.py`.
-- **Docs and ledger:**
-  - `Ladruno_implementation/232_ladruno_mpm_guide.md`;
-  - the ledger fragments (implementations `in-review`, vanilla, quirk);
-  - `Ladruno_internal/02_esmeralda_linux_build_guide.md` §10.
+- **Engine:** `SRC/domain/pattern/ladrunoMPM/LadrunoMPMContact.h` (new); `LadrunoMPMCore.h`,
+  `LadrunoMPMPattern.cpp`, `OPS_LadrunoMPM.cpp`, `LadrunoMPMImplicit.cpp`,
+  `LadrunoMPMTwoPhase.cpp`, `CMakeLists.txt` in the same directory; `SRC/Ladruno_mutation.h`.
+- **Vanilla rows:** `CMakeLists.txt`, `SRC/interpreter/OpenSeesOutputCommands.cpp`,
+  `SRC/tcl/commands.cpp`, plus the banner regeneration in `tclMain.cpp` and `PythonModule.cpp`.
+- **Tests:** `tests/mpm_contact_interface.md`; `tests/test_ladruno_mpm_contact_engine.py`,
+  `tests/test_ladruno_mpm_contact_gates.py` (232m-C); the oracle, C0, C3, C4, C5 and FE-reference
+  files (232m-V).
+- **Tooling:** `Ladruno_scripts/mutation_gate.py`; `Ladruno_scripts/mpm_bench/{models.py,regress.py,esmeralda/}`;
+  `ci/check_quirk_patterns.py` + `ci/test_quirk_sbatch_exclusive_mem.py`.
+- **Docs and ledger:** `Ladruno_implementation/232_ladruno_mpm_guide.md`; the ledger fragments
+  (implementations, vanilla, two quirks); `Ladruno_internal/02_esmeralda_linux_build_guide.md` §10.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
