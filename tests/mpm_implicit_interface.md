@@ -165,6 +165,11 @@ Spellings follow `tests/mpm_implicit_cases.txt` (232f-V's grammar); its keys map
 
 ## 6. Restart (database)
 
+> **WP-301 (2026-12-14):** mode F restarts too, and the pack is version 6 in both modes (+ the
+> contact rows and tallies, the anti-locking flags and counts): `tests/mpm_interface.md` §6.9. The
+> writer is not restored in either mode (D4: re-issue `mpm output`); mode A still saves only after
+> its first step.
+
 - The slice-1 refusal (`LadrunoMPMPattern.cpp:185-197`) stays in mode F and is lifted in mode A.
 - **Host `sendSelf`:** grid, parameters, faces, `gridvel` and `pforce` definitions, mode and options,
   `Particles` (with `a`) and the reset snapshot, epoch, the abort flag, `nodeBase`, the node

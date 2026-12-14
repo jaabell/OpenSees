@@ -125,7 +125,7 @@ particles **stay where they are**. `mpm reset` puts them back. For a clean resta
 ## Refused in v1
 
 - a Domain with a free FE DOF (no FE–MPM seam yet): fix every node or remove the FE model;
-- database `save` / `restore` while the host exists in mode F (mode A has a restart path);
+- database `save` before the first `mpm analyze` step in mode A (mode F saves before it too, WP-301);
 - `mpm` in OpenSeesSP / OpenSeesMP;
 - adding particles after the first step (until `mpm reset`).
 
@@ -263,8 +263,18 @@ run the particle elements either: they move only inside `mpm analyze`.
 **Restart.** `database File <name>`, `save <n>` between `mpm analyze` calls (after the first
 mode-A step), then `restore <n>` — in the same process after `wipe` and `model basic …`, or in a
 new one — rebuild your analysis and continue. The particle state, the elements and their
-materials, the grid nodes and the counters come back; re-issue `mpm output`. Mode F still refuses
-a save.
+materials, the grid nodes and the counters come back; re-issue `mpm output`.
+
+**Restart in mode F (WP-301).** The same commands, between `mpm analyze` calls, before the first
+step too; there is no analysis to rebuild. The particles, their materials (the host sends them
+itself), the `mpm contact` rows and every `mpm debug contact` tally, the anti-locking record, the
+grid conditions, the stage records and the time series come back, and the run continues bit for
+bit, at any `ladrunoThreads` count (set it again in a new process). Not restored, in either mode:
+the particle writer (re-issue `mpm output`), Parameters (re-issue `parameter … loadPattern <tag>
+…`), and the last step's contact dumps and route-S grid pressure. A restore without `wipe` is
+admitted and replaces the live host's state. `mpm reset` after a restore goes back to the state at
+the first `mpm analyze`; the Domain clock is yours (`setTime 0` to rerun the same epoch). Spec:
+`tests/mpm_interface.md` §6.9.
 
 **Verification (mode A).** `tests/test_ladruno_mpm_implicit_engine.py` (Zone-A, Python and classic
 Tcl): the implicit self-weight column, the Newmark bar (the re-seed leg), the failed-step retry,
@@ -386,7 +396,7 @@ database (232i) restores with anti-locking off.
 | `mpm particleData antiLocking` | per particle, the last accepted step's path: 0, 1 averaged, 2 fallback |
 | `mpm debug affineCheck <A: ndm²> <b: ndm>` | L1 hook: the affine field A x + b on every support node; returns [max rel change, max \|Δε̂\|, averaged, fallback, refused] |
 | `mpm debug tangentCheck <scale> <eps> -antiLocking off` | the 232f tangent check with the F-bar suppressed on the same elements (L2) |
-| `mpm debug packVersion 2\|3` | the restart layout of the next database save only (test hook) |
+| `mpm debug packVersion 1\|2\|3\|4\|5\|6` | the restart layout of the next database save only (test hook); a mode-F host, or one with a contact row, writes 6 with a WARNING whatever is asked (WP-301) |
 | `mpm debug failDump <path> [<k>] \| off` | on every mode-A attempt that fails before commit, append the k particles with the largest residual at their support nodes: time, attempt, id, x, residual, trial stress, tangent norm / initial, apex flag (< 1e-2), path, det ΔF_c / det ΔF |
 
 **When to use it.** Plasticity with isochoric or nearly isochoric flow (J2, Tresca, Drucker–Prager
@@ -620,7 +630,8 @@ mpm contact 1 2 -mu 0.3
   - route S (a two-phase body, a plate, pfix or a traction);
   - a row whose body has no particle.
 
-  There is no restart with contact: mode F refuses a database save anyway.
+  A mode-F restart keeps the rows and the tallies (pack v6, WP-301); the dumps of the last step are
+  not kept.
 - **Reading it.** `mpm debug contact` returns 16 numbers: the rows, the last attempt (accepted,
   pair nodes, approaching, sticking, zero-normal and refused nodes, then the normal and tangential
   impulse and the energy removed), and the epoch's accepted steps and cumulative impulses and

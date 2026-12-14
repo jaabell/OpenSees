@@ -486,6 +486,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   std::vector<ParamRef>   paramRefs;       // Parameters that hold our materials (F2)
 
   void detachParameters(void);
+  void releaseOwnMaterials(void);       // WP-301 (Q1): before a restore re-assigns `mats`
   // WP-232k (D9, D10, D13)
   struct StageReg { int matTag; bool intPath; };
   std::vector<StageReg>   stageRegs;       // Parameter ids STAGE_PARAM_BASE + index

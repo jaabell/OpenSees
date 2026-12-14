@@ -239,6 +239,7 @@ static void OPS_PrintLadrunoFeatures(FILE *out)
 "        • mpm — two-phase saturated u-p particles: route E (mode A) and route S (mode F) (WP-232l)\n"
 "        • mpm — mode F on ladrunoThreads, bit-identical to 1 thread; soil models thread the transfer loops (WP-253)\n"
 "        • mpm — multi-body frictional contact, multi-velocity grid, mode F (mpm contact, WP-232m)\n"
+"        • mpm — mode-F database restart: particle materials, contact rows and tallies in the pack (WP-301)\n"
 "        • testNDMaterial — nD material tester: views, mixed strain/stress control, explicit commit (WP-248)\n"
 "        • LadrunoDual — dual tangents & DDM: J2, C3D, UP, hinges (WP-262..267)\n"
 "        • LadrunoRCConcrete -dualTangent — exact crack-model tangent (WP-263)\n"

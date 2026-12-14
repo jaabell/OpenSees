@@ -504,6 +504,11 @@ With these two dumps the oracle can diff one grid update per node and per field.
 
 ## 9. Restart (K10 as ruled on Q5; C9′)
 
+> **Superseded for mode F by WP-301 (2026-12-14).** Mode F saves and restores, and pack version 6
+> carries the rows and the 16 values of `mpm debug contact` (index 0 is the row count; the dumps
+> are not packed): `tests/mpm_interface.md` §6.9. The first two bullets below are history; C9′
+> (mode A refuses a row at its first `mpm analyze`) and K10 stand.
+
 - **No restart with contact in v1.** Mode F refuses a database save (`Pattern.cpp:380-391`, "the
   explicit engine has no restart path"), and mode A refuses a contact row at its first `mpm analyze`
   (§2.3). Contact rows therefore never reach a restart pack.

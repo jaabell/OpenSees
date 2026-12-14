@@ -282,6 +282,49 @@ The oracle's elastic material never refuses.
 `x, v, F, R, V, eps_hat, sig_hat, sig` become the committed state. Then ADR step 8
 (`Domain::commit`, recorders) and step 9 (profiler rows), which the oracle does not model.
 
+### 6.9 Between steps: database save and restore (WP-301)
+
+What survives between two mode-F steps when the run is saved and restored (`database File`,
+`save <k>`, `wipe`, `model basic …`, `database File`, `restore <k>`; Tcl or Python, one process
+or two). Design: `Ladruno_implementation/301_mpm_modef_restart_design.md`; rulings: the WP-301
+brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record below is shared.
+
+- **When.** Between `mpm analyze` calls, before the first step too (D5: the particles, rows and
+  materials are the initial state). Mode A still refuses a save before its first step, its
+  materials being in the particle elements made at that step. OpenSeesSP / MP stay refused.
+- **The record** (`LadrunoMPMPattern::sendSelf`). `ID(8)` under the host's dbTag: tag,
+  isConstant, payload size, payload dbTag, series class tag and dbTag, 232, and N = the number of
+  particle materials that follow (0 in mode A and in every header before WP-301). The payload
+  Vector (pack version 6) under its own dbTag. Mode F, N > 0: an `ID(2N)` of (classTag, dbTag)
+  per particle in particle order, under the payload's dbTag (an `ID`, filed apart from the
+  Vector), then each material's own `sendSelf` on its dbTag, drawn once and kept (a second save
+  reuses it); a particle with no material sends classTag −1. Then the series.
+- **Restore** (`recvSelf`). The header, the payload (`unpackState`), then N must equal the
+  particle count in mode F and 0 in mode A, or the record is refused as corrupt; the materials
+  through the broker (`getNewNDMaterial`, `setDbTag`, `recvSelf`); then SANISAND's class-wide
+  stage flag is asserted again, last, because `ManzariDafalias::recvSelf` overwrites it from its
+  own record; then the series. A `restore` without `wipe` reaches the live host (Domain's
+  unchanged-geometry branch): the materials it owns are deleted and the Parameters holding them
+  cleaned first, as the destructor does.
+- **Pack version 6** (both modes) = version 5 + the `mpm contact` rows (A, B, mu, in key order),
+  the 15 tallies of `mpm debug contact` (indices 1–15: the last step's and the cumulative ones),
+  and the anti-locking flags of the last step and the epoch's counts. A pack below 6 restores
+  with no rows, the reset tallies (`[0, −1, 0, …]`) and no anti-locking record; a pack below 6
+  that names mode F is refused (no earlier build could write one). `mpm debug packVersion 1…5`
+  from a mode-F host, or from any host with a row, writes 6 with a WARNING (D3).
+- **Not restored** (both modes): the particle writer (re-issue `mpm output`, D4); the last step's
+  contact dumps (`debug contact nodes|grid`, empty after a restore; `record` is off); route S's
+  grid pressure (`info gridPressure`, rebuilt by the next step); the per-step caches (the
+  drained pencil is recomputed); Parameters (`Parameter::sendSelf` is a no-op in OpenSees:
+  re-issue `parameter … loadPattern <tag> …`). `ladrunoThreads` is a process knob: set it after a
+  restore in a fresh process (the threaded engine keeps no state between steps).
+- **What the restored host answers.** At the restore point every host-held query equals the
+  uninterrupted run's, bit for bit; the material-derived ones (`particleData sigZZ`,
+  `particleResponse`) equal it after every continued step (some vanilla materials restore their
+  committed state but not their stress or tangent caches, e.g. DruckerPrager's `mSigma` / `mCep`;
+  the next step recomputes them). `mpm reset` after a restore returns to the state at the first
+  `mpm analyze` (the snapshot is in the pack); the Domain clock is the user's (`setTime`).
+
 ## 7. Grid conditions
 
 Conditions are attached to grid **faces** (§2) and act on the active nodes of that face's node

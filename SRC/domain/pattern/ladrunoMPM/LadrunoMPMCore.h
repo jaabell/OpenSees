@@ -82,6 +82,12 @@ const int    MUT_IDENT = 3;
 const int    MUT_C_NOAPPROACH = 4;
 const int    MUT_C_NORMALFLIP = 5;
 const int    MUT_C_NOFRICTION = 6;
+// WP-301 (G1m): the restart mutants (the host's database restore only; the step ignores them).
+// 7 restores every mode-F particle material with no history (recvSelf, then revertToStart),
+// 8 drops the restored contact tallies, 9 the restored contact rows.
+const int    MUT_R_FRESH = 7;
+const int    MUT_R_NOTALLY = 8;
+const int    MUT_R_NOROWS = 9;
 const double MUT_SCALE_FACTOR = 1.5;
 
 // WP-232i (tests/mpm_bspline_interface.md B4): node-centred uniform B-splines,

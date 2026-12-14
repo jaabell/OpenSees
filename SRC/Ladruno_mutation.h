@@ -136,6 +136,12 @@
 #define LADRUNO_MUT_NOAPPROACH 4
 #define LADRUNO_MUT_NORMALFLIP 5
 #define LADRUNO_MUT_NOFRICTION 6
+// WP-301 (G1m): family MPM only -- the mode-F restart mutants. RSTFRESH gives every restored
+// particle material a fresh history (recvSelf, then revertToStart), RSTNOTALLY drops the restored
+// contact tallies, RSTNOROWS the restored contact rows (LadrunoMPMPattern.cpp, LadrunoMPMImplicit.cpp).
+#define LADRUNO_MUT_RSTFRESH   7
+#define LADRUNO_MUT_RSTNOTALLY 8
+#define LADRUNO_MUT_RSTNOROWS  9
 
 // ---- per-family selector --------------------------------------------------
 // Set by the build system, e.g. -DLADRUNO_MUTATE_CONTINUUM=1. Anything not
@@ -171,6 +177,7 @@
 // SCALE_FACTOR (ADR 232 §8). WP-232l (T11): IDENT cuts the two-phase u-p coupling (Q
 // never assembled, the P5a pressure projection skipped), so the two-phase oracles go red.
 // WP-232m (C10): NOAPPROACH / NORMALFLIP / NOFRICTION (4-6) sabotage the contact step.
+// WP-301 (G1m): RSTFRESH / RSTNOTALLY / RSTNOROWS (7-9) sabotage the mode-F database restore.
 #ifndef LADRUNO_MUTATE_MPM
 #  define LADRUNO_MUTATE_MPM LADRUNO_MUT_NONE
 #endif
