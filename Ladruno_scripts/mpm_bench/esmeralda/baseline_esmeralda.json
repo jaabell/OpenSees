@@ -1,0 +1,52 @@
+{
+ "recorded": "2026-12-14T04:13:13",
+ "builds": {
+  "exe": "87ede8facf115686135d1a6885106a2a169292de",
+  "pyd": "87ede8facf115686135d1a6885106a2a169292de",
+  "exe_path": "/mnt/deadmanschest/nmorabowen/ladruno_build_test/OpenSees_232m_base/build/Release/OpenSees",
+  "exe_mtime": 1796445335.4945507,
+  "pyd_mtime": 1797232386.7454336,
+  "mkl_probe": null
+ },
+ "machine": {
+  "cpu_model": "AMD Ryzen 9 5950X 16-Core Processor",
+  "logical_cores": 32,
+  "ram_bytes": 67317137408,
+  "os": "Linux-6.12.107+deb13-amd64-x86_64-with-glibc2.41",
+  "hostname": "node14"
+ },
+ "repeats": 3,
+ "solver_A": "UmfPack",
+ "rows": {
+  "F/3D/gimp/elastic/N100000/t1": {
+   "T_median": 1325072.0600758742,
+   "spread": 0.0013517157786806014,
+   "N": 98496,
+   "n_ok": 3
+  },
+  "F/3D/gimp/elastic/N100000/t8": {
+   "T_median": 4934773.263123305,
+   "spread": 0.011320321180017577,
+   "N": 98496,
+   "n_ok": 3
+  },
+  "F/3D/gimp/dp/N100000/t1": {
+   "T_median": 697593.2551797762,
+   "spread": 0.0024687531946675913,
+   "N": 98496,
+   "n_ok": 3
+  },
+  "F/2D/bspline2/elastic/N100000/t8": {
+   "T_median": 7981469.076346774,
+   "spread": 0.004690302724434515,
+   "N": 100352,
+   "n_ok": 3
+  },
+  "A/3D/gimp/elastic/N10000/t1": {
+   "T_median": 6713.653419087228,
+   "spread": 0.004278380873828952,
+   "N": 10648,
+   "n_ok": 3
+  }
+ }
+}
