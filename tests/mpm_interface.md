@@ -303,9 +303,17 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   particle count in mode F and 0 in mode A, or the record is refused as corrupt; the materials
   through the broker (`getNewNDMaterial`, `setDbTag`, `recvSelf`); then SANISAND's class-wide
   stage flag is asserted again, last, because `ManzariDafalias::recvSelf` overwrites it from its
-  own record; then the series. A `restore` without `wipe` reaches the live host (Domain's
-  unchanged-geometry branch): the materials it owns are deleted and the Parameters holding them
-  cleaned first, as the destructor does.
+  own record; then the series. A `restore` without `wipe`, on the datastore the `save` opened,
+  reaches the live host when Domain's change stamp is set (its unchanged-geometry branch): the
+  materials it owns are deleted and the Parameters holding them cleaned first, as the destructor
+  does. A Domain that holds only the host never stamps a change, so there (and after a second
+  `database` command, a new channel) Domain rebuilds the host instead; both answer the same.
+  `mpm debug restoreProbe` returns [`recvSelf` calls on this host object, the own materials the
+  last one released] (a test hook).
+- **A record that fails** (a material that does not arrive, a broker miss, a particle with no
+  material: corrupt in mode F) makes `restore` return an error, and the host keeps no partial
+  material block: `mpm analyze` and `mpm criticalTimeStep` then refuse instead of reading a
+  null material.
 - **Pack version 6** (both modes) = version 5 + the `mpm contact` rows (A, B, mu, in key order),
   the 15 tallies of `mpm debug contact` (indices 1–15: the last step's and the cumulative ones),
   and the anti-locking flags of the last step and the epoch's counts. A pack below 6 restores

@@ -204,6 +204,10 @@ def test_g1_restore_without_wipe():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         got = H.run_python(p, "nowipe", str(Path(td) / "mpmdb"))
     _g1_preconditions(got["pre"])
+    # Round 4: the restore reached the LIVE host (one recvSelf on the object the deck built,
+    # which released its own N materials first); a rebuilt host reports [1, 0].
+    n = len(got["pre"]["stateSize"])          # one entry per particle
+    assert got["probe"] == [1.0, float(n)], (got["probe"], n)
     _check(ref, got)
 
 
@@ -385,6 +389,33 @@ def test_g3_python(mat, threads, shape):
         assert got["obs"]["restore"]["info materials"] == ref["obs"]["restore"]["info materials"]
 
 
+def _column3d(mat):
+    """Round 4: a 3D column (gimp, a frictional floor) -- 128 particles of DruckerPrager3D."""
+    return [("wipe", []), ("model", ["basic", "-ndm", 3, "-ndf", 3]), ("nDMaterial", mat),
+            ("mpm", ["grid", H.HOST, "-origin", 0.0, 0.0, 0.0, "-h", 0.25, "-cells", 4, 4, 10,
+                     "-basis", "gimp"]),
+            ("mpm", ["body", 1, "box", 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, "-ppc", 2, "-mat", 1,
+                     "-rho", 2000.0]),
+            ("mpm", ["fix", "xmin", "x"]), ("mpm", ["fix", "ymin", "y"]),
+            ("mpm", ["wall", "zmin", 0.3]), ("mpm", ["gravity", 0.0, 0.0, -10.0])]
+
+
+@pytest.mark.parametrize("shape", ["one", "two"])
+def test_g3_python_dp_3d(shape):
+    """Round 4: one `-ndm 3` mode-F row. The broker makes DruckerPrager3D (14006, the class
+    tag 5b68e55d0's null constructor keeps), and the 3D continuation is bit for bit."""
+    _ops()
+    p = H.plan("g3_dp3d_serial", _column3d(DP), ("crit", 0.25), 16, 32, ndm=3,
+               pre=G1_PRE[:2] + [("materials", ["info", "materials"])])
+    ref = _ref_py(p)
+    assert ref["pre"]["materials"][:2] == [1.0, 14006.0], ref["pre"]["materials"]
+    assert _dp_norm_ep(ref["pre"]) > 0.0, "precondition: no particle has yielded at the save"
+    got = H.python_shape(p, shape)
+    assert got["pre"]["materials"] == ref["pre"]["materials"]
+    _check(ref, got)
+    assert got["obs"]["restore"]["info materials"] == ref["obs"]["restore"]["info materials"]
+
+
 def test_g3_tcl_j2_one_exe():
     """Q5: LadrunoJ2 also runs the same-process Tcl shape (its first Tcl restart coverage)."""
     exe = H.tcl_exe()
@@ -398,13 +429,19 @@ def test_g3_tcl_j2_one_exe():
     _check(ref, got)
 
 
-_PRE301_CHILD = r"""
-import json, os, sys, tempfile
+# The LadrunoSANISAND WP-301 extension Vector: LWX_SIZE = 69 doubles (LadrunoSANISAND.h), so
+# FileDatastore files it as `<db>.VECs.69.<commitTag>` (FileDatastore.cpp: `.VECs.<size>.<tag>`).
+SAN_EXT_SIZE = 69
+
+_EXT_CHILD = r"""
+import glob, json, os, shutil, sys
 sys.path.insert(0, {tests!r})
 from _testbed import ops
 import test_ladruno_mpm_modef_restart as T
 setup, staged = T._soil(T.SAN)
 st = dict(staged)
+td = {td!r}
+EXT = ".VECs.%d.16" % T.SAN_EXT_SIZE
 def run(cmds):
     for c, a in cmds:
         getattr(ops, c)(*a)
@@ -413,59 +450,102 @@ def lst(v):
 def snap():
     return dict(crit=float(ops.mpm("criticalTimeStep")),
                 **{{t: lst(ops.mpm("particleResponse", t))
-                   for t in ("elasticTangent", "stress", "state", "commitStats", "sasStats")}})
+                   for t in ("elasticTangent", "stress", "state", "commitStats", "dualTangentStats",
+                             "sasStats")}})
+def step():
+    ops.mpm("analyze", 1, 0.25 * float(ops.mpm("criticalTimeStep")))
+def restore(db):
+    ops.wipe()                                  # also deletes the datastore (closes its files)
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    ops.database("File", db)
+    ops.restore(16)
+    s = snap()
+    ops.wipe()
+    return s
 run(setup)
 for k in range(16):
-    ops.mpm("analyze", 1, 0.25 * float(ops.mpm("criticalTimeStep")))
+    step()
     if k + 1 in st:
         run(st[k + 1])
-live = snap()
-db = os.path.join({td!r}, "db")
-ops.database("File", db)
+out = {{}}
+dbA, dbB = os.path.join(td, "A"), os.path.join(td, "B")
+ops.database("File", dbA)
 ops.save(16)
-ops.wipe()
-ops.model("basic", "-ndm", 2, "-ndf", 2)
-ops.database("File", db)
-ops.restore(16)
-rest = snap()
-print("PRE301 " + json.dumps(dict(live=live, rest=rest)), flush=True)
+out["liveA"] = snap()
+if {stale!r}:
+    step(); step()                              # another state, saved under the SAME tag
+    ops.database("File", dbB)
+    ops.save(16)
+    out["liveB"] = snap()
+    ops.wipe()
+    assert os.path.exists(dbA + EXT) and os.path.exists(dbB + EXT), sorted(os.listdir(td))
+    out["ext_differs"] = open(dbA + EXT, "rb").read() != open(dbB + EXT, "rb").read()
+    shutil.copyfile(dbB + EXT, os.path.join(td, "Bext"))
+    shutil.copyfile(dbA + EXT, dbB + EXT)       # B's record, A's (stale) extension
+    out["mixed"] = restore(dbB)
+    os.remove(dbB + EXT)                        # B's record, no extension (the pre-WP-301 form)
+    out["noext"] = restore(dbB)
+    shutil.copyfile(os.path.join(td, "Bext"), dbB + EXT)
+    out["proper"] = restore(dbB)
+else:
+    ops.wipe()
+    assert os.path.exists(dbA + EXT), sorted(os.listdir(td))
+    out["proper"] = restore(dbA)
+    os.remove(dbA + EXT)                        # the pre-WP-301 form of the same database
+    out["noext"] = restore(dbA)
+print("EXTCHILD " + json.dumps(out), flush=True)
 """
 
 
-@pytest.mark.parametrize("ext", ["0", "1"], ids=["pre301-record", "wp301-record"])
-def test_g3_sanisand_record_without_the_wp301_extension_restores(ext, tmp_path, monkeypatch):
-    """WP-301 (coordinator ruling): LadrunoSANISAND's pre-WP-301 wire block is unchanged (tag
-    272.1), and mCe plus the two censuses travel in a SEPARATE extension Vector. A database
-    written WITHOUT it (LADRUNO_SANISAND_WIRE_EXT=0 omits it on save, i.e. the pre-WP-301
-    record) must still restore -- no refusal -- with the pre-WP-301 behaviour: committed state
-    identical, mCe rebuilt from mK, mG (so it differs from the live one at this deck: the test
-    is not vacuous), censuses as a pre-WP-301 restore leaves them; FileDatastore prints its
-    miss. The `1` row is the control: the extension restores mCe, crit and both censuses."""
+def _ext_child(tmp_path, stale):
     _ops()
     import json
     from _testbed.subprocess_run import run_python_script
-    monkeypatch.setenv("LADRUNO_SANISAND_WIRE_EXT", ext)
-    rc, out = run_python_script(_PRE301_CHILD.format(tests=str(TESTS), td=str(tmp_path)),
-                                cwd=str(tmp_path), timeout=600, merge_stderr=True)
-    line = next((ln for ln in out.splitlines() if ln.startswith("PRE301 ")), None)
-    log = "\n".join(ln for ln in out.splitlines() if not ln.startswith("PRE301 "))[-3000:]
+    rc, out = run_python_script(_EXT_CHILD.format(tests=str(TESTS), td=str(tmp_path), stale=stale),
+                                cwd=str(tmp_path), timeout=900, merge_stderr=True)
+    line = next((ln for ln in out.splitlines() if ln.startswith("EXTCHILD ")), None)
+    log = "\n".join(ln for ln in out.splitlines() if not ln.startswith("EXTCHILD "))[-3000:]
     assert rc == 0 and line is not None, log
-    r = json.loads(line[len("PRE301 "):])
-    live, rest = r["live"], r["rest"]
+    return json.loads(line[len("EXTCHILD "):]), out, log
+
+
+def test_g3_sanisand_record_without_the_wp301_extension_restores(tmp_path):
+    """WP-301 (coordinator rulings): LadrunoSANISAND's wire block is unchanged (tag 272.1), and
+    mCe, the two censuses and the dual record flags travel in a SEPARATE extension Vector. A
+    database WITHOUT it -- the pre-WP-301 form, made here by deleting the extension's
+    FileDatastore file after the save -- must still restore, no refusal, with the pre-WP-301
+    behaviour: committed state identical, mCe rebuilt from mK, mG (so it differs from the live
+    one at this deck: not vacuous), censuses as a pre-WP-301 restore leaves them. FileDatastore
+    prints its miss (vanilla). The same database WITH its extension restores mCe, crit and the
+    censuses as the live run held them."""
+    r, out, log = _ext_child(tmp_path, False)
+    live, proper, noext = r["liveA"], r["proper"], r["noext"]
     for key in ("stress", "state", "sasStats"):
-        assert rest[key] == live[key], key
-    if ext == "0":
-        assert "FileDatastore::recvVector() - failed" in out, log
-        assert rest["elasticTangent"] != live["elasticTangent"], \
-            "VACUOUS: the rebuilt mCe equals the live one at this deck"
-        assert rest["crit"] != live["crit"]
-        assert all(v == 0.0 for v in rest["commitStats"]), rest["commitStats"][:6]
-        assert any(v != 0.0 for v in live["commitStats"])
-    else:
-        assert "FileDatastore::recvVector() - failed" not in out, log
-        assert rest["elasticTangent"] == live["elasticTangent"]
-        assert rest["crit"] == live["crit"]
-        assert rest["commitStats"] == live["commitStats"]
+        assert proper[key] == live[key] and noext[key] == live[key], key
+    for key in ("elasticTangent", "crit", "commitStats"):
+        assert proper[key] == live[key], key
+    assert "FileDatastore::recvVector() - failed" in out, log
+    assert noext["elasticTangent"] != live["elasticTangent"], \
+        "VACUOUS: the rebuilt mCe equals the live one at this deck"
+    assert noext["crit"] != live["crit"]
+    assert all(v == 0.0 for v in noext["commitStats"]), noext["commitStats"][:6]
+    assert any(v != 0.0 for v in live["commitStats"])
+
+
+def test_g3_sanisand_stale_extension_is_ignored(tmp_path):
+    """Round 4: an older build re-saving the same tag into the same directory leaves this
+    build's extension file behind. Its fingerprint (the base record's strain and stress, a hash
+    of the LWIRE block) does not match the record it now sits beside, so it is ignored: the
+    restore equals the no-extension restore of the same record in every number. Built here by
+    copying the extension of a save at another state over the record's own."""
+    r, out, log = _ext_child(tmp_path, True)
+    assert r["ext_differs"], "VACUOUS: the two saves wrote the same extension"
+    mixed, noext, proper, liveB = r["mixed"], r["noext"], r["proper"], r["liveB"]
+    for key in mixed:
+        assert mixed[key] == noext[key], key
+    assert proper["elasticTangent"] == liveB["elasticTangent"]
+    assert noext["elasticTangent"] != liveB["elasticTangent"], \
+        "VACUOUS: the extension would change nothing at this state"
 
 
 # --------------------------------------------------------------------------- #
@@ -639,6 +719,65 @@ def test_g5_mode_f_save_before_first_step(shape):
     ref = _ref_py(p)
     got = H.python_shape(p, shape)
     _check(ref, got)
+
+
+# DruckerPrager::sendSelf sends a Vector(45) (DruckerPrager.cpp, sendSelf), filed by FileDatastore as
+# `<db>.VECs.45.<commitTag>`: deleting that one file corrupts every particle material's record.
+_CORRUPT_CHILD = r"""
+import os, sys
+sys.path.insert(0, {tests!r})
+from _testbed import ops
+import test_ladruno_mpm_modef_restart as T
+def run(cmds):
+    for c, a in cmds:
+        getattr(ops, c)(*a)
+def ok(f, *a):
+    try:
+        f(*a)
+        return "OK"
+    except Exception as exc:
+        return "ERR"
+run(T._column(T.DP))
+if not {wipe!r}:                 # stamp a Domain change: the restore reaches the LIVE host
+    ops.node(232001, 1.0e3, 1.0e3)
+    ops.fix(232001, 1, 1)
+for k in range(5):
+    ops.mpm("analyze", 1, 1.0e-4)
+db = os.path.join({td!r}, "db")
+ops.database("File", db)
+ops.save(5)
+assert os.path.exists(db + ".VECs.45.5"), sorted(os.listdir({td!r}))
+os.remove(db + ".VECs.45.5")
+if {wipe!r}:
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    ops.database("File", db)
+print("CORRUPT restore", ok(ops.restore, 5), flush=True)
+print("CORRUPT analyze", ok(ops.mpm, "analyze", 1, 1.0e-4), flush=True)
+print("CORRUPT crit", ok(ops.mpm, "criticalTimeStep"), flush=True)
+print("CORRUPT alive", flush=True)
+"""
+
+
+@pytest.mark.parametrize("wipe", [False, True], ids=["live-host", "wiped"])
+def test_g5_corrupt_material_record_refuses_cleanly(wipe, tmp_path):
+    """Round 4: a material record that fails to arrive (its FileDatastore file deleted between
+    save and restore) makes `restore` return an error, and the host keeps NO partial material
+    block: a following `mpm analyze` and `mpm criticalTimeStep` refuse instead of dereferencing
+    a null material. `live-host` restores in place (a fixed stray node stamps a Domain change,
+    so Domain::recvSelf takes its unchanged-geometry branch and the failed host STAYS in the
+    Domain: the case that crashed); `wiped` rebuilds it (Domain::recvSelf does not add a host
+    that failed, so the refusal there is "no MPM grid")."""
+    _ops()
+    from _testbed.subprocess_run import run_python_script
+    rc, out = run_python_script(_CORRUPT_CHILD.format(tests=str(TESTS), td=str(tmp_path), wipe=wipe),
+                                cwd=str(tmp_path), timeout=600, merge_stderr=True)
+    marks = dict(ln.split()[1:3] for ln in out.splitlines()
+                 if ln.startswith("CORRUPT ") and len(ln.split()) >= 3)
+    assert rc == 0 and "CORRUPT alive" in out, out[-3000:]
+    assert marks == {"restore": "ERR", "analyze": "ERR", "crit": "ERR"}, (marks, out[-3000:])
+    if not wipe:
+        assert "failed to receive itself" in out, out[-3000:]
 
 
 def test_g5_mode_a_pre_step_save_still_refused(tmp_path):

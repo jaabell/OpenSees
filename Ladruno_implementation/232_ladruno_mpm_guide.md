@@ -272,7 +272,9 @@ grid conditions, the stage records and the time series come back, and the run co
 bit, at any `ladrunoThreads` count (set it again in a new process). Not restored, in either mode:
 the particle writer (re-issue `mpm output`), Parameters (re-issue `parameter … loadPattern <tag>
 …`), and the last step's contact dumps and route-S grid pressure. A restore without `wipe` is
-admitted and replaces the live host's state. `mpm reset` after a restore goes back to the state at
+admitted and replaces the live host's state (reuse the datastore the save opened; with only the
+host in the Domain, OpenSees rebuilds the host instead, with the same result). A record that
+fails to restore leaves no partial materials: `mpm analyze` and `criticalTimeStep` refuse. `mpm reset` after a restore goes back to the state at
 the first `mpm analyze`; the Domain clock is yours (`setTime 0` to rerun the same epoch). Spec:
 `tests/mpm_interface.md` §6.9.
 
@@ -571,6 +573,8 @@ thread the step runs the serial code unchanged.
   OpenMP workers sleep through the serial material and commit loops (Intel / LLVM libiomp:
   `kmp_set_blocktime` 0 for that span, restored after; nothing changes with other runtimes).
   `mpm debug threads` returns the last step's [transfer-loop, material-loop] thread counts.
+  (`mpm debug restoreProbe` is WP-301's restart test hook: [`recvSelf` calls on this host
+  object, own materials the last one released].)
 - **Same answer at every thread count, bit for bit.** P2G and the second projection are computed
   per node as a gather over the node's contributions in ascending (particle, entry) order, which
   is the serial loop's summation order. The slaved ghosts fold in the serial order. Reductions are

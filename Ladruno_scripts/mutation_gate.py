@@ -232,8 +232,14 @@ FAMILIES = {
         # WP-301 (G1m): three restart mutants, scored on the mode-F restart file's Python shapes
         # (a mutant build has no OpenSees.exe): RSTFRESH restores every particle material with
         # no history, RSTNOTALLY drops the restored contact tallies, RSTNOROWS the restored rows.
-        # The gate row is "each mutant turns G1 red" (must_kill below). The floors are provisional
-        # at one kill (0.01) until the orchestrator's mutant builds measure them; then ratchet.
+        # The gate row is "each mutant turns G1 red" (must_kill below). The floors were provisional
+        # at one kill (0.01) until measured, then ratcheted; never lower them. Measured
+        # 2026-12-14 on mutants built from 851e8a386: each of RSTFRESH, RSTNOTALLY and RSTNOROWS
+        # turns 12/12 of test_g1_python red (pytest run by hand: `mutation_gate.py run
+        # --module-dir` finds no tests on Windows, issue #1300, so no whole-file score exists
+        # yet). The floor is the lower bound those 12 kills guarantee over the file's 70
+        # collected tests (12/70 = 0.171, every other test counted a survivor): 0.17. Re-measure
+        # the whole-file score once #1300 is fixed and ratchet to just under it.
         "paths_by_mode": {"IDENT": ["test_ladruno_mpm_twophase_oracle.py",
                                     "test_ladruno_mpm_twophase_fe_identity.py"],
                           "NOAPPROACH": ["test_ladruno_mpm_contact_c0.py"],
@@ -252,7 +258,7 @@ FAMILIES = {
                       "RSTNOROWS": ["test_ladruno_mpm_modef_restart::test_g1_python"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
                       "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42,
-                      "RSTFRESH": 0.01, "RSTNOTALLY": 0.01, "RSTNOROWS": 0.01},
+                      "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17},
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended

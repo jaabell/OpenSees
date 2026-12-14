@@ -186,6 +186,14 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // WP-253: 1 when the OpenMP quiet span can act (libiomp's kmp_set_blocktime resolved)
   int quietSpanAvailable(void) const;
   bool isAborted(void) const { return aborted; }
+  // WP-301 (round 4): `mpm debug restoreProbe` -> [recvSelf calls on THIS object, the own
+  // materials the last one released]. A restore without `wipe` reaches the live host and
+  // releases its N materials; a rebuilt host reports 0.
+  int restoreCalls(void) const { return restoreCount; }
+  int restoreReleasedLast(void) const { return restoreReleased; }
+  // WP-301 (round 4): false when mode F's per-particle materials are incomplete (a failed
+  // restore releases them): the material-reading queries refuse instead of dereferencing.
+  bool materialsComplete(void) const;
 
   double criticalTimeStep(void);
   // Run nSteps explicit steps of dt. 0 on success; -1 on a refusal or failure
@@ -486,7 +494,9 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   std::vector<ParamRef>   paramRefs;       // Parameters that hold our materials (F2)
 
   void detachParameters(void);
-  void releaseOwnMaterials(void);       // WP-301 (Q1): before a restore re-assigns `mats`
+  int  releaseOwnMaterials(void);       // WP-301 (Q1): before a restore re-assigns `mats`; returns the count deleted
+  int  restoreCount = 0;                // WP-301 (round 4): restoreProbe
+  int  restoreReleased = -1;            // WP-301 (round 4): restoreProbe
   // WP-232k (D9, D10, D13)
   struct StageReg { int matTag; bool intPath; };
   std::vector<StageReg>   stageRegs;       // Parameter ids STAGE_PARAM_BASE + index

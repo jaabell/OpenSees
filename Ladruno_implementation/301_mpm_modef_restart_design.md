@@ -94,6 +94,25 @@ owns, as the destructor does (`Pattern.cpp:334-351`). The `v < 6` branch of `unp
 clears `eng.contact` and calls `eng.contactResetTallies()`, so a live host never keeps old rows
 (D3: v1–v5 "restore with no rows"). A test covers it (Q7).
 
+**Round 4 (the ready-flip critic).** Two conditions decide the branch, and the first test met
+neither: `Domain::recvSelf` rebuilds when `currentGeoTag == 0 || lastChannel !=
+theChannel.getTag() || domainData(0) != currentGeoTag` (`Domain.cpp:4094`). A second `database
+File` makes a new FileDatastore and so a new channel tag; and a Domain holding only the host
+never stamps a change (`addLoadPattern` calls `domainChange()` only for a pattern with SPs), so
+`currentGeoTag` stays 0. The Q7 row now reuses the datastore the save opened and adds one fully
+fixed stray node (stamps a change; mode F refuses a free FE DOF), and asserts `mpm debug
+restoreProbe` = [1, N]: one `recvSelf` on the object the deck built, which released its own N
+materials. The numbers alone could not catch a missing `releaseOwnMaterials` (the old materials
+just leak); the probe's second entry can.
+
+**A failed restore.** Every `return -1` after `mats.assign(nMat, 0)` first calls
+`releaseOwnMaterials()`, which now also clears a block of nulls, so `mats.size() != P.size()`
+and `mpm analyze`'s size guard refuses; `criticalTimeStep` gained the same guard
+(`materialsComplete()`). A particle record with classTag −1 is refused as corrupt in mode F (a
+mode-F particle always holds a material). G5 row: delete the DruckerPrager records'
+FileDatastore file (`.VECs.45.<tag>`) between save and restore; `restore` errors and both
+queries refuse, with the host live (stray node) or rebuilt (`wipe`).
+
 ## 3. Pack v6 (D2) and the older packs (D3)
 
 **Now.** `const int MPM_PACK_VERSION = 5;` (`Implicit.cpp:1571`). `setPackVersion` accepts

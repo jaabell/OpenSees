@@ -527,18 +527,39 @@ LadrunoMPMPattern::sendSelf(int commitTag, Channel &theChannel)
 // re-assigns `mats`: the materials this host owns (mode F, or mode A before its first step) are
 // deleted first, and the Parameters that hold them are cleaned (detachParameters), as the
 // destructor does. Materials owned by particle elements are the elements' (mode A).
-void
+int
 LadrunoMPMPattern::releaseOwnMaterials(void)
 {
-  bool any = false;
+  int own = 0;
   for (size_t p = 0; p < mats.size(); p++)
-    if (mats[p] != 0 && (p >= matOwnedByEle.size() || !matOwnedByEle[p])) any = true;
-  if (!any) return;
+    if (mats[p] != 0 && (p >= matOwnedByEle.size() || !matOwnedByEle[p])) own++;
+  if (own == 0) {
+    // WP-301 (round 4): a failed restore's partial block holds only nulls: clear it, so the
+    // size guards (analyze, materialsComplete) refuse instead of dereferencing a null.
+    bool allOwn = true;
+    for (size_t p = 0; p < matOwnedByEle.size(); p++)
+      if (matOwnedByEle[p]) allOwn = false;
+    if (allOwn) { mats.clear(); matOwnedByEle.clear(); }
+    return 0;
+  }
   detachParameters();
   for (size_t p = 0; p < mats.size(); p++)
     if (p >= matOwnedByEle.size() || !matOwnedByEle[p]) delete mats[p];
   mats.clear();
   matOwnedByEle.clear();
+  return own;
+}
+
+// WP-301 (round 4): mode F holds one material per particle; anything else (a failed restore
+// released them) refuses the material-reading queries.
+bool
+LadrunoMPMPattern::materialsComplete(void) const
+{
+  if (theMode != MODE_EXPLICIT) return true;
+  if ((int)mats.size() != eng.P.size()) return false;
+  for (size_t p = 0; p < mats.size(); p++)
+    if (mats[p] == 0) return false;
+  return true;
 }
 
 int
@@ -549,7 +570,8 @@ LadrunoMPMPattern::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker
     opserr << "ERROR LadrunoMPMPattern::recvSelf -- failed to receive the header\n";
     return -1;
   }
-  releaseOwnMaterials();               // WP-301 (Q1): a restore without `wipe`
+  restoreReleased = releaseOwnMaterials();   // WP-301 (Q1): a restore without `wipe`
+  restoreCount++;                            // WP-301 (round 4): restoreProbe
   this->setTag(hdr(0));
   isConstant = hdr(1);
   hostPayloadDbTag = hdr(3);
@@ -570,6 +592,9 @@ LadrunoMPMPattern::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker
   }
   if (nMat > 0) {
     ID mh(2 * nMat);
+    // WP-301 (round 4): every failure from here on releases the partial block, so `mats` is
+    // empty and mpm analyze / criticalTimeStep refuse (size guard, materialsComplete) instead
+    // of dereferencing a null. The headers' recv failed before any material existed.
     if (theChannel.recvID(hostPayloadDbTag, commitTag, mh) < 0) {
       opserr << "ERROR LadrunoMPMPattern::recvSelf -- failed to receive the material headers\n";
       return -1;
@@ -578,10 +603,16 @@ LadrunoMPMPattern::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker
     matOwnedByEle.clear();             // the host owns them (the destructor deletes them)
     for (int p = 0; p < nMat; p++) {
       const int ct = mh(2 * p);
-      if (ct == -1) continue;          // D1: a particle with no material
+      if (ct == -1) {                  // WP-301 (round 4): mode F holds a material per particle
+        opserr << "ERROR LadrunoMPMPattern::recvSelf -- corrupt restart record: particle id "
+               << std::to_string((long long)eng.P.id[p]).c_str() << " has no material\n";
+        releaseOwnMaterials();
+        return -1;
+      }
       NDMaterial *m = theBroker.getNewNDMaterial(ct);
       if (m == 0) {
         opserr << "ERROR LadrunoMPMPattern::recvSelf -- the broker has no NDMaterial " << ct << "\n";
+        releaseOwnMaterials();
         return -1;
       }
       m->setDbTag(mh(2 * p + 1));
@@ -589,6 +620,7 @@ LadrunoMPMPattern::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker
         delete m;
         opserr << "ERROR LadrunoMPMPattern::recvSelf -- the material of particle id "
                << std::to_string((long long)eng.P.id[p]).c_str() << " failed to receive itself\n";
+        releaseOwnMaterials();
         return -1;
       }
       if (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_R_FRESH) m->revertToStart();   // WP-301 G1m (i)

@@ -2922,6 +2922,29 @@ static const double kLadrunoSanWireTag = 272.1;   // 152.1: + tcP0Max and 4 cens
 // The LWIRE block above is left as WP-272/278 wrote it, so older databases restore.
 static const double kLadrunoSanWireExtTag = 301.1;
 
+// Ladruno WP-301 round 4: the extension's fingerprint of its main record -- the committed
+// strain and stress the base record carries, and a 32-bit FNV-1a of the LWIRE block's bytes
+// (held exactly in a double). Computed from the members AFTER the base recvSelf restored
+// them on the receiving side, so the two ends hash the same values.
+void
+LadrunoSANISAND::ladrunoWireFingerprint(const Vector &lwire, double fp[13]) const
+{
+    for (int i = 0; i < 6; i++) {
+        fp[i]     = mEpsilon(i);
+        fp[6 + i] = mSigma(i);
+    }
+    unsigned int h = 2166136261u;
+    for (int k = 0; k < lwire.Size(); k++) {
+        const double v = lwire(k);
+        const unsigned char *b = reinterpret_cast<const unsigned char *>(&v);
+        for (size_t j = 0; j < sizeof(double); j++) {
+            h ^= b[j];
+            h *= 16777619u;
+        }
+    }
+    fp[12] = (double)h;
+}
+
 int
 LadrunoSANISAND::sendSelf(int commitTag, Channel &theChannel)
 {
@@ -3060,11 +3083,8 @@ LadrunoSANISAND::sendSelf(int commitTag, Channel &theChannel)
     // an owed record or an unread eager pass is retired AT the restore (census [9] /
     // [11], what ladrunoDualBeginUpdate would count one update later), and the two
     // read flags (the adaptive strategy's eager decision) are restored verbatim.
-    // LADRUNO_SANISAND_WIRE_EXT=0 omits it on a DATASTORE only, so a test can write the
-    // pre-WP-301 record; a stream channel always carries it (recvSelf reads it there).
-    const char *ext = std::getenv("LADRUNO_SANISAND_WIRE_EXT");               // Ladruno WP-301
-    if (ext != 0 && strcmp(ext, "0") == 0 && theChannel.isDatastore())        // Ladruno WP-301
-        return 0;
+    // Round 4: it ends with a fingerprint of the main record (LWX_FP), so recvSelf can
+    // tell a stale extension (another save's) from this one.
     static Vector ladrunoExt(LWX_SIZE);                                       // Ladruno WP-301
     ladrunoExt(LWX_TAG) = kLadrunoSanWireExtTag;
     for (int i = 0; i < 6; i++)
@@ -3079,6 +3099,12 @@ LadrunoSANISAND::sendSelf(int commitTag, Channel &theChannel)
     ladrunoExt(LWX_DFLAGS + 1) = mLadrunoDualEagerUnread ? 1.0 : 0.0;
     ladrunoExt(LWX_DFLAGS + 2) = mLadrunoDualReadSinceUpdate ? 1.0 : 0.0;
     ladrunoExt(LWX_DFLAGS + 3) = mLadrunoDualReadThisStep ? 1.0 : 0.0;
+    {
+        double fp[13];
+        this->ladrunoWireFingerprint(ladrunoData, fp);
+        for (int i = 0; i < 13; i++)
+            ladrunoExt(LWX_FP + i) = fp[i];
+    }
     res = theChannel.sendVector(this->getDbTag(), commitTag, ladrunoExt);
     if (res < 0) {
         opserr << "WARNING: LadrunoSANISAND::sendSelf - failed to send the WP-301 extension"
@@ -3280,16 +3306,26 @@ LadrunoSANISAND::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker &
 
     // Ladruno WP-301: the extension Vector, if the record has one. Only a DATASTORE
     // can hold a pre-WP-301 record; a stream channel (an MP transfer) is the same
-    // build at both ends, whose sendSelf always sends it. A pre-WP-301 database has no record of this size: FileDatastore prints
-    // "FileDatastore::recvVector() - failed" for it, the read returns < 0 and the
-    // point keeps the pre-WP-301 behaviour (mCe from the base recvSelf's
-    // GetStiffness(mK, mG), the censuses as restored before). Not a refusal.
+    // build at both ends, whose sendSelf always sends it. A pre-WP-301 database has no
+    // record of this size: FileDatastore prints "FileDatastore::recvVector() - failed"
+    // for it (vanilla; it also creates an empty .VECs.<LWX_SIZE>.<commitTag> file), the
+    // read returns < 0 and the point keeps the pre-WP-301 behaviour (mCe from the base
+    // recvSelf's GetStiffness(mK, mG), the censuses as restored before). Not a refusal.
+    // Round 4: an extension whose fingerprint (LWX_FP) does not match the record just
+    // restored is another save's (a stale file) and is ignored the same way.
     // Assigned LAST, after every call above that could touch these members.
     {
         static Vector ladrunoExt(LWX_SIZE);                                   // Ladruno WP-301
         ladrunoExt.Zero();
         const int rx = theChannel.recvVector(this->getDbTag(), commitTag, ladrunoExt);
-        if (rx >= 0 && ladrunoExt(LWX_TAG) == kLadrunoSanWireExtTag) {
+        bool match = (rx >= 0 && ladrunoExt(LWX_TAG) == kLadrunoSanWireExtTag);
+        if (match) {
+            double fp[13];
+            this->ladrunoWireFingerprint(ladrunoData, fp);
+            for (int i = 0; i < 13 && match; i++)
+                match = (ladrunoExt(LWX_FP + i) == fp[i]);
+        }
+        if (match) {
             for (int i = 0; i < 6; i++)
                 for (int j = 0; j < 6; j++)
                     mCe(i, j) = ladrunoExt(LWX_CE + 6 * i + j);
@@ -3309,8 +3345,9 @@ LadrunoSANISAND::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker &
             mLadrunoDualReadSinceUpdate = (ladrunoExt(LWX_DFLAGS + 2) != 0.0);
             mLadrunoDualReadThisStep    = (ladrunoExt(LWX_DFLAGS + 3) != 0.0);
         } else if (!theChannel.isDatastore()) {
-            opserr << "WARNING: LadrunoSANISAND::recvSelf - the WP-301 extension did not arrive"
-                   << " on a stream channel (the sender is another build)" << endln;
+            opserr << "WARNING: LadrunoSANISAND::recvSelf - the WP-301 extension did not arrive,"
+                   << " or does not match its record, on a stream channel (the sender is another"
+                   << " build)" << endln;
             return -1;
         }
     }

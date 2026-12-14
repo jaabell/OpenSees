@@ -730,6 +730,11 @@ int cmdDebug(LadrunoMPMPattern *h)
   if (what == "injectRefusal") { h->injectCommitRefusal(); return 0; }   // W17 test hook
   if (what == "staleRefusal") { h->injectStaleRefusal(); return 0; }     // W17 test hook
   if (what == "aborted") return outInt(h->isAborted() ? 1 : 0);
+  if (what == "restoreProbe") {                                        // WP-301 (round 4) test hook
+    int v[2] = {h->restoreCalls(), h->restoreReleasedLast()};
+    int two = 2;
+    return OPS_SetIntOutput(&two, v, false);
+  }
   if (what == "failAttempt") {                                         // WP-232f retry test hook
     int k, m = 1;
     bool after = false;
@@ -887,6 +892,10 @@ int ladrunoMPMDoubleQuery(Domain *dom, const std::vector<std::string> &a, std::v
     return 1;
   }
   if (sub == "criticalTimeStep") {
+    // WP-301 (round 4): a failed mode-F restore leaves no particle materials to read
+    if (!h->materialsComplete())
+      return fail("criticalTimeStep -- the particle materials are incomplete (a failed restore?);"
+                  " refused");
     // WP-232l (interface §5, A6): the discrete drained / undrained pencil, 2 / omega_max
     if (a.size() > 1 && (a[1] == "drainedPencil" || a[1] == "undrainedPencil")) {
       std::string err;

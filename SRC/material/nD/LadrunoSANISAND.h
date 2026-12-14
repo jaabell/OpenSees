@@ -705,8 +705,15 @@ class LadrunoSANISAND : public ManzariDafalias
         LWX_DSTATS = LWX_COMMIT + 3,             // mLadrunoDualStats: LDUAL_STATS_N
         LWX_DFLAGS = LWX_DSTATS + LDUAL_STATS_N, // dual record flags: Pending, EagerUnread,
                                                  // ReadSinceUpdate, ReadThisStep (4)
-        LWX_SIZE   = LWX_DFLAGS + 4
+        LWX_FP     = LWX_DFLAGS + 4,             // fingerprint of the main record (round 4):
+                                                 // mEpsilon (6), mSigma (6), FNV-1a of the LWIRE block
+        LWX_SIZE   = LWX_FP + 13
     };
+    // WP-301 round 4: the extension's fingerprint of the record it belongs to (the base's
+    // committed strain and stress, as the base recvSelf restored them, and a hash of the
+    // LWIRE block). A stale extension -- an older build re-saved the same tag into the same
+    // directory and left this build's extension file behind -- does not match and is ignored.
+    void ladrunoWireFingerprint(const Vector &lwire, double fp[13]) const;
     static_assert(LWX_SIZE != 97 && LWX_SIZE != LWIRE_SIZE,
                   "LadrunoSANISAND WP-301 extension Vector must differ in size from "
                   "ManzariDafalias's Vector(97) and the LWIRE block: the datastore keys vectors by size");

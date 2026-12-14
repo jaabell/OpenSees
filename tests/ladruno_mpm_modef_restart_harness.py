@@ -222,11 +222,16 @@ def save():
 
 
 def restore(wipe=True):
+    # Round 4 (the ready-flip critic): without `wipe` the restore must REUSE the datastore
+    # save() opened. A second `database File` makes a new FileDatastore, a new channel tag,
+    # and Domain::recvSelf then rebuilds the host instead of reaching the live one.
     if wipe:
         ops.wipe()
         ops.model("basic", "-ndm", P["ndm"], "-ndf", P["ndm"])
-    ops.database("File", db)
+        ops.database("File", db)
     ops.restore(P["K"] if P["K"] > 0 else 1)
+    # [recvSelf calls on the host object now in the Domain, own materials it released]
+    res["probe"] = q("debug", "restoreProbe")
 
 
 K, N = P["K"], P["N"]
@@ -256,6 +261,14 @@ elif role == "restore":
     res["obs"]["restore"] = observe("host")
     step_to(K, N, observe_from=K)
 elif role == "nowipe":
+    # Domain::recvSelf rebuilds everything while its change stamp is 0 (Domain.cpp, the
+    # `currentGeoTag == 0 || lastChannel != ...` test), and a Domain holding only the host
+    # never stamps a change (addLoadPattern marks one only for a pattern with SPs). A fully
+    # fixed stray node (mode F refuses a free FE DOF, D2) stamps it, so the same-channel
+    # restore takes the unchanged-geometry branch and reaches the LIVE host, as it would in
+    # a model that also holds an FE mesh.
+    ops.node(HOST * 1000 + 1, *([1.0e3] * P["ndm"]))
+    ops.fix(HOST * 1000 + 1, *([1] * P["ndm"]))
     save()
     threads(P["threads_after"])
     step_to(K, N)                   # the live host moves on, then is restored in place
