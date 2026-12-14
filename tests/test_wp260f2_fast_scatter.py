@@ -379,13 +379,14 @@ def test_r7_2_r7_3_r7_5_pardiso_threaded_csr_and_symguard():
         _MPM_MODEA_SCRIPT,
         {
             "TEST_NT": "4",
+            "TEST_MAT_TYPE": "0",
             "LADRUNO_FAST_SCATTER": "1",
             "LADRUNO_FAST_SCATTER_MAX_MB": "1",
             "LADRUNO_BULK_GRAPH": "1",
         },
     )
-    assert r_cap["csr_hash"] == r0["csr_hash"]
-    assert r_cap["state_hash"] == r0["state_hash"]
+    assert r_cap["csr_hash"] == r_base["csr_hash"]
+    assert r_cap["state_hash"] == r_base["state_hash"]
 
 
 def _find_mp():
