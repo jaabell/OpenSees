@@ -77,8 +77,13 @@ bool g_destroyHookRegistered = false;
 void
 ladrunoFastScatterOnSOEDestroy(const LinearSOE *deadSOE)
 {
-  if (g_fastScatterPlan.soe == deadSOE)
+  if (g_fastScatterPlan.soe == deadSOE) {
     g_fastScatterPlan.clear();
+    if (g_fastScatterCfg.stats) {
+      std::fprintf(stderr, "fastScatter: cleared capBytes=%zu\n",
+                   g_fastScatterPlan.capacityBytes());
+    }
+  }
 }
 
 static inline uint64_t
@@ -226,21 +231,19 @@ ladrunoGetFastScatterPlan(AnalysisModel *theModel, const LinearSOE *theSOE)
       bucket.push_back(u);
       plan.feStencilIdx[idx] = u;
       if (maxBytes > 0 && totalMapEntries * sizeof(int32_t) > maxBytes) {
-        // Exceeded LADRUNO_FAST_SCATTER_MAX_MB (R9-1): release tables and cache
-        // capped=true for this (soe, model, gen) so subsequent calls fall back to addA in O(1).
+        // Exceeded LADRUNO_FAST_SCATTER_MAX_MB (R9-1 / R10-2): swap out all heap
+        // buffers (capacity == 0) and cache capped=true for this (soe, model, gen)
+        // so subsequent calls fall back to addA in O(1) with zero retained RAM.
         const int nUniqueSoFar = static_cast<int>(plan.uniqueNr.size());
-        plan.fes.clear();
-        plan.feStencilIdx.clear();
-        plan.uniqueNr.clear();
-        plan.uniqueMapOff.clear();
-        plan.mapPool.clear();
+        plan.releaseStorage();
         plan.capped = true;
         if (g_fastScatterCfg.stats) {
           const double ms = std::chrono::duration<double, std::milli>(
               std::chrono::steady_clock::now() - t0).count();
           std::fprintf(stderr,
-              "fastScatter: nFE=%zu nUnique>=%d mapPoolBytes>=%zu buildMs=%.3f capped=1\n",
-              nFE, nUniqueSoFar, totalMapEntries * sizeof(int32_t), ms);
+              "fastScatter: nFE=%zu nUnique>=%d mapPoolBytes>=%zu buildMs=%.3f capped=1 capBytes=%zu\n",
+              nFE, nUniqueSoFar, totalMapEntries * sizeof(int32_t), ms,
+              plan.capacityBytes());
         }
         return nullptr;
       }
@@ -271,8 +274,9 @@ ladrunoGetFastScatterPlan(AnalysisModel *theModel, const LinearSOE *theSOE)
     const double ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - t0).count();
     std::fprintf(stderr,
-        "fastScatter: nFE=%zu nUnique=%d mapPoolBytes=%zu buildMs=%.3f capped=0\n",
-        nFE, nUnique, totalMapEntries * sizeof(int32_t), ms);
+        "fastScatter: nFE=%zu nUnique=%d mapPoolBytes=%zu buildMs=%.3f capped=0 capBytes=%zu\n",
+        nFE, nUnique, totalMapEntries * sizeof(int32_t), ms,
+        plan.capacityBytes());
   }
 
   return &plan;

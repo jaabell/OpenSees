@@ -70,7 +70,9 @@ def _run_child(script: str, extra_env: dict[str, str] | None = None) -> dict:
     assert proc.returncode == 0, f"child failed ({proc.returncode}):\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("JSON ")]
     assert lines, f"no JSON line in output:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-    return json.loads(lines[-1][5:])
+    res = json.loads(lines[-1][5:])
+    res["_stderr"] = proc.stderr
+    return res
 
 
 _GRAPH_TRANSFORMATION_SCRIPT = r"""
@@ -374,7 +376,8 @@ def test_r7_2_r7_3_r7_5_pardiso_threaded_csr_and_symguard():
     assert r_a1["sym_guard"] == r_a0["sym_guard"]
 
 
-    # 4. R9-1 memory cap fallback (LADRUNO_FAST_SCATTER_MAX_MB=1): falls back cleanly to addA, 0-ULP identical
+    # 4. R9-1 / R10-2 memory cap fallback (LADRUNO_FAST_SCATTER_MAX_MB=1):
+    # falls back cleanly to addA, 0-ULP identical, AND releases vector capacity (capBytes=0).
     r_cap = _run_child(
         _MPM_MODEA_SCRIPT,
         {
@@ -382,11 +385,15 @@ def test_r7_2_r7_3_r7_5_pardiso_threaded_csr_and_symguard():
             "TEST_MAT_TYPE": "0",
             "LADRUNO_FAST_SCATTER": "1",
             "LADRUNO_FAST_SCATTER_MAX_MB": "1",
+            "LADRUNO_FAST_SCATTER_STATS": "1",
             "LADRUNO_BULK_GRAPH": "1",
         },
     )
     assert r_cap["csr_hash"] == r_base["csr_hash"]
     assert r_cap["state_hash"] == r_base["state_hash"]
+    cap_lines = [ln for ln in r_cap["_stderr"].splitlines() if "capped=1" in ln]
+    assert cap_lines, f"Expected capped=1 line in stderr:\n{r_cap['_stderr']}"
+    assert all("capBytes=0" in ln for ln in cap_lines), f"Expected capBytes=0 after cap trips:\n{cap_lines}"
 
 
 def _find_mp():
@@ -536,8 +543,23 @@ for nx, ny, nz in [(2, 2, 2), (3, 2, 2), (2, 3, 2), (2, 2, 2), (3, 3, 2)]:
         hashlib.sha256(u.tobytes()).hexdigest(),
         hashlib.sha256(repr(sp).encode()).hexdigest(),
     ])
+ops.wipe()
 print("JSON " + json.dumps({"hashes": hashes}))
 """
     r0 = _run_child(script, {"LADRUNO_FAST_SCATTER": "0", "LADRUNO_BULK_GRAPH": "0"})
-    r1 = _run_child(script, {"LADRUNO_FAST_SCATTER": "1", "LADRUNO_BULK_GRAPH": "1"})
+    r1 = _run_child(
+        script,
+        {
+            "LADRUNO_FAST_SCATTER": "1",
+            "LADRUNO_BULK_GRAPH": "1",
+            "LADRUNO_FAST_SCATTER_STATS": "1",
+        },
+    )
     assert r1["hashes"] == r0["hashes"]
+    # R10-2: verify plan built non-zero capacity and released to capBytes=0 on every wipe()
+    built = [ln for ln in r1["_stderr"].splitlines() if "capped=0" in ln]
+    cleared = [ln for ln in r1["_stderr"].splitlines() if "fastScatter: cleared" in ln]
+    assert len(built) == 5, f"Expected 5 fastScatter builds, got:\n{r1['_stderr']}"
+    assert all("capBytes=0" not in ln for ln in built), f"Expected non-zero capBytes when built:\n{built}"
+    assert len(cleared) == 5, f"Expected 5 fastScatter cleared lines on wipe(), got:\n{r1['_stderr']}"
+    assert all("capBytes=0" in ln for ln in cleared), f"Expected capBytes=0 after wipe():\n{cleared}"

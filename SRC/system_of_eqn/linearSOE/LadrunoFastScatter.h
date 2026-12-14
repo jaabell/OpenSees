@@ -66,16 +66,29 @@ struct LadrunoFastScatterPlan {
     return &mapPool[uniqueMapOff[static_cast<std::size_t>(u)]];
   }
 
+  std::size_t capacityBytes(void) const {
+    return fes.capacity() * sizeof(FE_Element *)
+         + feStencilIdx.capacity() * sizeof(int32_t)
+         + uniqueNr.capacity() * sizeof(int)
+         + uniqueMapOff.capacity() * sizeof(std::size_t)
+         + mapPool.capacity() * sizeof(int32_t);
+  }
+
+  // Release all heap buffers (swap with empty vectors guarantees capacity == 0, R10-2).
+  void releaseStorage(void) {
+    std::vector<FE_Element *>().swap(fes);
+    std::vector<int32_t>().swap(feStencilIdx);
+    std::vector<int>().swap(uniqueNr);
+    std::vector<std::size_t>().swap(uniqueMapOff);
+    std::vector<int32_t>().swap(mapPool);
+  }
+
   void clear(void) {
     soe = nullptr;
     model = nullptr;
     generation = 0;
     capped = false;
-    fes.clear();
-    feStencilIdx.clear();
-    uniqueNr.clear();
-    uniqueMapOff.clear();
-    mapPool.clear();
+    releaseStorage();
   }
 };
 
