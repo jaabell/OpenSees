@@ -554,7 +554,8 @@ class LadrunoSANISAND : public ManzariDafalias
     bool   mLadrunoDualReadThisStep;      // Ladruno WP-279
     bool   mLadrunoDualEagerUnread;       // Ladruno WP-279
     ladruno_sanisand_kernel::DualRecord mLadrunoDualRec;   // Ladruno WP-279 (~1.1 kB per point)
-    // Ladruno WP-272 census (per instance, since revertToStart; NOT on the wire).
+    // Ladruno WP-272 census (per instance, since revertToStart; on the wire since
+    // WP-301, LWIRE_DSTATS -- the counters only: Valid/Capped/Pending stay transient).
     // The `dualTangentStats` response's slots are given at its definition
     // (LadrunoSANISAND::getResponse); the internal indices:
     //   [0] plastic-stage updates for which the dual tangent was WANTED (the dual is
@@ -681,7 +682,10 @@ class LadrunoSANISAND : public ManzariDafalias
                                // + WP-152's tcPsep, tcPcontact, tcP0Max (b+9..b+11)
         LWIRE_SEP       = LWIRE_SAS + LWIRE_SAS_OPT_N + LSAS_COUNT,   // Ladruno WP-152: sep_n, sepTr_n
         LWIRE_DUAL      = LWIRE_SEP + 2,                              // Ladruno WP-272: -dualTangent (WP-278: 3 = mode 2, armed)
-        LWIRE_TAG       = LWIRE_DUAL + 1,                             // Ladruno WP-151: layout tag
+        LWIRE_CE        = LWIRE_DUAL + 1,                             // Ladruno WP-301: mCe, 36 entries row by row
+        LWIRE_COMMIT    = LWIRE_CE + 36,                              // Ladruno WP-301: commitStats (WP-153), 3
+        LWIRE_DSTATS    = LWIRE_COMMIT + 3,                           // Ladruno WP-301: mLadrunoDualStats, LDUAL_STATS_N
+        LWIRE_TAG       = LWIRE_DSTATS + LDUAL_STATS_N,               // Ladruno WP-151: layout tag
         LWIRE_SIZE      = LWIRE_TAG + 1
     };
     // Ladruno WP-151: FE_Datastore keys a sent Vector by its SIZE, so a block of the
@@ -984,7 +988,8 @@ class LadrunoSANISAND : public ManzariDafalias
     // alpha_in, and the summed ||alpha_in - alpha_in_n|| over them. Updated in
     // ladrunoNoteCommitAlphaIn() just before ManzariDafalias::commitState(), on
     // both commit paths. Per instance; copied by getCopy; reset by revertToStart
-    // (the sasStats rule); a diagnostic, deliberately NOT on the wire.
+    // (the sasStats rule). On the wire since WP-301 (LWIRE_COMMIT): cumulative, so
+    // a restored point that restarted it from zero would misreport the history.
     double mLadrunoCommits;          // Ladruno WP-153
     double mLadrunoCommitReseats;    // Ladruno WP-153
     double mLadrunoCommitDAlphaIn;   // Ladruno WP-153
