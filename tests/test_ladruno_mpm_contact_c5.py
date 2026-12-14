@@ -119,11 +119,9 @@ def run_c5(name):
     for cmd, args in T0._ordered(H.setup_commands(c)):
         getattr(ops, cmd)(*H._py_args(args))
     rows = [t for t in T0.CASES[name] if t[0] == "contact"]
-    try:
-        for t in rows:
-            ops.mpm("contact", int(t[1]), int(t[2]), "-mu", float(t[3]))
-    except Exception as exc:
-        pytest.skip(f"this build has no working `mpm contact` yet ({exc})")
+    # WP-232m ready-flip: no try/skip here -- a broken `mpm contact` must fail the gate, not skip it
+    for t in rows:
+        ops.mpm("contact", int(t[1]), int(t[2]), "-mu", float(t[3]))
     lines = C.expand_rings(T0.CASES[name])
     grid = R.Grid([float(v) for v in R._get(lines, "origin")], float(R._get(lines, "h")[0]),
                   [int(v) for v in R._get(lines, "cells")])

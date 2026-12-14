@@ -1291,7 +1291,7 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
         dom->revertToLastCommit(); }
       if (adapter->trialFail >= 0)                   // WP-232k (D14): name the material and tag
         err += " (" + refuserText(adapter->trialFail) + ")";
-      if (eng.ctRefused)                           // WP-232m (§6): K6 / K6a name the step
+      if (!eng.contact.empty() && eng.ctRefused)   // WP-232m (§6): K6 / K6a name the step
         err += " (step " + std::to_string(s + 1) + " of this mpm analyze)";
       opserr << "ERROR mpm analyze -- step failed at t = " << t0 + dt << ": " << err.c_str()
              << "; particles keep their committed state\n";

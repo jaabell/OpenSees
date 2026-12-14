@@ -389,12 +389,10 @@ def engine(name):
     for cmd, args in _ordered(H.setup_commands(c)):
         getattr(ops, cmd)(*H._py_args(args))
     rows = [t for t in CASES[name] if t[0] == "contact"]
-    try:
-        for t in rows:
-            ops.mpm("contact", int(t[1]), int(t[2]), "-mu", float(t[3]))
-        ops.mpm("debug", "contact", "record", "on")
-    except Exception as exc:
-        pytest.skip(f"this build has no working `mpm contact` yet ({exc})")
+    # WP-232m ready-flip: no try/skip here -- a broken `mpm contact` must fail the gate, not skip it
+    for t in rows:
+        ops.mpm("contact", int(t[1]), int(t[2]), "-mu", float(t[3]))
+    ops.mpm("debug", "contact", "record", "on")
     for _ in range(c["steps"]):
         ops.mpm("analyze", 1, c["dt"])
     nd = c["ndm"]

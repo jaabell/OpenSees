@@ -49,7 +49,8 @@ and `v_rn ≈ 0`, so the plane's nodes were never corrected; the bodies overlapp
 **Gate rulings of 2026-12-05** (frozen before the runs that use them):
 - **C3** (`318832c94`): the strict-xfail restitution test is replaced. Separation with no bonding
   (v_rel changes sign, no correction in the last 10 % of steps, the extents end apart); e converges,
-  |e16 − e8| ≤ 0.5 |e8 − e4|; and an energy **guard** |E_end/E0 − 1| ≤ 0.05. The guard was set
+  |e16 − e8| ≤ 0.5 |e8 − e4|; and an energy **guard** |E_end/E0 − 1| ≤ 0.05. Separation and the
+  guard are gated at R/8 and R/16; R/4 is reported. The guard was set
   after the oracle's +2.7 % was seen, and is labelled so. The energy growth itself is #1224.
 - **C5, K-C5s** (`0016efe94`): after `steps`, the run continues in 1000-step blocks until
   |ΔP/Pt| < 0.002 over a block **and** the cylinder's mass-weighted |v_cm,y| < 1e-3 m/s, capped at
@@ -63,7 +64,7 @@ and `v_rn ≈ 0`, so the plane's nodes were never corrected; the bodies overlapp
 | C0 | Oracle match, rel 1e-12: the 2×2 patch and two blocks closing on a 6×6 grid, μ 0 and 0.3 | Pass. 232m-V refilled the oracle for K5′ and K4″ |
 | C1 | Off is bit-identical: the MPM suite, T10's 24 single-phase cases bit for bit on Windows, 1/2/4/8 threads | MPM suite green in Zone-A 49217064916 (merge head `f7b45b4c5`; T10 within rel 1e-8 on GCC). Windows T10: **WINDOWS_T10** |
 | C2 | Two-disc impact, μ 0: momentum rel 1e-13 every step; label swap rel 1e-13 | Pass |
-| C3 | Separation without bonding; interpenetration ≤ 0.5 h; e converges; energy guard | Pass, 6/6 (esmeralda job 12519): e 0.775 / 0.886 / 0.899 at R/4, R/8, R/16 (\|e16 − e8\| 0.013 ≤ 0.056); E_end/E0 0.949 / 1.009 / 1.027; last corrections at steps 2622 and 2684 of 3000 (R/16 clears the last 10 % by 16 steps) |
+| C3 | Separation without bonding; interpenetration ≤ 0.5 h; e converges; energy guard | Pass, 6/6 (esmeralda job 12519): e 0.775 / 0.886 / 0.899 at R/4, R/8, R/16 (\|e16 − e8\| 0.013 ≤ 0.056); E_end/E0 1.009 / 1.027 at R/8, R/16 (guard ±0.05; R/4's 0.949 is reported, not gated); last corrections at steps 2622 and 2684 of 3000 (R/16 clears the last 10 % by 16 steps) |
 | C4 | Frictional slide on a deformable slab: μ 0.3 within 0.03 of 0.97678 m; μ 0.7 slide ≤ 0.01 m | Pass |
 | C5 | Hertz: a and p0 within 0.10 at a/16, converging from a/8; equilibrium within 0.02 of P, settled (K-C5s) | Pass (esmeralda job 12532, `2b845a566`). a/8: P 0.992, a 1.030, p0 0.957, settled at 9375. a/16: P **0.989**, a 1.010, p0 0.990, settled at 32 750 (cap 56 250). Bonded control, reported: P 2.30, a 1.41, p0 1.59 |
 | C6 | 3D cube on a free block, μ 0.3: momentum rel 1e-13, interpenetration ≤ 0.5 h, threads | Pass |

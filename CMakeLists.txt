@@ -243,7 +243,7 @@ option(LADRUNO_CMS_BUILD_TESTS "Build standalone LadrunoCMS C++ numerical checks
 set(LADRUNO_MUTATE_FAMILY "" CACHE STRING
     "ADR-87 D2 mutation gate: physics family to sabotage (CONTINUUM, UP, CONTACT, EXPLICIT, SANISAND, SHELLMOD, CPML, MPM). Empty = normal build.")
 set(LADRUNO_MUTATE_MODE "ZERO" CACHE STRING
-    "ADR-87 D2 mutation mode: ZERO (force->0), SCALE (force*1.5), IDENT (tangent->I); family MPM also NOAPPROACH, NORMALFLIP, NOFRICTION (WP-232m contact).")
+    "ADR-87 D2 mutation mode: ZERO (force->0), SCALE (force*1.5), IDENT (tangent->I); family MPM also NOAPPROACH, NORMALFLIP, NOFRICTION (WP-232m contact).")  # Ladruno WP-232m: MPM contact mutant modes
 set_property(CACHE LADRUNO_MUTATE_FAMILY PROPERTY STRINGS "" CONTINUUM UP CONTACT EXPLICIT SANISAND SHELLMOD CPML MPM)  # Ladruno: SHELLMOD added by ADR 91, CPML added for C-PML, MPM by WP-232
 set_property(CACHE LADRUNO_MUTATE_MODE PROPERTY STRINGS ZERO SCALE IDENT NOAPPROACH NORMALFLIP NOFRICTION)  # Ladruno: the last three by WP-232m (MPM only)
 

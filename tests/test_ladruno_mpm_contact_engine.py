@@ -160,6 +160,8 @@ _REFUSALS = [
     (["contact", 1, 1, "-mu", 0.3],
      "contact -- body 1 is paired with itself: a contact row joins two different bodies"),
     (["contact", 1, 2, "-mu", -0.1], "contact -- -mu must be a finite number >= 0"),
+    # a forgotten -mu: Python hands the stray 0.3 to the parser as no string; the usage, not "''"
+    (["contact", 1, 2, 0.3], "contact <bodyA> <bodyB> -mu <mu> | -clear"),
 ]
 
 

@@ -387,6 +387,7 @@ int cmdContact(LadrunoMPMPattern *h)
     if (OPS_GetNumRemainingInputArgs() > 0)
       return fail("contact -- unknown option '" + nextText() + "'");
     E.contact.clear();
+    E.ctRefused = false;                 // the K6 / K6a step suffix belongs to a row
     return 0;
   }
   if (!first.empty() && first[0] == '-' &&
@@ -402,6 +403,8 @@ int cmdContact(LadrunoMPMPattern *h)
     if (opt == "-mu") {
       if (!readDoubles(1, &mu)) return fail(usage);
       haveMu = true;
+    } else if (opt.empty()) {              // Python hands a number as no string: a stray value
+      return fail(usage);
     } else {
       return fail("contact -- unknown option '" + opt + "'");
     }
@@ -425,7 +428,7 @@ int cmdContact(LadrunoMPMPattern *h)
 }
 
 // WP-232m (§7): the double-valued `mpm debug contact [rows | nodes | grid]`. which = "" for the
-// 15 tallies. Returns false for an unknown sub-query.
+// 16 tallies (index 15 nGapOpen, Amendment 1). Returns false for an unknown sub-query.
 bool contactDebugQuery(const ladruno_mpm::Engine &E, const std::string &which, std::vector<double> &out)
 {
   out.clear();

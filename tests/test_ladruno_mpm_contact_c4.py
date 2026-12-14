@@ -43,12 +43,10 @@ def run_case(name):
     H, c = T0._harness_case(name)
     for cmd, args in T0._ordered(H.setup_commands(c)):
         getattr(ops, cmd)(*H._py_args(args))
-    try:
-        for t in T0.CASES[name]:
-            if t[0] == "contact":
-                ops.mpm("contact", int(t[1]), int(t[2]), "-mu", float(t[3]))
-    except Exception as exc:
-        pytest.skip(f"this build has no working `mpm contact` yet ({exc})")
+    # WP-232m ready-flip: no try/skip here -- a broken `mpm contact` must fail the gate, not skip it
+    for t in T0.CASES[name]:
+        if t[0] == "contact":
+            ops.mpm("contact", int(t[1]), int(t[2]), "-mu", float(t[3]))
     nd = c["ndm"]
     body = np.array(T0._flat(ops.mpm("particleData", "body"))).astype(int)
     m = np.array(T0._flat(ops.mpm("particleData", "m")))
