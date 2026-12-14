@@ -220,7 +220,7 @@ public:
         std::unordered_set<uint64_t> touchedSlots;
 
         auto evalNormalHyst = [&](double delta, double deltaDot, double kn, double nReb,
-                                  double mEff, ContactSlotState& slot, bool doCommit) -> double {
+                                  double cCritSlot, ContactSlotState& slot, bool doCommit) -> double {
             ContactSlotState local = slot;
             if (delta <= 0.0) {
                 local.delta_max = 0.0;
@@ -239,8 +239,7 @@ public:
             }
             double fn = fnEl;
             if (params.viscRatio > 0.0 && fnEl > 0.0) {
-                double cCrit = 2.0 * std::sqrt(kn * mEff);
-                fn = fnEl + params.viscRatio * cCrit * deltaDot;
+                fn = fnEl + params.viscRatio * cCritSlot * deltaDot;
                 if (fn < 0.0) fn = 0.0;
             }
             local.active_last = true;
@@ -304,7 +303,8 @@ public:
                     double vpy = viy + wi * rx;
                     double deltaDot = -vpy;
 
-                    double fn = evalNormalHyst(delta, deltaDot, kn, nReb, b.mass, *slotPtr, commit);
+                    const double cCritGround = 2.0 * std::sqrt(kn * b.mass);
+                    double fn = evalNormalHyst(delta, deltaDot, kn, nReb, cCritGround, *slotPtr, commit);
                     if (fn <= 0.0) continue;
                     ++nActive;
 
@@ -608,12 +608,15 @@ public:
             // Fixed per-slot stiffness (kn_face / 2) guarantees C0 force continuity
             // and exact conservative potential U = sum 0.5*kn_slot*max(0,delta)^2
             // as the 2nd corner crosses sd = 0 (eliminates R4-2 1/nMan jump).
-            // Flat 2-point face-on-face contact recovers total stiffness kn_face.
-            const double kn = 0.5 * Emin * params.nf * Tmin;
+            // Flat 2-point face-on-face contact recovers total stiffness kn_face
+            // and total critical damping c_face = 2*sqrt(kn_face*mEff) (N4).
+            const double knFace = Emin * params.nf * Tmin;
+            const double kn = 0.5 * knFace;
             const double ks = 0.5 * Gmin * params.sf * Tmin;
             const double mu = std::min(bInc.mu_contact, bRef.mu_contact);
             const double nReb = std::max(bInc.rebound_n, bRef.rebound_n);
             const double mEff = (bInc.mass * bRef.mass) / (bInc.mass + bRef.mass);
+            const double cCritSlot = 0.5 * 2.0 * std::sqrt(knFace * mEff);
 
             for (int mp = 0; mp < nMan; ++mp) {
                 const double px = manPts[mp][0];
@@ -639,7 +642,7 @@ public:
                 const double vRelY = (viy + wi * rix) - (vry + wr * rrx);
                 const double deltaDot = -(vRelX * nx + vRelY * ny);
 
-                const double fn = evalNormalHyst(delta, deltaDot, kn, nReb, mEff, *slotPtr, commit);
+                const double fn = evalNormalHyst(delta, deltaDot, kn, nReb, cCritSlot, *slotPtr, commit);
                 if (fn <= 0.0) continue;
                 ++nActive;
 

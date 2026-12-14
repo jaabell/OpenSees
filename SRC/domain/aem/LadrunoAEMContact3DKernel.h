@@ -404,7 +404,7 @@ public:
         activeOverlapPairs_.clear();
 
         auto evalNormalHyst = [&](double delta, double deltaDot, double kn, double nReb,
-                                  double mEff, ContactSlotState3D& slot, bool doCommit) -> double {
+                                  double cCritSlot, ContactSlotState3D& slot, bool doCommit) -> double {
             ContactSlotState3D local = slot;
             if (delta <= 0.0) {
                 local.delta_max = 0.0;
@@ -425,8 +425,7 @@ public:
             }
             double fn = fnEl;
             if (params.viscRatio > 0.0 && fnEl > 0.0) {
-                const double cCrit = 2.0 * std::sqrt(kn * mEff);
-                fn = fnEl + params.viscRatio * cCrit * deltaDot;
+                fn = fnEl + params.viscRatio * cCritSlot * deltaDot;
                 if (fn < 0.0) fn = 0.0;
             }
             local.active_last = true;
@@ -498,7 +497,8 @@ public:
                     const double vp[3] = {vi[0] + wxr[0], vi[1] + wxr[1], vi[2] + wxr[2]};
                     const double deltaDot = -vp[gAx];
 
-                    const double fn = evalNormalHyst(delta, deltaDot, kn, nReb, b.mass, *slotPtr, commit);
+                    const double cCritGround = 2.0 * std::sqrt(kn * b.mass);
+                    const double fn = evalNormalHyst(delta, deltaDot, kn, nReb, cCritGround, *slotPtr, commit);
                     if (fn <= 0.0) continue;
                     ++nActive;
 
@@ -1098,6 +1098,10 @@ public:
             const double mu = std::min(bInc.mu_contact, bRef.mu_contact);
             const double nReb = std::max(bInc.rebound_n, bRef.rebound_n);
             const double mEff = (bInc.mass * bRef.mass) / (bInc.mass + bRef.mass);
+            // Split face critical damping by the same dual-area weights w_k as
+            // stiffness (N4), so sum(c_k) = 2*sqrt(knFace*mEff) is independent
+            // of contact-point count and relative yaw angle.
+            const double cCritFace = 2.0 * std::sqrt(knFace * mEff);
 
             for (int mp = 0; mp < nMan; ++mp) {
                 const double delta = manPen[mp] - crushOffset;
@@ -1105,6 +1109,7 @@ public:
                 const double kn = manW[mp] * knFace;
                 const double ks = manW[mp] * ksFace;
                 if (kn <= 0.0) continue;
+                const double cCritSlot = manW[mp] * cCritFace;
 
                 const double* p = manPts[mp];
                 const uint64_t key = packSlotKey3D(inc, manIds[mp], ref, refFaceId);
@@ -1132,7 +1137,7 @@ public:
                 const double vn = dot3(vRel, n);
                 const double deltaDot = -vn;
 
-                const double fn = evalNormalHyst(delta, deltaDot, kn, nReb, mEff, *slotPtr, commit);
+                const double fn = evalNormalHyst(delta, deltaDot, kn, nReb, cCritSlot, *slotPtr, commit);
                 if (fn <= 0.0) continue;
                 ++nActive;
 

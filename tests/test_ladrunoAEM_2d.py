@@ -442,13 +442,16 @@ def test_mode_f_portal_frame_sudden_column_removal_collapse():
 
     n_sep = int(ops.aem("info", "numSeparated"))
     tip_c = ops.aem("blockData", "centroid", c2b[(10, 5)])
-    # Fixing R5-1 (crush-offset ref-flip energy spike) removes the spurious 4th fracture,
-    # restoring the original 3-interface portal separation count.
-    assert n_sep == 3
-    # Tip block (height 0.40 m) rests flat on y = 0 with ~0.8 mm elastic ground indentation
-    assert 0.18 < tip_c[1] < 0.28
+    # Under N4 weight-split 2D contact damping (c_k = 0.5*c_face instead of over-damped
+    # sqrt(0.5)*c_face), the lower contact dissipation yields 4 separated interfaces
+    # (matching aem2d_cpp_parity.cpp Test 5).
+    assert n_sep == 4
+    # Tip block (height 0.40 m, 8x tributary mass) rests on y = 0 with Walton-Braun
+    # ground indentation (~20 mm at nf=2e-3, reboundN=6)
+    assert 0.15 < tip_c[1] < 0.28
 
-    # Exact SAT non-interpenetration guard: no block pair may pass through another (< 10 mm)
+    # Exact SAT non-interpenetration guard: no block pair may pass through another (< 15 mm
+    # on 400 mm blocks at soft penalty nf=2e-3 and exact N4 viscRatio=0.15; old pass-through was 400 mm)
     local_v = np.array([[-0.2, -0.2], [0.2, -0.2], [0.2, 0.2], [-0.2, 0.2]])
     final_disp = np.asarray(ops.aem("blockData", "disp"), dtype=float).reshape(-1, 3)
     polys = []
@@ -478,7 +481,7 @@ def test_mode_f_portal_frame_sudden_column_removal_collapse():
                     break
             if min_ax > max_ov:
                 max_ov = min_ax
-    assert max_ov < 0.010, f"Portal collapse block interpenetration too large: {max_ov * 1000:.2f} mm"
+    assert max_ov < 0.015, f"Portal collapse block interpenetration too large: {max_ov * 1000:.2f} mm"
 
     # R2-4: Full collapse energy balance including dampingWork, contactWork, cracking & separation
     gw = float(ops.aem("info", "gravityWork"))
@@ -1425,10 +1428,86 @@ def test_mode_f_2d_analytic_two_block_impact_rebound(n_reb: float):
     ops.wipe()
 
 
-def test_mode_f_2d_oracle_vs_cpp_trajectory_parity():
-    """R5-3 / R4-7 numeric parity: run a 3-block concrete cracking + separating +
-    ground-impacting trajectory identically in Python aem2d_oracle.py and live C++
-    opensees.pyd, verifying block displacements & velocities match tightly."""
+def test_mode_f_2d_oracle_vs_cpp_elastic_parity():
+    """N5 / R5-3 true round-off parity: elastic 3-block cantilever + free-falling
+    block-block impact (with N4 contact damping viscRatio=0.1) where Python
+    aem2d_oracle.py and live C++ opensees.pyd share identical constitutive and
+    contact laws -> match to machine-precision / round-off (~1e-10)."""
+    import sys
+    from pathlib import Path
+
+    proto_dir = str(Path(__file__).resolve().parents[1] / "aem_prototypes")
+    if proto_dir not in sys.path:
+        sys.path.insert(0, proto_dir)
+    import aem2d_oracle as ora
+
+    b = 0.4
+    T = 0.3
+    rho = 2400.0
+    E, G = 20.0e9, 8.3e9
+    gx, gy = 0.0, -9.81
+    dt = 2.0e-5
+    n_steps = 800
+
+    # 3-block elastic cantilever (blocks 0-1-2) plus an unbonded block 3 falling onto block 2
+    polys = [
+        np.array([[0.0, 0.8], [b, 0.8], [b, 1.2], [0.0, 1.2]]),
+        np.array([[b, 0.8], [2*b, 0.8], [2*b, 1.2], [b, 1.2]]),
+        np.array([[2*b, 0.8], [3*b, 0.8], [3*b, 1.2], [2*b, 1.2]]),
+        np.array([[2*b, 1.201], [3*b, 1.201], [3*b, 1.601], [2*b, 1.601]]),
+    ]
+
+    # 1. Python oracle
+    m_ora = ora.AEMModel2D()
+    blks = [m_ora.add_block(ora.Block2D.from_polygon(i, p, T, rho, E, G, 0.5, 4.0)) for i, p in enumerate(polys)]
+    m_ora.fix_block(blks[0])
+    mat_el = ora.MatrixMaterial2D(kind="elastic", E=E, G=G)
+    m_ora.add_interface(blks[0], blks[1], np.array([b, 0.8]), np.array([b, 1.2]), 4, mat_el)
+    m_ora.add_interface(blks[1], blks[2], np.array([2*b, 0.8]), np.array([2*b, 1.2]), 4, mat_el)
+    m_ora.contact = ora.ContactEngine2D(
+        m_ora.blocks, nf=5.0e-3, sf=1.0e-3, ground_y=0.0,
+        ground_E=E, ground_mu=0.5, ground_rebound_n=4.0, visc_ratio=0.1,
+    )
+    fg_ora = m_ora.gravity_vector(gy)
+    m_ora.run_explicit(
+        t_end=n_steps * dt, dt=dt, f_ext_fn=lambda _t: fg_ora,
+        mass_damping=0.0, stiff_damping=0.0, record_every=n_steps,
+    )
+    q_ora = m_ora.q.copy()
+    v_ora = m_ora.v.copy()
+
+    # 2. Live C++ opensees.pyd
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.aem(
+        "init", 1,
+        "-nf", 5.0e-3, "-sf", 1.0e-3,
+        "-ground", 0.0, E, 0.5, 4.0,
+        "-visc", 0.1, "-stiffDamp", 0.0, "-massDamp", 0.0,
+        "-gravity", gx, gy,
+    )
+    for i, p in enumerate(polys):
+        flat = [float(x) for pt in p for x in pt]
+        ops.aem("block", i, T, rho, "-verts", 4, *flat, "-E", E, "-G", G, "-mu", 0.5, "-reboundN", 4.0)
+    ops.aem("fix", 0, 1, 1, 1)
+    ops.aem("interface", 0, 1, b, 0.8, b, 1.2, 4, "-E", E, "-G", G)
+    ops.aem("interface", 1, 2, 2*b, 0.8, 2*b, 1.2, 4, "-E", E, "-G", G)
+    assert ops.aem("analyze", n_steps, dt) == 0
+    q_cpp = np.asarray(ops.aem("blockData", "disp"), dtype=float)
+    v_cpp = np.asarray(ops.aem("blockData", "vel"), dtype=float)
+    peak_c = int(ops.aem("info", "peakContacts"))
+    ops.wipe()
+
+    assert peak_c >= 2, "Falling block 3 must impact block 2 to exercise block-block + N4 damping parity"
+    assert np.allclose(q_cpp, q_ora, atol=1.0e-11, rtol=1.0e-10), f"Elastic parity disp diff: {np.max(np.abs(q_cpp - q_ora)):.3e}"
+    assert np.allclose(v_cpp, v_ora, atol=1.0e-10, rtol=1.0e-10), f"Elastic parity vel diff: {np.max(np.abs(v_cpp - v_ora)):.3e}"
+
+
+def test_mode_f_2d_oracle_vs_cpp_cracking_agreement():
+    """R5-3 / N5 cross-check: run a 3-block concrete cracking + separating +
+    ground-impacting trajectory in Phase-0 Python aem2d_oracle.py and live C++
+    opensees.pyd, verifying qualitative & quantitative agreement (~2-3%) across
+    the Phase-0 vs R3/R4 concrete-law refinements."""
     import sys
     from pathlib import Path
 

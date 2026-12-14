@@ -764,6 +764,27 @@ static void test6_nonlinear_tangents_and_review_fixes()
             std::printf("  [6l] R5-1 2D crush-offset ref-flip invariance verified (|Fx(+1e-4)|=%.1f N, |Fx(-1e-4)|=%.1f N)\n",
                         fxPos, fxNeg);
         }
+
+        // 6m) N4: 2D face viscous damping split by w = 1/2 so sum c_k = 2*sqrt(knFace*mEff)
+        {
+            ContactParams2D cpVisc = cpSat;
+            cpVisc.viscRatio = 0.25;
+            ContactEngine2D ceVisc;
+            require(ceVisc.configure(pairVec, cpVisc), "N4 2D visc configure");
+            double qV[6] = {0.002, 0.0, 0.0, 0.0, 0.0, 0.0};
+            double vV[6] = {1.0, 0.0, 0.0, 0.0, 0.0, 0.0};  // approach deltaDot = 1.0 m/s
+            double fV[6] = {};
+            int nV = ceVisc.computeForces(pairVec, qV, vV, 1.0e-4, noBond, fV, false);
+            const double knFace = bA.E_contact * cpVisc.nf * bA.thickness;
+            const double mEff = (bA.mass * bB.mass) / (bA.mass + bB.mass);
+            const double fEl = knFace * 0.002;
+            const double fViscExp = cpVisc.viscRatio * 2.0 * std::sqrt(knFace * mEff) * 1.0;
+            const double fTotExp = fEl + fViscExp;
+            require(nV == 2 && std::fabs(-fV[0] - fTotExp) / fTotExp < 1.0e-12,
+                    "N4 2D 2-point face damping must equal viscRatio*2*sqrt(knFace*mEff)*vn");
+            std::printf("  [6m] N4 2D face damping invariance verified (|Fx|=%.2f N, exp=%.2f N)\n",
+                        -fV[0], fTotExp);
+        }
     }
 
     std::printf("  PASS C++ Test 6\n");

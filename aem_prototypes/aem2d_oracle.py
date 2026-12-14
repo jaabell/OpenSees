@@ -779,7 +779,7 @@ class ContactEngine2D:
         delta_dot: float,
         kn: float,
         n_rebound: float,
-        m_eff: float,
+        c_crit_slot: float,
         slot: ContactSlotState,
     ) -> float:
         """Walton-Braun / ELS §6.4 hysteretic normal spring (r = 1/sqrt(n))."""
@@ -800,8 +800,7 @@ class ContactEngine2D:
 
         fn = fn_el
         if self.visc_ratio > 0.0 and fn_el > 0.0:
-            c_crit = 2.0 * math.sqrt(kn * m_eff)
-            fn = max(0.0, fn_el + self.visc_ratio * c_crit * delta_dot)
+            fn = max(0.0, fn_el + self.visc_ratio * c_crit_slot * delta_dot)
 
         slot.active_last = True
         return fn
@@ -870,7 +869,8 @@ class ContactEngine2D:
                     v_pt = vi + np.array([-wi * r_arm[1], wi * r_arm[0]], dtype=float)
                     delta_dot = -float(v_pt @ n_g)  # positive when penetrating deeper
 
-                    fn = self._eval_normal_hysteretic(delta, delta_dot, kn, n_reb, b.mass, slot)
+                    c_crit_ground = 2.0 * math.sqrt(kn * b.mass)
+                    fn = self._eval_normal_hysteretic(delta, delta_dot, kn, n_reb, c_crit_ground, slot)
                     if fn <= 0.0:
                         continue
                     n_active += 1
@@ -1056,11 +1056,13 @@ class ContactEngine2D:
             E_min = min(b_inc.E_contact, b_ref.E_contact)
             G_min = min(b_inc.G_contact, b_ref.G_contact)
             T_min = min(b_inc.thickness, b_ref.thickness)
-            kn = 0.5 * E_min * self.nf * T_min
+            kn_face = E_min * self.nf * T_min
+            kn = 0.5 * kn_face
             ks = 0.5 * G_min * self.sf * T_min
             mu = min(b_inc.mu_contact, b_ref.mu_contact)
             n_reb = max(b_inc.rebound_n, b_ref.rebound_n)
             m_eff = (b_inc.mass * b_ref.mass) / (b_inc.mass + b_ref.mass)
+            c_crit_slot = 0.5 * 2.0 * math.sqrt(kn_face * m_eff)
 
             for pt, pen, cid in zip(man_pts, man_pen, man_ids):
                 delta = pen - crush_offset
@@ -1085,7 +1087,7 @@ class ContactEngine2D:
                 v_rel = vp_inc - vp_ref
                 delta_dot = -float(v_rel @ n_out)
 
-                fn = self._eval_normal_hysteretic(delta, delta_dot, kn, n_reb, m_eff, slot)
+                fn = self._eval_normal_hysteretic(delta, delta_dot, kn, n_reb, c_crit_slot, slot)
                 if fn <= 0.0:
                     continue
                 n_active += 1

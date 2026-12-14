@@ -914,6 +914,42 @@ int main() {
                   minN, maxN, maxStepRatio, ok8e ? "OK" : "FAIL");
       if (!ok8e) ++failed;
     }
+
+    // 8f) N4: 3D face viscous damping split by dual-area weight w_k so
+    //     sum(c_k) = 2*sqrt(knFace*mEff) is identical at 0 deg (4-pt square) and 15 deg (8-pt octagon).
+    {
+      BlockProxy3D bBot = makeBoxBlockProxy3D(0, 0.0, 0.0, 0.2, 0.4, 0.4, 0.4, 2400.0, 20.0e9, 8.3e9, 0.0, 1.0);
+      BlockProxy3D bTop = makeBoxBlockProxy3D(1, 0.0, 0.0, 0.6, 0.4, 0.4, 0.4, 2400.0, 20.0e9, 8.3e9, 0.0, 1.0);
+      std::vector<BlockProxy3D> pair = {bBot, bTop};
+      ContactParams3D cp;
+      cp.nf = 1.0e-2; cp.sf = 0.0; cp.hasGround = false; cp.viscRatio = 0.25;
+      ContactEngine3D ce;
+      ce.configure(pair, cp);
+      const double knFace = 20.0e9 * cp.nf * 0.4;
+      const double mEff = (bBot.mass * bTop.mass) / (bBot.mass + bTop.mass);
+      const double delta = 0.002;
+      const double vn = 1.0;
+      const double fTotExp = knFace * delta + cp.viscRatio * 2.0 * std::sqrt(knFace * mEff) * vn;
+      double uPair[6] = {0.0, 0.0, 0.0, 0.0, 0.0, -delta};
+      double vPair[6] = {0.0, 0.0, 0.0, 0.0, 0.0, -vn};
+      double wZ[6] = {};
+      std::unordered_set<uint64_t> noBond;
+      bool ok8f = true;
+      double fz0 = 0.0, fz15 = 0.0;
+      for (double deg : {0.0, 15.0}) {
+        const double rv[3] = {0.0, 0.0, deg * pi / 180.0};
+        Versor qPair[2] = {versorIdentity(), versorFromVec(rv)};
+        double fPair[12] = {};
+        const int nc = ce.computeForces(pair, uPair, qPair, vPair, wZ, 1.0e-4, noBond, fPair, false);
+        const double fz = fPair[8];
+        if (deg == 0.0) { fz0 = fz; ok8f = ok8f && (nc == 4); }
+        else { fz15 = fz; ok8f = ok8f && (nc == 8); }
+        ok8f = ok8f && (std::fabs(fz - fTotExp) / fTotExp < 1.0e-10);
+      }
+      std::printf("[Test 8f] N4 3D face damping yaw invariance: Fz(0deg,4pt)=%.2f, Fz(15deg,8pt)=%.2f, exp=%.2f (%s)\n",
+                  fz0, fz15, fTotExp, ok8f ? "OK" : "FAIL");
+      if (!ok8f) ++failed;
+    }
   }
 
   if (failed != 0) {
