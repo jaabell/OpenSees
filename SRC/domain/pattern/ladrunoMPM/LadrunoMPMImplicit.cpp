@@ -1722,6 +1722,24 @@ LadrunoMPMPattern::packState(Vector &out)
   return 0;
 }
 
+// WP-301 round 5: what unpackState would refuse from the version and the mode alone, checked
+// before recvSelf touches the live host. theMode is payload index 29 for every version (the
+// fields before it have no version branch: ver, ndm, x0[3], h, n[3], basis, flip, damping,
+// masscut, safety, gravity[3], 6 x (fixMask, wallMu)).
+int
+LadrunoMPMPattern::peekPack(const Vector &in) const
+{
+  if (in.Size() < 30) return -1;
+  const int ver = (int)in(0);
+  if (ver != MPM_PACK_VERSION && ver != 5 && ver != 4 && ver != 3 && ver != 2 && ver != 1) return -1;
+  if (ver < 6 && (int)in(29) == (int)MODE_EXPLICIT) {        // WP-301 (D3)
+    opserr << "ERROR mpm restart pack -- version " << ver << " names mode F (explicit), but no build"
+              " before version 6 could write a mode-F pack: refused as corrupt\n";
+    return -1;
+  }
+  return 0;
+}
+
 int
 LadrunoMPMPattern::unpackState(const Vector &in)
 {
@@ -1877,17 +1895,21 @@ LadrunoMPMPattern::unpackState(const Vector &in)
   if (ver >= 6) {
     const int nc = (int)u.get();
     if (nc < 0) return -1;
+    // WP-301 round 5: read into a local map, moved in only when every row is valid
+    std::map<std::pair<int, int>, double> rows;
     for (int i = 0; i < nc && !u.bad; i++) {
       const int A = (int)u.get(), B = (int)u.get();
       const double mu = u.get();
       const std::pair<int, int> key(A, B);
-      if (!(A < B) || !(mu >= 0.0) || !std::isfinite(mu) || eng.contact.count(key) != 0) {
+      if (!(A < B) || !(mu >= 0.0) || !std::isfinite(mu) || rows.count(key) != 0) {
         opserr << "ERROR mpm restart pack -- contact row " << i << " (" << A << ", " << B << ", mu "
                << mu << ") is not a valid row: refused as corrupt\n";
         return -1;
       }
-      eng.contact[key] = mu;
+      rows[key] = mu;
     }
+    if (u.bad) return -1;
+    eng.contact.swap(rows);
     ladruno_mpm::Engine::ContactTally &c = eng.ctLast;
     c.accepted = (int)u.get();
     c.nPair = (long)u.get(); c.nApproach = (long)u.get(); c.nStick = (long)u.get();

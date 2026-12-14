@@ -299,21 +299,29 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   per particle in particle order, under the payload's dbTag (an `ID`, filed apart from the
   Vector), then each material's own `sendSelf` on its dbTag, drawn once and kept (a second save
   reuses it); a particle with no material sends classTag −1. Then the series.
-- **Restore** (`recvSelf`). The header, the payload (`unpackState`), then N must equal the
+- **Restore** (`recvSelf`). The header, the payload (its version, and a version below 6 naming
+  mode F, are checked before anything of the host is written), the payload (`unpackState`; the
+  contact rows are read into a local map and moved in only when all are valid), then N must equal the
   particle count in mode F and 0 in mode A, or the record is refused as corrupt; the materials
   through the broker (`getNewNDMaterial`, `setDbTag`, `recvSelf`); then SANISAND's class-wide
   stage flag is asserted again, last, because `ManzariDafalias::recvSelf` overwrites it from its
   own record; then the series. A `restore` without `wipe`, on the datastore the `save` opened,
   reaches the live host when Domain's change stamp is set (its unchanged-geometry branch): the
-  materials it owns are deleted and the Parameters holding them cleaned first, as the destructor
-  does. A Domain that holds only the host never stamps a change, so there (and after a second
+  materials it owns are deleted first, as the destructor does. The user's Parameters stay
+  usable: a soil-stage registration (`parameter <t> loadPattern <tag> updateMaterialStage
+  <mat>`) points at the host and is kept; a Parameter registered with the particle materials is
+  cleaned and registered again with the restored materials (its argv is kept), and one that no
+  restored material answers is named in a WARNING (`remove parameter <t>`, then issue it
+  again). A Domain that holds only the host never stamps a change, so there (and after a second
   `database` command, a new channel) Domain rebuilds the host instead; both answer the same.
   `mpm debug restoreProbe` returns [`recvSelf` calls on this host object, the own materials the
   last one released] (a test hook).
 - **A record that fails** (a material that does not arrive, a broker miss, a particle with no
   material: corrupt in mode F) makes `restore` return an error, and the host keeps no partial
   material block: `mpm analyze` and `mpm criticalTimeStep` then refuse instead of reading a
-  null material.
+  null material. A restore that fails after it began to overwrite the host (anything after the
+  version and mode check, e.g. an invalid contact row) marks the host restore-refused: `mpm
+  analyze`, `mpm reset` and `mpm criticalTimeStep` refuse until a restore succeeds (or `wipe`).
 - **Pack version 6** (both modes) = version 5 + the `mpm contact` rows (A, B, mu, in key order),
   the 15 tallies of `mpm debug contact` (indices 1–15: the last step's and the cumulative ones),
   and the anti-locking flags of the last step and the epoch's counts. A pack below 6 restores
@@ -324,7 +332,7 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   contact dumps (`debug contact nodes|grid`, empty after a restore; `record` is off); route S's
   grid pressure (`info gridPressure`, rebuilt by the next step); the per-step caches (the
   drained pencil is recomputed); Parameters (`Parameter::sendSelf` is a no-op in OpenSees:
-  re-issue `parameter … loadPattern <tag> …`). `ladrunoThreads` is a process knob: set it after a
+  after `wipe` re-issue `parameter … loadPattern <tag> …`; without `wipe` they stay, above). `ladrunoThreads` is a process knob: set it after a
   restore in a fresh process (the threaded engine keeps no state between steps).
 - **What the restored host answers.** At the restore point every host-held query equals the
   uninterrupted run's, bit for bit; the material-derived ones (`particleData sigZZ`,

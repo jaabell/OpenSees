@@ -194,6 +194,10 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // WP-301 (round 4): false when mode F's per-particle materials are incomplete (a failed
   // restore releases them): the material-reading queries refuse instead of dereferencing.
   bool materialsComplete(void) const;
+  // WP-301 round 5: a restore that failed after it began to overwrite this host leaves a state
+  // no step may read: `mpm analyze`, `mpm reset` and `criticalTimeStep` refuse until a restore
+  // succeeds (or the host is removed / the model wiped).
+  bool restoreRefused(void) const { return restoreRefusedFlag; }
 
   double criticalTimeStep(void);
   // Run nSteps explicit steps of dt. 0 on success; -1 on a refusal or failure
@@ -490,13 +494,22 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int    writeAfterStep(std::string &err);
   int    packState(Vector &v);
   int    unpackState(const Vector &v);
-  struct ParamRef { Domain *domain; int tag; Parameter *param; };
+  int    peekPack(const Vector &v) const;   // WP-301 round 5: version and mode, before any write
+  // WP-301 round 5: `host` marks a soil-stage registration (the Parameter points at this host,
+  // which a restore without `wipe` keeps); the others point into the particle materials and
+  // keep their argv, so a restore can register the restored materials again.
+  struct ParamRef { Domain *domain; int tag; Parameter *param; bool host; std::vector<std::string> args; };
   std::vector<ParamRef>   paramRefs;       // Parameters that hold our materials (F2)
+  std::vector<ParamRef>   paramsToRebind;  // WP-301 round 5: material-bound, cleaned by a restore
 
   void detachParameters(void);
+  void detachMaterialParameters(void);  // WP-301 round 5: material-bound only -> paramsToRebind
+  void rebindParameters(void);          // WP-301 round 5: after a restore read cleanly
   int  releaseOwnMaterials(void);       // WP-301 (Q1): before a restore re-assigns `mats`; returns the count deleted
   int  restoreCount = 0;                // WP-301 (round 4): restoreProbe
   int  restoreReleased = -1;            // WP-301 (round 4): restoreProbe
+  bool restoreRefusedFlag = false;      // WP-301 round 5: a restore failed after it began to write
+  int  recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBroker &theBroker, bool &began);
   // WP-232k (D9, D10, D13)
   struct StageReg { int matTag; bool intPath; };
   std::vector<StageReg>   stageRegs;       // Parameter ids STAGE_PARAM_BASE + index

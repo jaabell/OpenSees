@@ -892,6 +892,9 @@ int ladrunoMPMDoubleQuery(Domain *dom, const std::vector<std::string> &a, std::v
     return 1;
   }
   if (sub == "criticalTimeStep") {
+    if (h->restoreRefused())                   // WP-301 round 5
+      return fail("criticalTimeStep -- a restore of this host failed after it began to overwrite"
+                  " it; refused until a restore succeeds");
     // WP-301 (round 4): a failed mode-F restore leaves no particle materials to read
     if (!h->materialsComplete())
       return fail("criticalTimeStep -- the particle materials are incomplete (a failed restore?);"
@@ -1356,6 +1359,9 @@ int OPS_LadrunoMPM(void)
     int n;
     double dt;
     if (!readInt(n) || !readDoubles(1, &dt)) return fail("analyze <nSteps> <dt>");
+    if (h->restoreRefused())                   // WP-301 round 5
+      return fail("analyze -- a restore of this host failed after it began to overwrite it; the"
+                  " state is not consistent: refused until a restore succeeds");
     if (h->mode() != LadrunoMPMPattern::MODE_EXPLICIT) {
       LadrunoMPMAnalysisRefs none;
       if (h->matrixFreeSolver()) {
@@ -1368,7 +1374,12 @@ int OPS_LadrunoMPM(void)
     if (h->analyze(n, dt) < 0) return -1;
     return outInt(0);
   }
-  if (sub == "reset") return h->reset();
+  if (sub == "reset") {
+    if (h->restoreRefused())                   // WP-301 round 5
+      return fail("reset -- a restore of this host failed after it began to overwrite it;"
+                  " refused until a restore succeeds");
+    return h->reset();
+  }
   if (sub == "info") {
     const std::string what = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "numParticles";
     if (what == "numParticles") return outInt(E.P.size());

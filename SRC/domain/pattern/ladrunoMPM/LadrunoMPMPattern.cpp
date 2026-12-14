@@ -369,6 +369,51 @@ LadrunoMPMPattern::detachParameters(void)
     if (p != 0 && p == r.param) p->clean();
   }
   paramRefs.clear();
+  paramsToRebind.clear();      // already cleaned when a restore set them aside
+}
+
+// WP-301 round 5: a restore without `wipe` replaces the particle materials but keeps the host.
+// Only the Parameters that point into the materials are cleaned; they are set aside with their
+// argv and registered again with the restored materials (rebindParameters). The soil-stage
+// registrations point at the host and stay as they are.
+void
+LadrunoMPMPattern::detachMaterialParameters(void)
+{
+  std::vector<ParamRef> keep;
+  for (ParamRef &r : paramRefs) {
+    if (r.host) { keep.push_back(r); continue; }
+    if (r.domain == 0) continue;
+    Parameter *p = r.domain->getParameter(r.tag);
+    if (p != 0 && p == r.param) {
+      p->clean();
+      paramsToRebind.push_back(r);
+    }
+  }
+  paramRefs.swap(keep);
+}
+
+void
+LadrunoMPMPattern::rebindParameters(void)
+{
+  std::vector<int> lost;
+  for (const ParamRef &r : paramsToRebind) {
+    Parameter *p = r.domain != 0 ? r.domain->getParameter(r.tag) : 0;
+    if (p == 0 || p != r.param) continue;          // removed by the user meanwhile
+    std::vector<const char *> argv;
+    for (const std::string &s : r.args) argv.push_back(s.c_str());
+    int res = -1;
+    for (NDMaterial *m : mats)
+      if (m != 0 && m->setParameter(argv.data(), (int)argv.size(), *p) >= 0) res = 0;
+    if (res >= 0) paramRefs.push_back(r);
+    else lost.push_back(r.tag);
+  }
+  paramsToRebind.clear();
+  if (!lost.empty()) {
+    opserr << "WARNING LadrunoMPMPattern " << this->getTag() << " -- after the restore no particle"
+              " material answers parameter";
+    for (int t : lost) opserr << " " << t;
+    opserr << ": `remove parameter <t>` and issue it again\n";
+  }
 }
 
 void
@@ -542,7 +587,7 @@ LadrunoMPMPattern::releaseOwnMaterials(void)
     if (allOwn) { mats.clear(); matOwnedByEle.clear(); }
     return 0;
   }
-  detachParameters();
+  detachMaterialParameters();          // WP-301 round 5: the stage registrations stay (host-bound)
   for (size_t p = 0; p < mats.size(); p++)
     if (p >= matOwnedByEle.size() || !matOwnedByEle[p]) delete mats[p];
   mats.clear();
@@ -562,21 +607,50 @@ LadrunoMPMPattern::materialsComplete(void) const
   return true;
 }
 
+// WP-301 round 5: a restore that fails BEFORE it writes anything leaves the host as it was; one
+// that fails after (unpackState overwrites the particles before it reaches the contact rows, a
+// material may fail to arrive) marks the host restore-refused: `mpm analyze`, `mpm reset` and
+// `criticalTimeStep` then refuse, until a restore succeeds.
 int
 LadrunoMPMPattern::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
+{
+  bool began = false;
+  const int res = recvSelfBody(commitTag, theChannel, theBroker, began);
+  if (res == 0)
+    restoreRefusedFlag = false;
+  else if (began) {
+    restoreRefusedFlag = true;
+    paramsToRebind.clear();       // cleaned already; the host is not usable until a restore succeeds
+    opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- the restore failed after it began"
+              " to overwrite the host: mpm analyze, reset and criticalTimeStep refuse until a"
+              " restore succeeds\n";
+  }
+  return res;
+}
+
+int
+LadrunoMPMPattern::recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBroker &theBroker,
+                                bool &began)
 {
   static ID hdr(8);
   if (theChannel.recvID(this->getDbTag(), commitTag, hdr) < 0 || hdr(6) != 232) {
     opserr << "ERROR LadrunoMPMPattern::recvSelf -- failed to receive the header\n";
     return -1;
   }
+  // WP-301 round 5: the payload is received and its version and mode checked BEFORE anything
+  // of the live host is touched (a restore without `wipe` that is refused here changes nothing)
+  Vector payload(hdr(2));
+  if (theChannel.recvVector(hdr(3), commitTag, payload) < 0 || peekPack(payload) < 0) {
+    opserr << "ERROR LadrunoMPMPattern::recvSelf -- the particle state could not be restored\n";
+    return -1;
+  }
+  began = true;
   restoreReleased = releaseOwnMaterials();   // WP-301 (Q1): a restore without `wipe`
   restoreCount++;                            // WP-301 (round 4): restoreProbe
   this->setTag(hdr(0));
   isConstant = hdr(1);
   hostPayloadDbTag = hdr(3);
-  Vector payload(hdr(2));
-  if (theChannel.recvVector(hostPayloadDbTag, commitTag, payload) < 0 || unpackState(payload) < 0) {
+  if (unpackState(payload) < 0) {
     opserr << "ERROR LadrunoMPMPattern::recvSelf -- the particle state could not be restored\n";
     return -1;
   }
@@ -631,6 +705,7 @@ LadrunoMPMPattern::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker
     // as mode A's order does (its elements are received before the load patterns).
     if (sanisandStage != 0) LadrunoSANISAND::ladrunoRestoreStageFlag(sanisandStage);
   }
+  rebindParameters();     // WP-301 round 5: the Parameters that held the replaced materials
   // a restore without `wipe`: the live host's caches of the last step are not the restored ones
   pencilDt = -1.0;
   pencilAge = 0;
@@ -687,7 +762,7 @@ LadrunoMPMPattern::setParameter(const char **argv, int argc, Parameter &param)
   int stageTag = 0;
   if (soilStageRequest(argv, argc, stageTag)) {
     // the user's Parameter lives in the Domain: recorded, so detachParameters can clean it
-    paramRefs.push_back(ParamRef{this->getDomain(), param.getTag(), &param});
+    paramRefs.push_back(ParamRef{this->getDomain(), param.getTag(), &param, true, {}});
     return param.addObject(stageRegId(stageTag, false), this);
   }
   // WP-282 (G04): LadrunoHS's runtime initial-stress tokens (K0y/K0z, initStress11..13) are refused
@@ -708,8 +783,11 @@ LadrunoMPMPattern::setParameter(const char **argv, int argc, Parameter &param)
   int res = -1;
   for (NDMaterial *m : mats)
     if (m->setParameter(argv, argc, param) >= 0) res = 0;
-  if (res >= 0)
-    paramRefs.push_back(ParamRef{this->getDomain(), param.getTag(), &param});
+  if (res >= 0) {
+    std::vector<std::string> args;                 // WP-301 round 5: kept for rebindParameters
+    for (int i = 0; i < argc; i++) args.push_back(argv[i] != 0 ? argv[i] : "");
+    paramRefs.push_back(ParamRef{this->getDomain(), param.getTag(), &param, false, args});
+  }
   if (res < 0)
     opserr << "WARNING LadrunoMPMPattern " << this->getTag()
            << " -- no particle material answers parameter '" << (argc > 0 ? argv[0] : "") << "'\n";

@@ -113,6 +113,31 @@ mode-F particle always holds a material). G5 row: delete the DruckerPrager recor
 FileDatastore file (`.VECs.45.<tag>`) between save and restore; `restore` errors and both
 queries refuse, with the host live (stray node) or rebuilt (`wipe`).
 
+**Round 5 (`/code-review high`).** Two defects of the live path.
+(1) *A refused restore must leave the host untouched, or refusing.* `unpackState` assigned the
+particles, the grid and `theMode` before it refused a version-below-6 pack naming mode F, and its
+contact-row check returned after the particles were overwritten and the rows cleared; on a live
+mode-A host (`releaseOwnMaterials` deletes nothing: element-owned) the host then read as mode F
+with mode-A particles, and the size guard let `mpm analyze` run. Now `recvSelf` receives the
+payload and runs `peekPack` (version; `theMode` at payload index 29 for every version) before it
+touches anything; the contact rows go into a local map, moved in only when all are valid; and
+any failure after the first write marks the host restore-refused (`recvSelf` wraps
+`recvSelfBody`): `mpm analyze`, `mpm reset` and `criticalTimeStep` refuse until a restore
+succeeds. A full validate-then-write of the pack would duplicate `unpackState`; the flag is the
+smallest change that guarantees no step reads a mixed state. G5 row: a v6 mode-A pack whose row
+is patched to (2, 1) in the payload file, restored without `wipe` (no step between save and
+restore: a mode-A step re-seeds elements, a Domain change, and the host would be rebuilt).
+(2) *Parameters.* `releaseOwnMaterials` ran `detachParameters`, which `clean()`ed every
+Parameter in `paramRefs`, the soil-stage ones included, though those point at the host, which
+survives; the Parameter stayed in the Domain under its tag, so `updateParameter` reached nothing
+and re-issuing the tag was refused as a duplicate, and a staged deck silently stayed in stage 0.
+Now a `ParamRef` records whether it is host-bound and, if not, its argv:
+`detachMaterialParameters` cleans only the material-bound ones and sets them aside, and
+`rebindParameters` registers them with the restored materials at the end of a clean restore (a
+WARNING names a tag no restored material answers). G3 row: a staged HS / SANISAND deck switches
+stage past the save, is restored in place, switches again through the same `updateParameter`,
+and equals the uninterrupted run.
+
 ## 3. Pack v6 (D2) and the older packs (D3)
 
 **Now.** `const int MPM_PACK_VERSION = 5;` (`Implicit.cpp:1571`). `setPackVersion` accepts

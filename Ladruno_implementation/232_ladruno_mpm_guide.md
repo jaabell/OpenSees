@@ -274,7 +274,11 @@ the particle writer (re-issue `mpm output`), Parameters (re-issue `parameter …
 …`), and the last step's contact dumps and route-S grid pressure. A restore without `wipe` is
 admitted and replaces the live host's state (reuse the datastore the save opened; with only the
 host in the Domain, OpenSees rebuilds the host instead, with the same result). A record that
-fails to restore leaves no partial materials: `mpm analyze` and `criticalTimeStep` refuse. `mpm reset` after a restore goes back to the state at
+fails to restore leaves no partial materials: `mpm analyze` and `criticalTimeStep` refuse, and
+a restore that failed after it began to overwrite the host also refuses `mpm reset`, until a
+restore succeeds. Without `wipe` the Parameters stay usable (a stage Parameter points at the
+host; material Parameters are registered again with the restored materials; one no restored
+material answers is named in a WARNING: `remove parameter <t>` and issue it again). `mpm reset` after a restore goes back to the state at
 the first `mpm analyze`; the Domain clock is yours (`setTime 0` to rerun the same epoch). Spec:
 `tests/mpm_interface.md` §6.9.
 

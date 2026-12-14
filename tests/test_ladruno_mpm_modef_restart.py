@@ -416,6 +416,79 @@ def test_g3_python_dp_3d(shape):
     assert got["obs"]["restore"]["info materials"] == ref["obs"]["restore"]["info materials"]
 
 
+# Round 5: a staged soil deck switches its stage through the user's Parameter (`parameter 7001
+# loadPattern 232 updateMaterialStage 3`, then `updateParameter 7001 1.0` after step 8).
+_STAGE_CHILD = r"""
+import json, os, sys
+sys.path.insert(0, {tests!r})
+from _testbed import ops
+import test_ladruno_mpm_modef_restart as T
+setup, _ = T._soil(T.{mat})
+def run(cmds):
+    for c, a in cmds:
+        getattr(ops, c)(*a)
+def lst(v):
+    return [float(x) for x in v] if isinstance(v, (list, tuple)) else [float(v)]
+def step(k):
+    ops.mpm("analyze", 1, 0.25 * float(ops.mpm("criticalTimeStep")))
+    if k + 1 == 8:                      # the stage switch, through the user's Parameter
+        ops.updateParameter(7001, 1.0)
+        ops.mpm("gridvel", "plate", "box", 0.001, 1.9, 1.249, 3.0, "v", "free", -0.05)
+def snap():
+    out = {{"materials": lst(ops.mpm("info", "materials")),
+           "state": lst(ops.mpm("particleResponse", "state"))}}
+    for f in ("x", "v", "sig"):
+        out[f] = lst(ops.mpm("particleData", f))
+    return out
+def build(stray):
+    run(setup)
+    ops.parameter(7001, "loadPattern", 232, "updateMaterialStage", 3)
+    if stray:                           # stamps a Domain change: the restore reaches the live host
+        ops.node(232001, 1.0e3, 1.0e3)
+        ops.fix(232001, 1, 1)
+res = {{}}
+build(False)
+for k in range(16):
+    step(k)
+res["ref"] = snap()
+ops.wipe()
+build(True)
+for k in range(6):
+    step(k)
+ops.database("File", os.path.join({td!r}, "db"))
+ops.save(6)
+for k in range(6, 12):                  # the live host switches stage, then is restored in place
+    step(k)
+ops.restore(6)
+res["probe"] = lst(ops.mpm("debug", "restoreProbe"))
+for k in range(6, 16):                  # ... and switches again through the same Parameter
+    step(k)
+res["got"] = snap()
+print("STAGECHILD " + json.dumps(res), flush=True)
+"""
+
+
+@pytest.mark.parametrize("mat", ["HS", "SAN"], ids=["hs", "sanisand"])
+def test_g3_restore_without_wipe_keeps_the_stage_parameter(mat, tmp_path):
+    """Round 5: a restore without `wipe` replaces the particle materials but keeps the host, and
+    with it the soil-stage registration of the user's Parameter (it points at the host). The
+    live run switches stage past the save, is restored in place, and switches again through the
+    same `updateParameter`: every particle number equals the uninterrupted run's."""
+    _ops()
+    import json
+    from _testbed.subprocess_run import run_python_script
+    rc, out = run_python_script(_STAGE_CHILD.format(tests=str(TESTS), td=str(tmp_path), mat=mat),
+                                cwd=str(tmp_path), timeout=900, merge_stderr=True)
+    line = next((ln for ln in out.splitlines() if ln.startswith("STAGECHILD ")), None)
+    assert rc == 0 and line is not None, out[-3000:]
+    r = json.loads(line[len("STAGECHILD "):])
+    assert r["probe"][0] == 1.0 and r["probe"][1] > 0.0, r["probe"]    # the live host
+    if mat == "SAN":
+        assert r["ref"]["materials"][4] == 1.0, r["ref"]["materials"]  # the deck reached stage 1
+    for key in r["ref"]:
+        assert r["got"][key] == r["ref"][key], key
+
+
 def test_g3_tcl_j2_one_exe():
     """Q5: LadrunoJ2 also runs the same-process Tcl shape (its first Tcl restart coverage)."""
     exe = H.tcl_exe()
@@ -778,6 +851,62 @@ def test_g5_corrupt_material_record_refuses_cleanly(wipe, tmp_path):
     assert marks == {"restore": "ERR", "analyze": "ERR", "crit": "ERR"}, (marks, out[-3000:])
     if not wipe:
         assert "failed to receive itself" in out, out[-3000:]
+
+
+# Round 5: a v6 mode-A pack whose one contact row is invalid (A > B), patched in the payload file
+# of a save the live host made; the host then restores it without `wipe`.
+_REFUSED_PACK_CHILD = r"""
+import os, struct, sys
+sys.path.insert(0, {tests!r})
+from _testbed import ops
+import test_ladruno_mpm_modef_restart as T
+def ok(f, *a):
+    try:
+        f(*a)
+        return "OK"
+    except Exception:
+        return "ERR"
+td = {td!r}
+T._mode_a(ops, two_bodies=True)
+ops.mpm("analyze", 1, 0.25)
+ops.mpm("contact", 1, 2, "-mu", 0.2345)
+ops.database("File", os.path.join(td, "db"))
+ops.save(1)
+ops.mpm("contact", "-clear")            # mode A refuses a row at its next step (C9'): not the case here
+# no step between the save and the restore: a mode-A step re-seeds the particle elements, a Domain
+# change, and Domain::recvSelf would then rebuild the host instead of reaching the live one
+needle = struct.pack("<3d", 1.0, 2.0, 0.2345)
+hits = [f for f in os.listdir(td) if needle in open(os.path.join(td, f), "rb").read()]
+assert len(hits) == 1, hits
+with open(os.path.join(td, hits[0]), "r+b") as fh:
+    b = fh.read()
+    fh.seek(b.index(needle))
+    fh.write(struct.pack("<3d", 2.0, 1.0, 0.2345))
+print("REFUSED restore", ok(ops.restore, 1), flush=True)
+print("REFUSED probe", ops.mpm("debug", "restoreProbe")[0], flush=True)
+print("REFUSED analyze", ok(ops.mpm, "analyze", 1, 0.25), flush=True)
+print("REFUSED reset", ok(ops.mpm, "reset"), flush=True)
+print("REFUSED crit", ok(ops.mpm, "criticalTimeStep"), flush=True)
+print("REFUSED alive", flush=True)
+"""
+
+
+def test_g5_refused_pack_leaves_a_live_mode_a_host_refusing(tmp_path):
+    """Round 5: a pack refused part-way (its contact row is invalid; unpackState has already
+    overwritten the particles when it reaches the rows) on a live mode-A host restored without
+    `wipe`: `restore` errors, and `mpm analyze`, `mpm reset` and `criticalTimeStep` refuse
+    cleanly until a restore succeeds. Before the fix the host stepped on a mixed state."""
+    _ops()
+    from _testbed.subprocess_run import run_python_script
+    rc, out = run_python_script(_REFUSED_PACK_CHILD.format(tests=str(TESTS), td=str(tmp_path)),
+                                cwd=str(tmp_path), timeout=600, merge_stderr=True)
+    marks = dict(ln.split()[1:3] for ln in out.splitlines()
+                 if ln.startswith("REFUSED ") and len(ln.split()) >= 3)
+    assert rc == 0 and "REFUSED alive" in out, out[-3000:]
+    assert marks == {"restore": "ERR", "probe": "1", "analyze": "ERR",
+                     "reset": "ERR", "crit": "ERR"}, (marks, out[-3000:])
+    assert "contact row 0 (2, 1, mu 0.2345) is not a valid row" in out, out[-3000:]
+    assert "refused until a restore succeeds" in out, out[-3000:]
 
 
 def test_g5_mode_a_pre_step_save_still_refused(tmp_path):
