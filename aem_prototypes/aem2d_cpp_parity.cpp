@@ -709,6 +709,56 @@ static void test6_nonlinear_tangents_and_review_fixes()
                     "R4-5 unrelated edge pair does not inherit old crush offset");
             std::printf("  [6k] R4-5 face-pair-scoped crush offset verified\n");
         }
+
+        // 6l) R5-1: Crush offset survives SAT reference/incident flip on 1e-4 rad rotation
+        //     without energy-injecting 3.0e5 N force spike, decays monotonically as overlap
+        //     shrinks, and clears once the blocks actually separate.
+        {
+            ContactEngine2D ceFlip;
+            require(ceFlip.configure(pairVec, cpSat), "R5-1 flip configure");
+            ceFlip.markPairJustSeparated(packPairKey(0, 1));
+            double q0F[6] = {0.005, 0.0, 0.0, 0.0, 0.0, 0.0};
+            double vZ[6] = {};
+            double f0F[6] = {};
+            int n0F = ceFlip.computeForces(pairVec, q0F, vZ, 1.0e-4, noBond, f0F, true);
+            require(n0F == 0 && std::fabs(f0F[0]) < 1.0e-12, "R5-1 initial handoff force is zero");
+
+            // Rotate block A by +1e-4 rad (flips SAT ref/inc!) -> only incremental ~0.02 mm
+            // corner penetration should act (~600 N, NOT kn*5mm = 3.0e5 N!).
+            double qPos[6] = {0.005, 0.0, 1.0e-4, 0.0, 0.0, 0.0};
+            double fPos[6] = {};
+            ceFlip.computeForces(pairVec, qPos, vZ, 1.0e-4, noBond, fPos, true);
+            const double fxPos = std::fabs(fPos[0]);
+            require(fxPos > 100.0 && fxPos < 2000.0,
+                    "R5-1 +1e-4 rad ref flip keeps crush offset (no 3.0e5 N spike)");
+
+            // Flip back by -1e-4 rad -> still bounded (~600 N)
+            double qNeg[6] = {0.005, 0.0, -1.0e-4, 0.0, 0.0, 0.0};
+            double fNeg[6] = {};
+            ceFlip.computeForces(pairVec, qNeg, vZ, 1.0e-4, noBond, fNeg, true);
+            const double fxNeg = std::fabs(fNeg[0]);
+            require(fxNeg > 100.0 && fxNeg < 2000.0,
+                    "R5-1 -1e-4 rad ref flip keeps crush offset");
+
+            // Shrink overlap to 2 mm -> offset decays to 2 mm (zero force)
+            double qShrink[6] = {0.002, 0.0, 0.0, 0.0, 0.0, 0.0};
+            double fShrink[6] = {};
+            ceFlip.computeForces(pairVec, qShrink, vZ, 1.0e-4, noBond, fShrink, true);
+            require(std::fabs(fShrink[0]) < 1.0e-12, "R5-1 shrinking overlap decays offset");
+
+            // Separate completely -> offset erased; re-impact at 2 mm gets full kn*2mm
+            double qApart[6] = {-0.01, 0.0, 0.0, 0.0, 0.0, 0.0};
+            double fApart[6] = {};
+            ceFlip.computeForces(pairVec, qApart, vZ, 1.0e-4, noBond, fApart, true);
+            require(ceFlip.pairCrushOffset.empty(), "R5-1 separation clears crush offset");
+            double fReimp[6] = {};
+            ceFlip.computeForces(pairVec, qShrink, vZ, 1.0e-4, noBond, fReimp, true);
+            const double expReimp = bA.E_contact * cpSat.nf * bA.thickness * 0.002;
+            require(std::fabs(fReimp[0] + expReimp) / expReimp < 1.0e-12,
+                    "R5-1 re-impact after separation uses full un-offset stiffness");
+            std::printf("  [6l] R5-1 2D crush-offset ref-flip invariance verified (|Fx(+1e-4)|=%.1f N, |Fx(-1e-4)|=%.1f N)\n",
+                        fxPos, fxNeg);
+        }
     }
 
     std::printf("  PASS C++ Test 6\n");

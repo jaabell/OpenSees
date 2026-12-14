@@ -765,7 +765,7 @@ class ContactEngine2D:
         self.visc_ratio = visc_ratio
         self.slots: Dict[Tuple[int, int, int, int], ContactSlotState] = {}
         self.just_separated_pairs: set = set()
-        self.face_crush_offset: Dict[Tuple[int, int, int, int], float] = {}
+        self.pair_crush_offset: Dict[Tuple[int, int], Tuple[float, float, float]] = {}
         # Cell size from median block diagonal
         diags = [math.sqrt(2.0 * b.area) for b in blocks] if blocks else [1.0]
         self.cell_size = max(1.25 * float(np.median(diags)), 1e-6)
@@ -961,7 +961,6 @@ class ContactEngine2D:
             return pts, ids
 
         active_overlap_pairs = set()
-        active_crush_keys = set()
         for ia, ib in sorted(cand_pairs):
             vA, vB = verts_all[ia], verts_all[ib]
             enA, enB = _edge_normals(vA), _edge_normals(vB)
@@ -1015,27 +1014,37 @@ class ContactEngine2D:
 
             pair_key = (ia, ib) if ia < ib else (ib, ia)
             active_overlap_pairs.add(pair_key)
-            f_key = (inc, inc_edge, ref, ref_edge)
-            active_crush_keys.add(f_key)
+            a_idx = pair_key[0]
+            sgn_ab = 1.0 if ref == a_idx else -1.0
+            n_ab = sgn_ab * n_out
+            ca, sa = math.cos(float(q[3 * a_idx + 2])), math.sin(float(q[3 * a_idx + 2]))
+            n_loc_x = ca * float(n_ab[0]) + sa * float(n_ab[1])
+            n_loc_y = -sa * float(n_ab[0]) + ca * float(n_ab[1])
             max_pen = max(man_pen)
             crush_offset = 0.0
             if pair_key in self.just_separated_pairs:
                 crush_offset = max_pen
                 if commit:
                     if max_pen > 1e-12:
-                        self.face_crush_offset[f_key] = max_pen
+                        self.pair_crush_offset[pair_key] = (max_pen, n_loc_x, n_loc_y)
                     self.just_separated_pairs.discard(pair_key)
-            elif f_key in self.face_crush_offset:
-                prev_off = self.face_crush_offset[f_key]
-                if max_pen < prev_off:
-                    crush_offset = max_pen
-                    if commit:
-                        if max_pen > 1e-12:
-                            self.face_crush_offset[f_key] = max_pen
-                        else:
-                            del self.face_crush_offset[f_key]
+            elif pair_key in self.pair_crush_offset:
+                prev_off, prev_nx, prev_ny = self.pair_crush_offset[pair_key]
+                align = n_loc_x * prev_nx + n_loc_y * prev_ny
+                if align > 0.5:
+                    if max_pen < prev_off:
+                        crush_offset = max_pen
+                        if commit:
+                            if max_pen > 1e-12:
+                                self.pair_crush_offset[pair_key] = (max_pen, prev_nx, prev_ny)
+                            else:
+                                del self.pair_crush_offset[pair_key]
+                    else:
+                        crush_offset = prev_off
                 else:
-                    crush_offset = prev_off
+                    crush_offset = 0.0
+                    if commit:
+                        del self.pair_crush_offset[pair_key]
 
             b_inc = self.blocks[inc]
             b_ref = self.blocks[ref]
@@ -1102,9 +1111,9 @@ class ContactEngine2D:
             for k in stale:
                 del self.slots[k]
             self.just_separated_pairs.intersection_update(active_overlap_pairs)
-            stale_crush = [k for k in self.face_crush_offset if k not in active_crush_keys]
+            stale_crush = [k for k in self.pair_crush_offset if k not in active_overlap_pairs]
             for k in stale_crush:
-                del self.face_crush_offset[k]
+                del self.pair_crush_offset[k]
 
         return f_con, n_active
 

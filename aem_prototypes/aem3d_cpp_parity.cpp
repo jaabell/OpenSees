@@ -793,6 +793,74 @@ int main() {
                   ok8c ? "OK" : "FAIL");
       if (!ok8c) ++failed;
     }
+
+    // 8d) R5-1: 3D crush offset survives SAT ref/inc flip on +/-1e-4 rad rotation
+    //     (no kn*5mm spike), does not leak to an unrelated orthogonal face (R4-5),
+    //     decays monotonically as overlap shrinks, and clears on separation.
+    {
+      BlockProxy3D cA = makeBoxBlockProxy3D(0, 0.2, 0.2, 0.2, 0.4, 0.4, 0.4, 2400.0, 20.0e9, 8.3e9, 0.0, 4.0);
+      BlockProxy3D cB = makeBoxBlockProxy3D(1, 0.6, 0.2, 0.2, 0.4, 0.4, 0.4, 2400.0, 20.0e9, 8.3e9, 0.0, 4.0);
+      std::vector<BlockProxy3D> pair3 = {cA, cB};
+      ContactParams3D cp3;
+      cp3.nf = 1.0e-2; cp3.sf = 0.0; cp3.hasGround = false; cp3.viscRatio = 0.0;
+      ContactEngine3D ceFlip;
+      ceFlip.configure(pair3, cp3);
+      ceFlip.markPairJustSeparated(packPairKey3D(0, 1));
+
+      const double u0[6] = {0.005, 0.0, 0.0, 0.0, 0.0, 0.0};
+      const Versor qId2[2] = {Versor{}, Versor{}};
+      const double vZ[6] = {}, wZ[6] = {};
+      std::unordered_set<uint64_t> noBond;
+      double f0[12] = {};
+      int n0Flip = ceFlip.computeForces(pair3, u0, qId2, vZ, wZ, 1.0e-4, noBond, f0, true);
+      bool ok8d = (n0Flip == 0 && std::fabs(f0[0]) < 1.0e-12);
+
+      // Rotate block A by +1e-4 rad around Z (flips SAT ref/inc!) -> 2 corners penetrate by
+      // ~0.02 mm past 5 mm offset -> |Fx| ~= 2 * (0.25*kn_face) * 2e-5 = 800 N (NOT 4.0e5 N!).
+      const double rvPos[3] = {0.0, 0.0, 1.0e-4};
+      const Versor qPos[2] = {versorFromVec(rvPos), Versor{}};
+      double fPos[12] = {};
+      ceFlip.computeForces(pair3, u0, qPos, vZ, wZ, 1.0e-4, noBond, fPos, true);
+      const double fxPos = std::fabs(fPos[0]);
+
+      // Flip back by -1e-4 rad around Y
+      const double rvNeg[3] = {0.0, -1.0e-4, 0.0};
+      const Versor qNeg[2] = {versorFromVec(rvNeg), Versor{}};
+      double fNeg[12] = {};
+      ceFlip.computeForces(pair3, u0, qNeg, vZ, wZ, 1.0e-4, noBond, fNeg, true);
+      const double fxNeg = std::fabs(fNeg[0]);
+      ok8d = ok8d && (fxPos > 100.0 && fxPos < 3000.0) && (fxNeg > 100.0 && fxNeg < 3000.0);
+
+      // Shrink overlap to 2 mm -> offset decays cleanly (zero force)
+      const double uShrink[6] = {0.002, 0.0, 0.0, 0.0, 0.0, 0.0};
+      double fShrink[12] = {};
+      ceFlip.computeForces(pair3, uShrink, qId2, vZ, wZ, 1.0e-4, noBond, fShrink, true);
+      ok8d = ok8d && (std::fabs(fShrink[0]) < 1.0e-12);
+
+      // Separate completely -> offset cleared; re-impact at 2 mm gets full kn*2mm
+      const double uApart[6] = {-0.01, 0.0, 0.0, 0.0, 0.0, 0.0};
+      double fApart[12] = {};
+      ceFlip.computeForces(pair3, uApart, qId2, vZ, wZ, 1.0e-4, noBond, fApart, true);
+      ok8d = ok8d && ceFlip.pairCrushOffset.empty();
+      double fReimp[12] = {};
+      ceFlip.computeForces(pair3, uShrink, qId2, vZ, wZ, 1.0e-4, noBond, fReimp, true);
+      const double expReimp = cA.E_contact * cp3.nf * cA.charLen * 0.002;
+      ok8d = ok8d && (std::fabs(fReimp[0] + expReimp) / expReimp < 1.0e-12);
+
+      // Unrelated top face does NOT inherit old crush offset (R4-5)
+      ContactEngine3D ceScope;
+      ceScope.configure(pair3, cp3);
+      ceScope.markPairJustSeparated(packPairKey3D(0, 1));
+      double fS0[12] = {}, fTop[12] = {};
+      ceScope.computeForces(pair3, u0, qId2, vZ, wZ, 1.0e-4, noBond, fS0, true);
+      const double uTop[6] = {0.4, 0.0, 0.4 - 0.002, 0.0, 0.0, 0.0};
+      int nTop = ceScope.computeForces(pair3, uTop, qId2, vZ, wZ, 1.0e-4, noBond, fTop, true);
+      ok8d = ok8d && (nTop == 4) && (std::fabs(fTop[2] - expReimp) / expReimp < 1.0e-12);
+
+      std::printf("[Test 8d] R5-1 3D crush-offset ref-flip & unrelated-face scoping: |Fx(+1e-4)|=%.1f N, |Fx(-1e-4)|=%.1f N (%s)\n",
+                  fxPos, fxNeg, ok8d ? "OK" : "FAIL");
+      if (!ok8d) ++failed;
+    }
   }
 
   if (failed != 0) {

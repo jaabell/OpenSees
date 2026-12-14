@@ -257,16 +257,22 @@ public:
     double cellSize = 1.0;
     std::unordered_map<uint64_t, ContactSlotState3D> slots;
     std::unordered_set<uint64_t> justSeparatedPairs;
-    // Keyed by oriented face-pair feature packSlotKey3D(inc, incFace, ref, refFaceId)
-    // so an unrelated face pair on the same two blocks never inherits a prior crush offset.
-    std::unordered_map<uint64_t, double> faceCrushOffset;
+    struct CrushOffsetState3D {
+        double offset = 0.0;
+        // Unit contact normal (min(ia,ib) -> max(ia,ib)) in min(ia,ib) body frame.
+        // Invariant to SAT ref/inc flips, face<->edge switches, and rigid-body
+        // rotation (R5-1), while preventing unrelated faces (>60 deg) from inheriting
+        // a stale crush offset (R4-5).
+        double nLocalA[3] = {1.0, 0.0, 0.0};
+    };
+    std::unordered_map<uint64_t, CrushOffsetState3D> pairCrushOffset;
 
     bool configure(const std::vector<BlockProxy3D>& blocks, const ContactParams3D& p)
     {
         params = p;
         slots.clear();
         justSeparatedPairs.clear();
-        faceCrushOffset.clear();
+        pairCrushOffset.clear();
         if (blocks.size() > 0x3FFFEULL) return false;
         if (p.groundAxis < 0 || p.groundAxis > 2) return false;
 
@@ -297,7 +303,6 @@ public:
         candPairs_.reserve(4 * std::max<size_t>(nb, 8));
         touchedSlots_.reserve(4 * std::max<size_t>(nb, 8));
         activeOverlapPairs_.reserve(2 * std::max<size_t>(nb, 8));
-        activeCrushKeys_.reserve(2 * std::max<size_t>(nb, 8));
 
         if (nb == 0) {
             cellSize = 1.0;
@@ -316,7 +321,7 @@ public:
     {
         slots.clear();
         justSeparatedPairs.clear();
-        faceCrushOffset.clear();
+        pairCrushOffset.clear();
     }
 
     void markPairJustSeparated(uint64_t pkey) { justSeparatedPairs.insert(pkey); }
@@ -397,7 +402,6 @@ public:
         int nActive = 0;
         touchedSlots_.clear();
         activeOverlapPairs_.clear();
-        activeCrushKeys_.clear();
 
         auto evalNormalHyst = [&](double delta, double deltaDot, double kn, double nReb,
                                   double mEff, ContactSlotState3D& slot, bool doCommit) -> double {
@@ -1020,9 +1024,19 @@ public:
             if (nMan == 0) continue;
 
             activeOverlapPairs_.push_back(pkey);
-            // Scope crush offset to the specific separating face pair (R4-5)
-            const uint64_t fKey = packSlotKey3D(inc, incFaceId, ref, refFaceId);
-            activeCrushKeys_.push_back(fKey);
+            // Key crush offset by canonical block pair + body-frame normal of min(ia,ib)
+            // so SAT ref<->inc flips (e.g. 1e-4 rad tilt, R5-1), face<->edge switches,
+            // and rigid-body rotations preserve the offset without injecting energy,
+            // while an unrelated face pair (>60 deg normal change, R4-5) does not inherit it.
+            const int aIdx = (ia < ib) ? ia : ib;
+            const double sgnAB = (ref == aIdx) ? 1.0 : -1.0;
+            const double nAB[3] = {sgnAB * n[0], sgnAB * n[1], sgnAB * n[2]};
+            const double* RaCrush = &rotMats_[static_cast<size_t>(9 * aIdx)];
+            const double nLoc[3] = {
+                RaCrush[0] * nAB[0] + RaCrush[3] * nAB[1] + RaCrush[6] * nAB[2],
+                RaCrush[1] * nAB[0] + RaCrush[4] * nAB[1] + RaCrush[7] * nAB[2],
+                RaCrush[2] * nAB[0] + RaCrush[5] * nAB[1] + RaCrush[8] * nAB[2]};
+
             double maxPen = manPen[0];
             for (int mp = 1; mp < nMan; ++mp) {
                 if (manPen[mp] > maxPen) maxPen = manPen[mp];
@@ -1031,23 +1045,35 @@ public:
             if (justSeparatedPairs.count(pkey)) {
                 crushOffset = maxPen;
                 if (commit) {
-                    if (maxPen > 1.0e-12) faceCrushOffset[fKey] = maxPen;
+                    if (maxPen > 1.0e-12) {
+                        pairCrushOffset[pkey] = {maxPen, {nLoc[0], nLoc[1], nLoc[2]}};
+                    }
                     justSeparatedPairs.erase(pkey);
                 }
             } else {
-                auto itOff = faceCrushOffset.find(fKey);
-                if (itOff != faceCrushOffset.end()) {
-                    if (maxPen < itOff->second) {
-                        crushOffset = maxPen;
-                        if (commit) {
-                            if (maxPen > 1.0e-12) {
-                                itOff->second = maxPen;
-                            } else {
-                                faceCrushOffset.erase(itOff);
+                auto itOff = pairCrushOffset.find(pkey);
+                if (itOff != pairCrushOffset.end()) {
+                    const double align = nLoc[0] * itOff->second.nLocalA[0] +
+                                         nLoc[1] * itOff->second.nLocalA[1] +
+                                         nLoc[2] * itOff->second.nLocalA[2];
+                    if (align > 0.5) {
+                        if (maxPen < itOff->second.offset) {
+                            crushOffset = maxPen;
+                            if (commit) {
+                                if (maxPen > 1.0e-12) {
+                                    itOff->second.offset = maxPen;
+                                } else {
+                                    pairCrushOffset.erase(itOff);
+                                }
                             }
+                        } else {
+                            crushOffset = itOff->second.offset;
                         }
                     } else {
-                        crushOffset = itOff->second;
+                        crushOffset = 0.0;
+                        if (commit) {
+                            pairCrushOffset.erase(itOff);
+                        }
                     }
                 }
             }
@@ -1168,8 +1194,11 @@ public:
                     }
                 }
             }
-            if (!justSeparatedPairs.empty()) {
+            const bool needSortOverlap = !justSeparatedPairs.empty() || !pairCrushOffset.empty();
+            if (needSortOverlap) {
                 std::sort(activeOverlapPairs_.begin(), activeOverlapPairs_.end());
+            }
+            if (!justSeparatedPairs.empty()) {
                 for (auto it = justSeparatedPairs.begin(); it != justSeparatedPairs.end(); ) {
                     if (!std::binary_search(activeOverlapPairs_.begin(), activeOverlapPairs_.end(), *it)) {
                         it = justSeparatedPairs.erase(it);
@@ -1178,11 +1207,10 @@ public:
                     }
                 }
             }
-            if (!faceCrushOffset.empty()) {
-                std::sort(activeCrushKeys_.begin(), activeCrushKeys_.end());
-                for (auto it = faceCrushOffset.begin(); it != faceCrushOffset.end(); ) {
-                    if (!std::binary_search(activeCrushKeys_.begin(), activeCrushKeys_.end(), it->first)) {
-                        it = faceCrushOffset.erase(it);
+            if (!pairCrushOffset.empty()) {
+                for (auto it = pairCrushOffset.begin(); it != pairCrushOffset.end(); ) {
+                    if (!std::binary_search(activeOverlapPairs_.begin(), activeOverlapPairs_.end(), it->first)) {
+                        it = pairCrushOffset.erase(it);
                     } else {
                         ++it;
                     }
@@ -1221,7 +1249,6 @@ private:
     std::vector<uint64_t> candPairs_;
     std::vector<uint64_t> touchedSlots_;
     std::vector<uint64_t> activeOverlapPairs_;
-    std::vector<uint64_t> activeCrushKeys_;
 };
 
 }  // namespace LadrunoAEMContact3DKernel

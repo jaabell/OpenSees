@@ -351,6 +351,14 @@ def test_mode_f_els_rebound_law():
 
 
 def test_mode_f_portal_frame_sudden_column_removal_collapse():
+    """2D RC portal-frame collapse regression & drift detector.
+
+    The frozen ``tests/golden/aem2d_portal_collapse.npz`` snapshot is a
+    deterministic drift detector generated from ``opensees.pyd`` (not an
+    independent oracle); physical invariants (non-interpenetration < 10 mm,
+    energy closure < 1e-4, resting tip height, reset determinism) are checked
+    independently below.
+    """
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 3)
 
@@ -434,8 +442,10 @@ def test_mode_f_portal_frame_sudden_column_removal_collapse():
 
     n_sep = int(ops.aem("info", "numSeparated"))
     tip_c = ops.aem("blockData", "centroid", c2b[(10, 5)])
-    assert n_sep == 4
-    # Tip block (height 0.40 m) rests flat on y = 0 with ~0.8 mm elastic ground indentation (0.1992 m)
+    # Fixing R5-1 (crush-offset ref-flip energy spike) removes the spurious 4th fracture,
+    # restoring the original 3-interface portal separation count.
+    assert n_sep == 3
+    # Tip block (height 0.40 m) rests flat on y = 0 with ~0.8 mm elastic ground indentation
     assert 0.18 < tip_c[1] < 0.28
 
     # Exact SAT non-interpenetration guard: no block pair may pass through another (< 10 mm)
@@ -1283,3 +1293,57 @@ def test_mode_f_2d_contract1_gf_changes_response(tmp_path):
         f"Contract 1 G_f had no measurable effect: uy(Gf=150)={uy_low:.6e}, uy(Gf=2000)={uy_high:.6e}, "
         f"sep=({sep_low}, {sep_high})"
     )
+
+
+def test_mode_f_2d_crush_offset_ref_flip_no_energy_spike():
+    """R5-1 live regression: a concrete interface crushed under compression with a
+    tiny rotational perturbation (~1e-4 rad) flips SAT ref/inc right after handoff;
+    the pair crush offset must survive the flip without injecting elastic energy."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    b = 0.4
+    T = 0.3
+    rho = 2400.0
+    ops.aem(
+        "init", 1,
+        "-nf", 1.0e-2, "-sf", 0.0,
+        "-visc", 0.0, "-stiffDamp", 0.0, "-massDamp", 0.0,
+        "-gravity", 0.0, -2000.0,  # m*g = 230 kN >> fc*A = 60 kN -> crushes cleanly past 2.5*eps_cu
+    )
+    ops.aem(
+        "block", 0, T, rho,
+        "-verts", 4, 0.0, 0.0, b, 0.0, b, b, 0.0, b,
+        "-E", 20.0e9, "-G", 8.3e9, "-mu", 0.0, "-reboundN", 1.0,
+    )
+    ops.aem("fix", 0, 1, 1, 1)
+    # Give block 1 a slight 1e-4 rad tilt on a slightly offset face so SAT ref/inc flips
+    # during post-crush motion.
+    th0 = 0.5e-4
+    c0, s0 = math.cos(th0), math.sin(th0)
+    cx1, cy1 = 0.2, 0.6
+    wv1 = []
+    for lx, ly in [(-0.2, -0.2), (0.2, -0.2), (0.2, 0.2), (-0.2, 0.2)]:
+        wv1.extend([cx1 + c0 * lx - s0 * ly, cy1 + s0 * lx + c0 * ly])
+    ops.aem(
+        "block", 1, T, rho,
+        "-verts", 4, *wv1,
+        "-E", 20.0e9, "-G", 8.3e9, "-mu", 0.0, "-reboundN", 1.0,
+    )
+    # Concrete with low fc=0.5 MPa, eps_cu=0.002 -> crushes at 2.5*eps_cu*0.4 = 2.0 mm overlap
+    ops.aem(
+        "interface", 0, 1, 0.0, b, b, b, 4,
+        "-E", 20.0e9, "-G", 8.3e9,
+        "-concrete", 0.5e6, 0.5e6, 0.0005, 0.002, 0.5e6, 0.0, 0.0, 0.1, 0.001,
+    )
+    dt = 1.0e-5
+    # Advance through crushing separation and post-separation rocking/ref-flip
+    assert ops.aem("analyze", 800, dt) == 0
+    assert int(ops.aem("info", "numSeparated")) == 1
+    gw = float(ops.aem("info", "gravityWork"))
+    ke = float(ops.aem("info", "kineticEnergy"))
+    er = float(ops.aem("info", "energyResidual"))
+    # An un-offset kn*2mm spike (~240 J) would blow up KE and energyResidual;
+    # with the R5-1 fix, energy balance stays bounded well below 1% of work scale.
+    e_scale = max(abs(gw), abs(ke), 100.0)
+    assert abs(er) / e_scale < 0.01, f"R5-1 2D crush handoff energy spike: er={er:.3e}, gw={gw:.3e}, ke={ke:.3e}"
+    ops.wipe()

@@ -440,3 +440,47 @@ def test_mode_f_3d_tilted_drop_continuous_contact():
     e_scale = max(abs(gw), abs(ke), 30.0)
     assert abs(er) / e_scale < 1.0e-4, f"R4-2 3D tilted drop energy drift: {er:.4e} / {e_scale:.2f}"
     ops.wipe()
+
+
+def test_mode_f_3d_crush_offset_ref_flip_no_energy_spike():
+    """R5-1 live regression in 3D: crushing a concrete interface while block 1 has a
+    tiny angular velocity (~0.1 rad/s -> ~1e-4 rad tilt across separation) flips SAT
+    ref/inc; the canonical pair crush offset must prevent a kn*maxPen energy spike."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    b = 0.4
+    rho = 2400.0
+    ops.aem(
+        "init", 1,
+        "-nf", 1.0e-2, "-sf", 0.0,
+        "-visc", 0.0, "-stiffDamp", 0.0, "-massDamp", 0.0,
+        "-gravity", 0.0, 0.0, -2000.0,  # m*g = 307 kN >> fc*A = 80 kN -> crushes cleanly past 2.5*eps_cu
+    )
+    ops.aem(
+        "block", 0, rho,
+        "-box", 0.0, 0.0, 0.2, b, b, b,
+        "-E", 20.0e9, "-G", 8.3e9, "-mu", 0.0, "-reboundN", 1.0,
+    )
+    ops.aem("fix", 0, 1, 1, 1, 1, 1, 1)
+    ops.aem(
+        "block", 1, rho,
+        "-box", 0.0, 0.0, 0.6, b, b, b,
+        "-E", 20.0e9, "-G", 8.3e9, "-mu", 0.0, "-reboundN", 1.0,
+        "-vel", 0.0, 0.0, 0.0, 0.1, -0.05, 0.0,
+    )
+    ops.aem(
+        "interface", 0, 1,
+        0.0, 0.0, 0.4, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, b, b, 2, 2,
+        "-E", 20.0e9, "-G", 8.3e9,
+        "-concrete", 0.5e6, 0.5e6, 0.0005, 0.002, 0.5e6, 0.0, 0.0, 0.1, 0.001,
+    )
+    dt = 1.0e-5
+    assert ops.aem("analyze", 900, dt) == 0
+    assert int(ops.aem("info", "numSeparated")) == 1
+    gw = float(ops.aem("info", "gravityWork"))
+    ke = float(ops.aem("info", "kineticEnergy"))
+    er = float(ops.aem("info", "energyResidual"))
+    # An un-offset kn*2mm spike injects > 150 J of spurious kinetic energy (er >> 0)
+    e_scale = max(abs(gw), abs(ke), 100.0)
+    assert abs(er) / e_scale < 0.01, f"R5-1 3D crush handoff energy spike: er={er:.3e}, gw={gw:.3e}, ke={ke:.3e}"
+    ops.wipe()
