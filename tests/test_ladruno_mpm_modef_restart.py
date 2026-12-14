@@ -673,6 +673,81 @@ def _state(ops):
 RESET_TALLY = [0.0, -1.0] + [0.0] * 14
 
 
+_MODEA_NOWIPE_CHILD = r"""
+import json, os, sys
+sys.path.insert(0, {tests!r})
+import ladruno_mpm_implicit_harness as H
+from _testbed import ops
+c = H.case_by_name({name!r})
+K, N, dt, L = c["restart"], H.num_steps(c), H.schedule_of(c)[0][0], H._as_list
+def run(cmds):
+    for n, a in cmds:
+        getattr(ops, n)(*H._py_args(a))
+def step(a, b):
+    for _ in range(a, b):
+        ops.mpm("analyze", 1, dt)
+def obs():
+    o = {{f: L(ops.mpm("particleData", f)) for f in H.FIELDS_END}}
+    for w in ("g2p", "acceptedSteps", "retries", "domainChanges", "connectivityChanges"):
+        o["info " + w] = int(ops.mpm("info", w))
+    o["info dtHistory"] = L(ops.mpm("info", "dtHistory"))
+    o["info materials"] = L(ops.mpm("info", "materials"))
+    o["state"] = L(ops.mpm("particleResponse", "state"))
+    o["patterns"] = list(ops.getPatterns())
+    o["time"] = ops.getTime()
+    o["loadFactor"] = [ops.getLoadFactor(t) for t in ops.getPatterns()]
+    o["nodes"] = list(ops.getNodeTags())
+    o["elements"] = list(ops.getEleTags())
+    o["fixed"] = sorted(ops.getFixedNodes())
+    return o
+out = {{}}
+for role in ("ref", "wipe", "nowipe"):
+    ops.wipe()
+    run(H.model_commands(c)); run(H.analysis_commands(c))
+    if role == "ref":
+        step(0, N)
+    else:
+        step(0, K)
+        db = os.path.join({td!r}, role)
+        ops.database("File", db)
+        ops.save(K)
+        if role == "wipe":
+            ops.wipe(); ops.model("basic", "-ndm", c["ndm"], "-ndf", c["ndm"])
+            ops.database("File", db); ops.restore(K); run(H.analysis_commands(c))
+        else:
+            step(K, K + {m})                 # mode-A steps re-seed the elements: a Domain change
+            ops.restore(K)
+            out["probe"] = L(ops.mpm("debug", "restoreProbe"))
+        step(K, N)
+    out[role] = obs()
+print("MODEA " + json.dumps(out), flush=True)
+"""
+
+
+@pytest.mark.parametrize("name,m", [("restart_bar", 3), ("restart_footing", 5)])
+def test_g4_mode_a_restore_without_wipe_after_steps(name, m, tmp_path):
+    """Round 5: a mode-A host stepped on m steps past the save, then restored WITHOUT `wipe`.
+    The steps re-seeded the particle elements (a Domain change), so Domain::recvSelf rebuilds the
+    whole Domain (clearAll) instead of reaching the live host: restoreProbe [1, 0] (a fresh host
+    object). The continuation equals `wipe` + restore and the uninterrupted run bit for bit --
+    particles, particle-element material state, counters, the host's tag, time and load factor,
+    nodes, elements and fixities. (clearAll also deletes the user's recorders and Parameters, as
+    `wipe` does: re-issue them.)"""
+    _ops()
+    import json
+    from _testbed.subprocess_run import run_python_script
+    rc, out = run_python_script(_MODEA_NOWIPE_CHILD.format(tests=str(TESTS), td=str(tmp_path),
+                                                           name=name, m=m),
+                                cwd=str(tmp_path), timeout=900, merge_stderr=True)
+    line = next((ln for ln in out.splitlines() if ln.startswith("MODEA ")), None)
+    assert rc == 0 and line is not None, out[-3000:]
+    r = json.loads(line[len("MODEA "):])
+    assert r["probe"] == [1.0, 0.0], r["probe"]
+    for key in r["ref"]:
+        assert r["wipe"][key] == r["ref"][key], ("wipe", key)
+        assert r["nowipe"][key] == r["ref"][key], ("nowipe", key)
+
+
 def test_g4_v6_and_v5_restore_alike(tmp_path):
     """G4 (a), (b): a mode-A pack with no rows, saved as v6 and as v5 in one database (two commit
     tags): both restore to the same state, no rows and the reset tallies, and continue alike."""

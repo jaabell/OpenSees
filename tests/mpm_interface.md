@@ -313,7 +313,9 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   cleaned and registered again with the restored materials (its argv is kept), and one that no
   restored material answers is named in a WARNING (`remove parameter <t>`, then issue it
   again). A Domain that holds only the host never stamps a change, so there (and after a second
-  `database` command, a new channel) Domain rebuilds the host instead; both answer the same.
+  `database` command, a new channel, or after a mode-A step, whose re-seed is a change) Domain
+  rebuilds everything instead (`Domain::clearAll`): the continuation equals `wipe` + restore bit
+  for bit, and, as with `wipe`, the user's recorders and Parameters are gone (re-issue them).
   `mpm debug restoreProbe` returns [`recvSelf` calls on this host object, the own materials the
   last one released] (a test hook).
 - **A record that fails** (a material that does not arrive, a broker miss, a particle with no
@@ -332,7 +334,8 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   contact dumps (`debug contact nodes|grid`, empty after a restore; `record` is off); route S's
   grid pressure (`info gridPressure`, rebuilt by the next step); the per-step caches (the
   drained pencil is recomputed); Parameters (`Parameter::sendSelf` is a no-op in OpenSees:
-  after `wipe` re-issue `parameter … loadPattern <tag> …`; without `wipe` they stay, above). `ladrunoThreads` is a process knob: set it after a
+  after `wipe`, or a restore that rebuilt the Domain, re-issue `parameter … loadPattern <tag> …`;
+  on the live path they stay, above). `ladrunoThreads` is a process knob: set it after a
   restore in a fresh process (the threaded engine keeps no state between steps).
 - **What the restored host answers.** At the restore point every host-held query equals the
   uninterrupted run's, bit for bit; the material-derived ones (`particleData sigZZ`,

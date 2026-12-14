@@ -276,9 +276,11 @@ admitted and replaces the live host's state (reuse the datastore the save opened
 host in the Domain, OpenSees rebuilds the host instead, with the same result). A record that
 fails to restore leaves no partial materials: `mpm analyze` and `criticalTimeStep` refuse, and
 a restore that failed after it began to overwrite the host also refuses `mpm reset`, until a
-restore succeeds. Without `wipe` the Parameters stay usable (a stage Parameter points at the
-host; material Parameters are registered again with the restored materials; one no restored
-material answers is named in a WARNING: `remove parameter <t>` and issue it again). `mpm reset` after a restore goes back to the state at
+restore succeeds. When a restore without `wipe` reaches the live host (Domain unchanged since
+the save, same datastore) the Parameters stay usable (a stage Parameter points at the host; material Parameters are registered again with the restored materials; one no restored
+material answers is named in a WARNING: `remove parameter <t>` and issue it again). Otherwise
+(a mode-A step since the save, a host-only Domain) OpenSees rebuilds the whole Domain: the run
+equals `wipe` + restore, and recorders and Parameters must be re-issued as after `wipe`. `mpm reset` after a restore goes back to the state at
 the first `mpm analyze`; the Domain clock is yours (`setTime 0` to rerun the same epoch). Spec:
 `tests/mpm_interface.md` §6.9.
 

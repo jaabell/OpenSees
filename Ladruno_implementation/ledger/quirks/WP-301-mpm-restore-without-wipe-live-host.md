@@ -15,6 +15,10 @@ re-seeds its particle elements, which is a change. So the live path (`recvSelf` 
 object the Domain holds) needs the save's datastore, a stamped Domain (an FE model, or in a
 test a fully fixed stray node) and no step that changes the Domain between save and restore.
 `mpm debug restoreProbe` returns [recvSelf calls on this host object, own materials released].
+The rebuild is harmless for the numbers (measured on 6c4419ab6: a mode-A host stepped past the
+save and restored without `wipe` equals `wipe` + restore and the uninterrupted run bit for bit,
+`test_g4_mode_a_restore_without_wipe_after_steps`), but `Domain::clearAll` also deletes every
+recorder and Parameter, exactly as `wipe` does, and silently: the user re-issues them.
 
 **What the live path must handle.** The host survives the restore, so its state must never be
 left half-written: a pack is checked (version, mode) before the first write, and a failure after
