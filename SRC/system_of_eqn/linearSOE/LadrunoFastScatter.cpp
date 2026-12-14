@@ -160,7 +160,9 @@ ladrunoGetFastScatterPlan(AnalysisModel *theModel, const LinearSOE *theSOE)
   const auto t0 = g_fastScatterCfg.stats ? std::chrono::steady_clock::now()
                                          : std::chrono::steady_clock::time_point{};
 
-  plan.clear();
+  // Keep vector capacities across step-to-step rebuilds (R11-1); full heap
+  // release happens only on SOE destroy/wipe (clear()) and cap fallback.
+  plan.reset();
   plan.soe = theSOE;
   plan.model = theModel;
   plan.generation = gen;

@@ -74,6 +74,20 @@ struct LadrunoFastScatterPlan {
          + mapPool.capacity() * sizeof(int32_t);
   }
 
+  // Reset sizes/metadata while KEEPING vector capacities so every-step Mode-A
+  // rebuilds reuse already-faulted pages without OS page-fault churn (R11-1).
+  void reset(void) {
+    soe = nullptr;
+    model = nullptr;
+    generation = 0;
+    capped = false;
+    fes.clear();
+    feStencilIdx.clear();
+    uniqueNr.clear();
+    uniqueMapOff.clear();
+    mapPool.clear();
+  }
+
   // Release all heap buffers (swap with empty vectors guarantees capacity == 0, R10-2).
   void releaseStorage(void) {
     std::vector<FE_Element *>().swap(fes);
@@ -83,6 +97,7 @@ struct LadrunoFastScatterPlan {
     std::vector<int32_t>().swap(mapPool);
   }
 
+  // Full clear + heap release (used by SOE destroy hook / wipe, R10-2).
   void clear(void) {
     soe = nullptr;
     model = nullptr;
