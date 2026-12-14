@@ -52,6 +52,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -76,6 +77,11 @@ const int    MUT_SCALE = 2;        // SCALE: the G2P position increment is x1.5
 // assembled (mode A's particle element and route S) and the P5a pressure projection is skipped
 // (p^ = 0). T0 (i) and T1 at one cell must go red under it.
 const int    MUT_IDENT = 3;
+// WP-232m (C10): the contact mutants (mode F's multi-velocity step only; the single-field path
+// ignores them). 4 drops the approach test, 5 flips the contact normal, 6 drops friction.
+const int    MUT_C_NOAPPROACH = 4;
+const int    MUT_C_NORMALFLIP = 5;
+const int    MUT_C_NOFRICTION = 6;
 const double MUT_SCALE_FACTOR = 1.5;
 
 // WP-232i (tests/mpm_bspline_interface.md B4): node-centred uniform B-splines,
@@ -975,6 +981,39 @@ class Engine {
   // the engine without them.
   struct Presc { unsigned mask; double val[3]; };
   std::unordered_map<long, Presc> presc;
+  // WP-232m (tests/mpm_contact_interface.md): the contact rows, {bodyA < bodyB} -> mu. EMPTY =
+  // the single-field step of today, bit for bit (K2): advance() runs its existing code.
+  std::map<std::pair<int, int>, double> contact;
+  // `mpm debug contact` (interface §7): the last attempt's tallies, then the epoch's cumulative ones
+  struct ContactTally {
+    int    accepted = -1;               // 1 accepted, 0 failed, -1 no contact step this epoch
+    long   nPair = 0, nApproach = 0, nStick = 0, nZeroNormal = 0, nRefused = 0, nApproach2 = 0;
+    long   nGapOpen = 0;                // Amendment 1 (K5'): approached, d > 0, not corrected
+    double Jn = 0.0, Jt = 0.0, W = 0.0;
+  };
+  ContactTally ctLast;
+  long   ctSteps = 0;
+  double ctJnCum = 0.0, ctJtCum = 0.0, ctWCum = 0.0;
+  bool   ctRefused = false;             // the last attempt was refused at K6 / K6a (the host's step suffix)
+  bool   contactRecord = false;         // `mpm debug contact record on`: keep the C0 dumps
+  std::vector<double> contactNodesDump, contactGridDump;
+  void contactResetTallies()
+  {
+    ctLast = ContactTally();
+    ctSteps = 0;
+    ctJnCum = ctJtCum = ctWCum = 0.0;
+    ctRefused = false;
+    contactNodesDump.clear();
+    contactGridDump.clear();
+  }
+  // the 16 values of `mpm debug contact` (interface §7; index 15 by Amendment 1, A1.6)
+  void contactQuery(std::vector<double> &o) const
+  {
+    o = {(double)contact.size(), (double)ctLast.accepted, (double)ctLast.nPair,
+         (double)ctLast.nApproach, (double)ctLast.nStick, (double)ctLast.nZeroNormal,
+         (double)ctLast.nRefused, ctLast.Jn, ctLast.Jt, ctLast.W, (double)ctSteps, ctJnCum, ctJtCum,
+         ctWCum, (double)ctLast.nApproach2, (double)ctLast.nGapOpen};
+  }
   void countAntiLocking(const std::vector<unsigned char> &f)
   {
     alFlag = f;
@@ -1199,6 +1238,7 @@ class Engine {
 
   int advance(double dt, double lambda, MaterialPoints &mats, std::string &err)
   {
+    if (!contact.empty()) return advanceContact(dt, lambda, mats, err);   // WP-232m (LadrunoMPMContact.h)
     if (nThreads > 1 && parFor != nullptr) return advanceThreaded(dt, lambda, mats, err);   // WP-253
     lastXferThreads = lastMatThreads = 1;
     lastMatFail = -1;
@@ -1529,6 +1569,12 @@ class Engine {
   int stepIncrement(int p, const std::vector<double> &gvel, double dt, int flag, double *dF,
                     double *dFu)
   {
+    return stepIncrementAt(p, gvel.data(), dt, flag, dF, dFu);
+  }
+  // WP-232m: the same kinematics on a raw nodal velocity array (ndm per engine node), so the
+  // contact step can hand each particle its own field's block (interface §4.12)
+  int stepIncrementAt(int p, const double *gvel, double dt, int flag, double *dF, double *dFu)
+  {
     const int nd = grid.ndm;
     double L[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     for (long k = supStart[p]; k < supStart[p + 1]; k++) {
@@ -1593,6 +1639,13 @@ class Engine {
   void clearGridThreaded();
   int  advanceSerialFallback(double dt, double lambda, MaterialPoints &mats, std::string &err);
   double massRefThreaded() const;
+  // ---- WP-232m: the multi-velocity contact step (LadrunoMPMContact.h) --------------------
+  int  advanceContact(double dt, double lambda, MaterialPoints &mats, std::string &err);
+  void transposeSerial();
+  // field-major per-field grid arrays (interface §3.2): scalar f nN + i, vector nd (f nN + i) + a
+  std::vector<double> cm, cp, cfi, cfe, cG, cv1, ca, cvs;
+  std::vector<char>   cact;
+  std::vector<int>    cField;             // per particle: its field
   // node -> entry transpose: tEntry[tPtr[t] .. tPtr[t+1]) are the support entries k of touched
   // node t (= touched[t], t < nTouchedP2G) in ascending k, i.e. the serial scatter's order
   std::vector<int>    supCnt, pOf, tPtr, tEntry, tSlot, tHist;
@@ -1793,6 +1846,7 @@ class Engine {
 
 #include "LadrunoMPMRouteS.h"     // WP-232l: Engine::advanceUP (route S)
 #include "LadrunoMPMThreads.h"    // WP-253: Engine::advanceThreaded (mode F, nThreads > 1)
+#include "LadrunoMPMContact.h"    // WP-232m: Engine::advanceContact (mode F, contact rows)
 #include "LadrunoMPMMatrixFree.h" // Ladruno WP-298: matrix-free Newton-Krylov implicit MPM (Engine::advanceMatrixFree)
 
 #endif

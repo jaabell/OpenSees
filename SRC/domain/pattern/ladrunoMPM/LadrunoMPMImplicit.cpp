@@ -465,9 +465,14 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
     }
   for (int f = 0; f < 6; f++)
     if (eng.fc.wallMu[f] >= 0.0) {
-      err = "`mpm wall` is mode F only (multi-body contact is phase 7)";
+      err = "`mpm wall` is mode F only: implicit contact is decided with phase 8's seam (ADR 232 §9)";
       return -1;
     }
+  if (!eng.contact.empty()) {           // WP-232m (tests/mpm_contact_interface.md §2.3, C9')
+    err = "`mpm contact` is mode F only: implicit contact is decided with phase 8's seam (ADR 232 §9;"
+          " 232m K1)";
+    return -1;
+  }
   if (eng.par.damping != 0.0) {
     err = "`mpm damping local` is mode F only";
     return -1;

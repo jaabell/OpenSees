@@ -11999,7 +11999,8 @@ ladrunoMutation(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **
     {"CPML",      LADRUNO_MUTATE_CPML},       // Ladruno: C-PML wave absorbing element
     {"MPM",       LADRUNO_MUTATE_MPM},        // Ladruno WP-232: explicit MPM engine
   };
-  const char *modeName[] = {"NONE", "ZERO", "SCALE", "IDENT"};
+  // Ladruno WP-232m (C10): modes 4-6 are the MPM contact mutants
+  const char *modeName[] = {"NONE", "ZERO", "SCALE", "IDENT", "NOAPPROACH", "NORMALFLIP", "NOFRICTION"};
 
   // Ladruno: count derived from the table -- see the twin in
   // OpenSeesOutputCommands.cpp for why the hardcoded bound was a live hazard.
@@ -12012,7 +12013,7 @@ ladrunoMutation(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **
     strncat(buffer, fams[i].name, sizeof(buffer) - strlen(buffer) - 1);
     strncat(buffer, "=", sizeof(buffer) - strlen(buffer) - 1);
     const int m = fams[i].mode;
-    strncat(buffer, (m >= 0 && m <= 3) ? modeName[m] : "?",
+    strncat(buffer, (m >= 0 && m < (int)(sizeof(modeName) / sizeof(modeName[0]))) ? modeName[m] : "?",
             sizeof(buffer) - strlen(buffer) - 1);
   }
 

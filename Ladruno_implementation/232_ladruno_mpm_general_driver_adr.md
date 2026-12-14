@@ -1035,6 +1035,86 @@ which the driver refuses); its test arrives with the first admitted length consu
 
 ---
 
+> **Amendment (232m kickoff, 2026-12-04): phase 7's scope, its algorithm and its gates, fixed
+> before any contact MPM number.** The brief is `wp-briefs.md` "232m" (decisions K1–K10, gates
+> C0–C11).
+>
+> - **Scope.** Body-to-body frictional contact (§3 S7) in mode F only, 2D plane strain and 3D, with
+>   every shape function the engine ships. Mode A keeps its refusal; implicit contact is decided
+>   with phase 8's seam. Route S (two-phase) refuses contact, as it refuses walls. Rigid bodies stay
+>   grid conditions (`wall`, `gridvel`).
+> - **Opt-in, bit-identical when off.** `mpm contact <bodyA> <bodyB> -mu <μ>`, one row per pair. A
+>   body named in a row gets its own nodal field. Every other body shares the common field, as
+>   today. With no row the existing single-field path runs unchanged, serial and threaded.
+> - **The algorithm** is the multi-velocity grid of Bardenhagen, Brackbill & Sulsky (2000) and
+>   Huang et al. (2011), as revised by the Round-1 rulings (`wp-briefs.md` "232m"):
+>   - Each field runs its own P2G, image folds, grid update and conditions.
+>   - At a node shared by two contacting fields: the centre-of-mass velocity, the approach test
+>     (v_b − v_cm)·n_b > 0, then the normal relative velocity is removed and the tangential part is
+>     reduced in the impulse form that `mpm wall` already uses: red = min(μ|Δv_n|, |Δv_t|).
+>   - The correction is an equal and opposite momentum exchange, applied after the conditions on
+>     the grid update and again (no-penetration only) on the second projection.
+>   - The normal is the larger of the two bodies' mass gradients, G = Σ m_p ∇S_ip, signed, with
+>     their difference only on an exact tie (K4′). It is symmetric under a swap of labels. The
+>     difference normal first proposed tilted 18° at a sliding block's corners and cut the incline
+>     slide by 43 % in the prototype, so it was replaced before any engine number.
+>   - The node's conditions are re-applied after the correction (K3a), and local damping acts on
+>     the net, post-contact force (K3′).
+> - **Known limits in v1, stated now.**
+>   - Contact uses the velocity criterion only, with no gap check, so it switches on about one
+>     cell early. The early-contact distance is reported, and a displacement criterion is a
+>     follow-up.
+>   - A node where three or more contacting fields carry mass is refused loudly, and the step fails.
+>     So is a node where a contact field meets a field it has no `mpm contact` row with (K6a), since
+>     those bodies would otherwise pass through each other silently.
+> - **Threads.** Per-field arrays are field-major. The WP-253 gather is filtered by field and keeps
+>   ascending particle order, so 1/2/4/8 threads stay bit-identical to 1 thread by construction.
+> - **References** are closed forms (the incline slide 0.97678 m, Hertz), the numpy oracle written
+>   from `tests/mpm_contact_interface.md` alone, and the fork's FE contact on the same geometry,
+>   never MPM. The oracle match (C0) and off-path bit-identity (C1) are the first contact numbers.
+> - **No contract change.** Body ids already exist in Contracts 1 and 2. Contact impulses and
+>   dissipated work are read through `mpm debug contact`. There is no restart with contact in v1:
+>   mode F refuses `database` save (§5.2) and mode A refuses contact, so the restart pack is
+>   unchanged. Mode-F restart with contact is a follow-up.
+
+> **Amendment (232m, 2026-12-14): the contact step as built, and its known limits.** PR #1220.
+> The spec is `tests/mpm_contact_interface.md`, frozen at `9534c9769` and amended twice before
+> the code that uses each amendment. The engine is `LadrunoMPMContact.h`.
+>
+> - **As built, beyond the kickoff text.**
+>   - *The gap check is in v1* (spec Amendment 1, K5′, `44f6b5933`). The velocity criterion alone
+>     engaged pair nodes 0.6–1.5 h early in C5 and 2.3–3.0 h along C3's 45° line, so a pair node
+>     is corrected only if it approaches **and** the particle extents meet: with
+>     l_p = Σ|n_a|·lp_pa, d = min_B(x·n − l_p) − max_A(x·n + l_p) ≤ 0 at t_n, over the node's
+>     entries and its slaved ghosts' (reflected about the face). The second projection reuses the
+>     gap verdict and tests approach afresh. The kickoff limit "no gap check, about one cell
+>     early" no longer holds.
+>   - *Fixed components leave the normal* (Amendment 2, K4″, `60b8a0ef7`). On a `fix` symmetry
+>     plane the K4′ normal lay almost in the plane and v_rn ≈ 0, so the plane's nodes were never
+>     corrected (0.14 h overlap); the held components are now zeroed in both gradients first.
+>   - Mode A, route S and the WP-298 matrix-free driver all refuse a row at `mpm analyze`.
+> - **Gates.** C0, C1 (T10 bit for bit on Windows), C2, C4, C5, C6–C11 pass on their registered
+>   bands. Two rulings were made after a miss, before the reruns that used them:
+>   - *C3:* the registered clause "contact's restitution exceeds single-field's" **missed**
+>     (contact e 0.886 / 0.899 against single-field 0.944 / 0.929 at R/8, R/16). The diagnosis is
+>     that its premise was wrong. Frictionless elastic discs rebound with e < 1 because vibration
+>     stays trapped, and single-field MPM's shared field cushions the impact over about 2 h, so it
+>     is no reference for e. Replacement gates: separation without bonding, e converging
+>     (|e16 − e8| ≤ 0.5 |e8 − e4|), and an energy guard of ±0.05 set after the +2.7 % at R/16 was
+>     seen. They pass, and the miss stands as reported.
+>   - *C5, K-C5s:* the a/16 equilibrium (band 0.02, unchanged) is read once the run is
+>     quasi-static (|ΔP/Pt| < 0.002 over a 1000-step block and |v_cm,y| < 1e-3 m/s, cap
+>     3 × steps). The earlier P 0.938 was read while the cylinder still sank at 0.0136 m/s; settled,
+>     P is 0.989.
+> - **Known limits in v1.**
+>   - Restitution and the end energy grow with refinement under contact
+>     (E_end/E0 0.949 / 1.009 / 1.027 at R/4, R/8, R/16): #1224.
+>   - K6 / K6a stand: three contacting fields at a node, or two unjoined ones, refuse the step.
+>   - Explicit only; implicit contact is phase 8's seam. No restart with contact.
+>   - Cost: ×1.06–×1.22 per particle-step against the single-field path (C11, esmeralda).
+>   - The early-contact distance (R row, 3.03 h at R/4) was measured before K5′ and is superseded;
+>     it was not re-measured with the gap check.
+
 ## 9. The first slice and the phase order
 
 **Slice 1 — the fork and apeGmsh together, contract first.**

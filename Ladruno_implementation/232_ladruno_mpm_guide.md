@@ -582,6 +582,55 @@ thread the step runs the serial code unchanged.
   calling thread. With `-deep` and threaded material calls, the `mpm.f.material` elem_by_type rows
   sum each call's time on its own thread, so they show summed thread time, not wall time.
 
+## Multi-body contact in mode F (WP-232m)
+
+`mpm contact <bodyA> <bodyB> -mu <μ>` makes two bodies touch with Coulomb friction μ instead of
+passing through each other. `mpm contact -clear` removes every row. Rows are configuration: give
+or clear them at any time, and the next step uses the rows present when it starts. A repeated
+pair replaces its μ, and `mpm reset` keeps the rows. The full spec is
+`tests/mpm_contact_interface.md`.
+
+```tcl
+mpm body 1 box 0.0 0.0 1.0 1.0 -ppc 2 -mat 1 -rho 2000
+mpm body 2 box 1.25 0.0 2.25 1.0 -ppc 2 -mat 1 -rho 2000
+mpm contact 1 2 -mu 0.3
+```
+
+- **What it does.** Every body named in a row gets its own velocity field on the grid (a
+  multi-velocity grid, Bardenhagen, Brackbill & Sulsky 2000). Every other body shares the
+  common field, which is today's single field. Where two joined fields meet at a node, the
+  normal comes from the larger mass gradient, without the components a `fix` holds at that node
+  (K4″: on a symmetry plane the normal is the plane's own, not the half model's edge). If they
+  approach **and** their particle extents
+  along the normal meet (the gap test, K5′: the farthest particle edge of one body reaches the
+  nearest of the other, at the step start), their normal relative velocity is removed and
+  friction acts once per step. Without the gap test a pair engaged up to 1.5–3 h before the
+  surfaces met. Momentum is conserved, swapping the bodies' labels
+  gives the same bits, and grid conditions (fix, wall, gridvel) still win at that node. Local
+  damping acts on each field's net force after contact. A no-penetration pass also runs in the
+  second projection.
+- **Off is today's code.** With no row the step is the existing serial or threaded step, bit for
+  bit. With rows, `ladrunoThreads` gives the same bits at every thread count, as WP-253 does.
+- **Refused at a step** (the step changes nothing; the line names the node and the step index):
+  - a node carrying the mass of three or more fields (K6);
+  - a node where two fields meet with no row between them (K6a: a contact body against the
+    common field, or two contact bodies with no row). Add the row.
+- **Refused at `mpm analyze`:**
+  - mode A (`implicit`, `quasiStatic`), which gets contact through phase 8's seam;
+  - route S (a two-phase body, a plate, pfix or a traction);
+  - a row whose body has no particle.
+
+  There is no restart with contact: mode F refuses a database save anyway.
+- **Reading it.** `mpm debug contact` returns 16 numbers: the rows, the last attempt (accepted,
+  pair nodes, approaching, sticking, zero-normal and refused nodes, then the normal and tangential
+  impulse and the energy removed), and the epoch's accepted steps and cumulative impulses and
+  energy, then the second-projection corrections and the nodes the gap test held open (approaching,
+  gap > 0). `rows` lists [A B μ]. `record on` keeps the last attempt's per-node dumps for
+  `nodes` (the pair nodes) and `grid` (every active field node). Classic Tcl returns them at full
+  precision.
+- **Mutation gate (C10).** Family MPM has three contact mutants: NOAPPROACH (no approach test),
+  NORMALFLIP (the normal flipped) and NOFRICTION (no friction).
+
 ## Verification
 
 - `tests/test_mpm_engine_core_cpp.py` — the pure core (`LadrunoMPMCore.h`) and the kernel entry,
@@ -598,6 +647,9 @@ thread the step runs the serial code unchanged.
   plastic particle's stress (LadrunoJ2, DruckerPrager) against perfect J2 plasticity driven through
   that particle's own strain path. Thread-count determinism of mode F is
   `tests/test_ladruno_mpm_wp253_threads.py` (WP-253).
+- `tests/test_ladruno_mpm_contact_engine.py` — WP-232m's command and analyze refusals, the off
+  path, momentum and swap symmetry through the binaries; the oracle cases are
+  `tests/mpm_contact_cases.txt` against `tests/mpm_contact_reference.py` (232m-V).
 - The ADR W17 paths (a kernel refusal fails the step; a commit refusal aborts with particles unmoved;
   a stale refusal count does not abort) are tested on the core with a mock material
   (`mpm_engine_check.cpp`): no admitted v1 material declares a refusal.

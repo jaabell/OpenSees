@@ -130,6 +130,12 @@
 #define LADRUNO_MUT_ZERO  1
 #define LADRUNO_MUT_SCALE 2
 #define LADRUNO_MUT_IDENT 3
+// WP-232m (C10): family MPM only (the root CMakeLists refuses them elsewhere) -- the
+// contact mutants of the multi-velocity step (LadrunoMPMContact.h): NOAPPROACH drops the
+// approach test, NORMALFLIP flips the contact normal, NOFRICTION drops the friction.
+#define LADRUNO_MUT_NOAPPROACH 4
+#define LADRUNO_MUT_NORMALFLIP 5
+#define LADRUNO_MUT_NOFRICTION 6
 
 // ---- per-family selector --------------------------------------------------
 // Set by the build system, e.g. -DLADRUNO_MUTATE_CONTINUUM=1. Anything not
@@ -164,6 +170,7 @@
 // drops the P2G internal force, SCALE multiplies the G2P position increment by
 // SCALE_FACTOR (ADR 232 §8). WP-232l (T11): IDENT cuts the two-phase u-p coupling (Q
 // never assembled, the P5a pressure projection skipped), so the two-phase oracles go red.
+// WP-232m (C10): NOAPPROACH / NORMALFLIP / NOFRICTION (4-6) sabotage the contact step.
 #ifndef LADRUNO_MUTATE_MPM
 #  define LADRUNO_MUTATE_MPM LADRUNO_MUT_NONE
 #endif

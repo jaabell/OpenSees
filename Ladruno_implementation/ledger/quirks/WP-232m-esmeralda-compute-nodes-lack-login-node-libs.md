@@ -1,0 +1,10 @@
+---
+wp: WP-232m
+title: "An OpenSeesPy module built on esmeralda's login node fails to import in an sbatch job: the compute nodes lack libpython3.10, libgfortran and the apt MKL"
+pr: "#1220"
+date: 2026-12-04
+---
+### An OpenSeesPy module built on esmeralda's login node fails to import in an sbatch job: the compute nodes lack libpython3.10, libgfortran and the apt MKL
+- **Bites:** WP-232m's C5 runs (2026-12-04). The `OpenSeesPy.so` built and imported on the login node failed to import on `node9` under `sbatch`: that node has no shared `libpython3.10`, no `libgfortran` and no apt MKL (`/lib/x86_64-linux-gnu/libmkl_*`). The login node has all three, so nothing shows until a job lands on a compute node. The binary runs (`opensees.sh`, MPI jobs) never met it: they link against libraries the nodes have.
+- **Rule:** never assume a compute node has the login node's userland. A Python job on esmeralda ships its module's dependencies.
+- **Workaround/status:** import-verified on node9 (C5, job 12500). With `B=/mnt/deadmanschest/nmorabowen/ladruno_build_test`, on the login node: `ldd OpenSeesPy.so | awk '/=> \//{print $3}' | grep -vE '/(libc|libm|libpthread|libdl|librt|ld-linux[^/]*)\.so' | xargs -I{} cp -Ln {} $B/c5_libs/` and `cp -Ln /lib/x86_64-linux-gnu/libmkl_*.so $B/c5_libs/` (about 800 MB: libpython3.10, libgfortran, libquadmath, libgomp, libstdc++, libgcc_s, libz, libexpat, all apt MKL). In the job: `export LD_LIBRARY_PATH=$B/c5_libs:$LD_LIBRARY_PATH` and `export LD_PRELOAD=$B/c5_libs/libmkl_core.so:$B/c5_libs/libmkl_sequential.so:$B/c5_libs/libmkl_gf_lp64.so` (the PRELOAD is the existing WP-232j MKL-dispatcher fix; LD_LIBRARY_PATH resolves the rest), plus `TCL_LIBRARY` as in the guide's §3 and `PYTHONPATH=<tests dir>` when the script lives elsewhere. Untested: mixing the spack oneMKL 2024.2.2 with this apt-MKL-linked module. Recipe: `Ladruno_internal/02_esmeralda_linux_build_guide.md` §10. The C5 tests also need `--runslow` and `LADRUNO_C5_A16=1`. No quirk-lint rule: no tracked `*.sbatch` runs Python (the ones under `Ladruno_files/testbed/perf/` run the binaries), so a pattern would have nothing to check. *2026-12-04.*

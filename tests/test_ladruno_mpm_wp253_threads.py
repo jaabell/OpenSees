@@ -176,6 +176,24 @@ def col2d(basis="gimp", antilocking="fbar", gridvel=False, mat="elastic"):
     return cmds
 
 
+def contact2d(basis="gimp"):
+    """WP-232m: two blocks thrown at each other with a frictional contact row and a third body
+    (the common field) resting on the frictional floor: the multi-velocity step's per-field
+    gathers, the pair corrections and the serial tallies at n threads (§8)."""
+    return [("wipe", []), ("model", ["basic", "-ndm", 2, "-ndf", 2]),
+            ("nDMaterial", ["ElasticIsotropic", 1, 2.0e7, 0.3]),
+            ("mpm", ["grid", 232, "-origin", 0.0, 0.0, "-h", 0.125, "-cells", 32, 16,
+                     "-basis", basis]),
+            ("mpm", ["body", 1, "box", 0.5, 0.5, 1.5, 1.5, "-ppc", 2, "-mat", 1, "-rho", 2000.0]),
+            ("mpm", ["body", 2, "box", 1.5625, 0.625, 2.5625, 1.625, "-ppc", 2, "-mat", 1,
+                     "-rho", 2000.0]),
+            ("mpm", ["body", 3, "box", 3.0, 0.0, 3.5, 0.5, "-ppc", 2, "-mat", 1, "-rho", 2000.0]),
+            ("mpm", ["velocity", 1, "uniform", 3.0, 0.4]),
+            ("mpm", ["velocity", 2, "uniform", -2.0, -0.3]),
+            ("mpm", ["wall", "ymin", 0.3]), ("mpm", ["gravity", 0.0, -10.0]),
+            ("mpm", ["contact", 1, 2, "-mu", 0.3])]
+
+
 def _body_force(ops):
     n = int(ops.mpm("info", "numParticles"))
     nd = len(_l(ops.mpm("particleData", "x"))) // n
@@ -241,6 +259,9 @@ CASES = {
     "3d_shuffled_particles": dict(cmds=col3d_shuffled, both=True),
     # the -deep profiler: threaded material calls fold their walls per particle (afterParallel)
     "3d_elastic_deep_profiled": dict(cmds=lambda: col3d("gimp"), both=True, deep=True),
+    # WP-232m: the contact step (2D elastic: the material calls stay serial)
+    "2d_contact_gimp": dict(cmds=lambda: contact2d("gimp"), both=False),
+    "2d_contact_bspline2": dict(cmds=lambda: contact2d("bspline2"), both=False),
 }
 
 

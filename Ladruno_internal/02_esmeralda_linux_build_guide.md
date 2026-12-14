@@ -315,3 +315,37 @@ Gotchas:
   `OpenSeesPy.so` to `tests/opensees.so`, as the Zone-A CI job does.
 - **`OpenSeesSP`** — same MPI recipe as §7 should apply
   (`--target OpenSeesSP`). Untested.
+
+## 10. An OpenSeesPy module in an sbatch job (WP-232m, 2026-12-04)
+
+The compute nodes do not have the login node's libraries. `node9` (seen 2026-12-04) has no
+shared `libpython3.10`, no `libgfortran` and no apt MKL, so an `OpenSeesPy.so` built on the login
+node imports there and fails to import in an sbatch job. This recipe import-verified on node9 (WP-232m C5, job 12500).
+
+1. **Bundle, on the login node**, into a directory the nodes mount (about 800 MB: libpython3.10,
+   libgfortran, libquadmath, libgomp, libstdc++, libgcc_s, libz, libexpat and all of the apt MKL):
+
+   ```bash
+   B=/mnt/deadmanschest/nmorabowen/ladruno_build_test
+   mkdir -p $B/c5_libs
+   ldd OpenSeesPy.so | awk '/=> \//{print $3}' | grep -vE '/(libc|libm|libpthread|libdl|librt|ld-linux[^/]*)\.so' | xargs -I{} cp -Ln {} $B/c5_libs/
+   cp -Ln /lib/x86_64-linux-gnu/libmkl_*.so $B/c5_libs/
+   ```
+
+2. **In the job**, before Python starts:
+
+   ```bash
+   export LD_LIBRARY_PATH=$B/c5_libs:$LD_LIBRARY_PATH
+   export LD_PRELOAD=$B/c5_libs/libmkl_core.so:$B/c5_libs/libmkl_sequential.so:$B/c5_libs/libmkl_gf_lp64.so
+   ```
+
+   The `LD_PRELOAD` is the existing WP-232j MKL-dispatcher fix; `LD_LIBRARY_PATH` resolves
+   everything else. Also set `TCL_LIBRARY` as in §3, and `PYTHONPATH=<tests dir>` when the job's
+   script lives elsewhere.
+
+3. Check it from the job itself: `python3 -c "import opensees; print(opensees.ladrunoBuild())"`.
+
+Untested: mixing the spack oneMKL 2024.2.2 (§8) with this apt-MKL-linked module. Keep
+`--exclude=node1,node2,node12,node13` on every `sbatch` / `srun`. The WP-232m C5 tests are
+slow-tier and their a/16 cases are esmeralda jobs: run them with `--runslow` and
+`LADRUNO_C5_A16=1`. Ledger quirk: `WP-232m-esmeralda-compute-nodes-lack-login-node-libs`.

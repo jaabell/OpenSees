@@ -220,14 +220,27 @@ FAMILIES = {
         # CI builds no IDENT mutant; IDENT stays the recorded manual 14/14 red on d77caf8fd.
         # "paths_by_mode" replaces "paths" for the named mode. The ZERO/SCALE floors were
         # left as they were by that ruling; WP-265 set the IDENT floor below.
+        # WP-232m (C10): three contact mutants, each scored on C0 alone (232m-V's oracle match,
+        # tests/mpm_contact_interface.md): NOAPPROACH corrects every pair node, approaching or
+        # not; NORMALFLIP negates n_A; NOFRICTION drops the tangential reduction (mu -> 0).
+        # The gate row is "each mutant turns C0 red". The floors were provisional at one kill
+        # (0.01) until measured, then ratcheted to just under the scores; never lower them.
+        # Measured 2026-12-05, esmeralda job 12516, engine 2b845a566 with the mutants built from
+        # that tree, C0 56 tests (baseline 56/56): NOAPPROACH 16/56 = 0.286, NORMALFLIP 28/56 =
+        # 0.500, NOFRICTION 24/56 = 0.429; the survivors are C0's oracle-only self-checks.
+        # ZERO and SCALE do not select the contact files, so their recorded scores are untouched.
         "paths_by_mode": {"IDENT": ["test_ladruno_mpm_twophase_oracle.py",
-                                    "test_ladruno_mpm_twophase_fe_identity.py"]},
+                                    "test_ladruno_mpm_twophase_fe_identity.py"],
+                          "NOAPPROACH": ["test_ladruno_mpm_contact_c0.py"],
+                          "NORMALFLIP": ["test_ladruno_mpm_contact_c0.py"],
+                          "NOFRICTION": ["test_ladruno_mpm_contact_c0.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
         # (232l_mpm_two_phase.md, T11), re-measured 14/14 on the WP-265 tree (9487ef843,
         # 2026-11-29); the floor stays under it like the others. Every one of them must die.
         "must_kill": {"IDENT": ["test_ladruno_mpm_twophase_oracle::",
                                 "test_ladruno_mpm_twophase_fe_identity::"]},
-        "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90},
+        "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
+                      "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42},
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended
