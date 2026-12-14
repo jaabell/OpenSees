@@ -27,6 +27,7 @@
 // Ladruno WP-192 -- see LadrunoThreadedAssembly.h for the strategy.
 
 #include <LadrunoThreadedAssembly.h>
+#include <LadrunoFastScatter.h>   // Ladruno WP-260f2 (Contract #4)
 #include <LadrunoThreads.h>
 #include <AnalysisModel.h>
 #include <LinearSOE.h>
@@ -113,14 +114,23 @@ ladrunoThreadedFELoop(AnalysisModel *theModel, LinearSOE *theSOE,
   if (ops_profiler::theProfiler().deep())
     return false;                  // H6, announced by Domain::update
 
-  // H3: snapshot the shared mutable FE cursor.
-  std::vector<FE_Element *> fes;
-  {
+  // Ladruno WP-260f2 (Contract #4): reuse cached FE snapshot & mapped scatter plan.
+  const LadrunoFastScatterPlan *scatterPlan =
+      (kind == LADRUNO_FE_TANGENT) ? ladrunoGetFastScatterPlan(theModel, theSOE) : nullptr;
+
+  // H3: snapshot the shared mutable FE cursor (or reuse scatterPlan's exact snapshot).
+  std::vector<FE_Element *> localFes;
+  const std::vector<FE_Element *> *fesPtr = nullptr;
+  if (scatterPlan != nullptr) {
+    fesPtr = &scatterPlan->fes;
+  } else {
     FE_EleIter &it = theModel->getFEs();
     FE_Element *fe;
     while ((fe = it()) != 0)
-      fes.push_back(fe);
+      localFes.push_back(fe);
+    fesPtr = &localFes;
   }
+  const std::vector<FE_Element *> &fes = *fesPtr;
   const int nFE = (int)fes.size();
   if (nFE < 2)
     return false;
@@ -189,7 +199,17 @@ ladrunoThreadedFELoop(AnalysisModel *theModel, LinearSOE *theSOE,
       FE_Element *fe = fes[i];
       if (kind == LADRUNO_FE_TANGENT) {
         const Matrix &K = fe->getTangent(theIntegrator);
-        if (theSOE->addA(K, fe->getID()) < 0) {
+        int addRes = 0;
+        int mapNr = 0;
+        const int32_t *map = (scatterPlan != nullptr)
+            ? scatterPlan->mapFor(static_cast<std::size_t>(i), mapNr) : nullptr;
+        if (map != nullptr && mapNr > 0 && K.noRows() == mapNr && K.noCols() == mapNr) {
+          const double *mPtr = &const_cast<Matrix &>(K)(0, 0);
+          addRes = theSOE->addAMapped(mPtr, mapNr, map, 1.0);
+        } else {
+          addRes = theSOE->addA(K, fe->getID());
+        }
+        if (addRes < 0) {
           opserr << who << " failed in addA for ID " << fe->getID();
           result = failCode;
         }
@@ -208,7 +228,7 @@ ladrunoThreadedFELoop(AnalysisModel *theModel, LinearSOE *theSOE,
       j++;
 
     LadrunoFECtx ctx;
-    ctx.fes = &fes[i];
+    ctx.fes = const_cast<FE_Element **>(&fes[i]);
     ctx.integ = theIntegrator;
     ctx.kind = kind;
     ctx.active = active;
@@ -218,11 +238,22 @@ ladrunoThreadedFELoop(AnalysisModel *theModel, LinearSOE *theSOE,
 
     // The ordered serial scatter: the same calls, in the same order, as serial.
     for (int k = 0; k < j - i; k++) {
-      FE_Element *fe = fes[i + k];
+      const int feIdx = i + k;
+      FE_Element *fe = fes[feIdx];
       double *data = slots[k].data();
       if (kind == LADRUNO_FE_TANGENT) {
-        Matrix K(data, dims[2 * k], dims[2 * k + 1]);
-        if (theSOE->addA(K, fe->getID()) < 0) {
+        const int nr = dims[2 * k], nc = dims[2 * k + 1];
+        int addRes = 0;
+        int mapNr = 0;
+        const int32_t *map = (scatterPlan != nullptr)
+            ? scatterPlan->mapFor(static_cast<std::size_t>(feIdx), mapNr) : nullptr;
+        if (map != nullptr && mapNr > 0 && nr == mapNr && nc == mapNr) {
+          addRes = theSOE->addAMapped(data, mapNr, map, 1.0);
+        } else {
+          Matrix K(data, nr, nc);
+          addRes = theSOE->addA(K, fe->getID());
+        }
+        if (addRes < 0) {
           opserr << who << " failed in addA for ID " << fe->getID();
           result = failCode;
         }
