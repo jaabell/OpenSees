@@ -62,7 +62,7 @@ and `v_rn ≈ 0`, so the plane's nodes were never corrected; the bodies overlapp
 | Row | Gate | Result |
 |---|---|---|
 | C0 | Oracle match, rel 1e-12: the 2×2 patch and two blocks closing on a 6×6 grid, μ 0 and 0.3 | Pass. 232m-V refilled the oracle for K5′ and K4″ |
-| C1 | Off is bit-identical: the MPM suite, T10's 24 single-phase cases bit for bit on Windows, 1/2/4/8 threads | MPM suite green in Zone-A 49217064916 (merge head `f7b45b4c5`; T10 within rel 1e-8 on GCC). Windows T10: **WINDOWS_T10** |
+| C1 | Off is bit-identical: the MPM suite, T10's 24 single-phase cases bit for bit on Windows, 1/2/4/8 threads | MPM suite green in Zone-A 49217064916 (merge head `f7b45b4c5`; T10 within rel 1e-8 on GCC). Windows (MSVC, nmb, build `be7ab88e3`, exe and module stamps verified): T10's 24 cases **bit for bit** against `cfe478254`; the contact test files 86/86 |
 | C2 | Two-disc impact, μ 0: momentum rel 1e-13 every step; label swap rel 1e-13 | Pass |
 | C3 | Registered: separation; interpenetration ≤ 0.5 h; contact e > single-field e. Replacement (after the miss): separation without bonding; e converges; energy guard | **Registered restitution clause: MISS** (above). Separation, interpenetration and the replacement gates pass, 6/6 (esmeralda job 12519): e 0.775 / 0.886 / 0.899 at R/4, R/8, R/16 (\|e16 − e8\| 0.013 ≤ 0.056); E_end/E0 1.009 / 1.027 at R/8, R/16 (guard ±0.05; R/4's 0.949 is reported, not gated); last corrections at steps 2622 and 2684 of 3000 (R/16 clears the last 10 % by 16 steps) |
 | C4 | Frictional slide on a deformable slab: μ 0.3 within 0.03 of 0.97678 m; μ 0.7 slide ≤ 0.01 m | Pass |
