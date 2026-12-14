@@ -2422,3 +2422,43 @@ The worker lists the observables in its Round-1 report; the orchestrator freezes
 2. The orchestrator's freeze of the design note and the observable list.
 3. The code and G1–G5; one build of all five targets, launched by the orchestrator.
 4. The paperwork, the warrant run on one build, `regress.py`, Zone-A, the ready-flip review.
+
+**Round-1 rulings (orchestrator, 2026-12-14, on the design note `e7fd78636`, before any number).**
+Each was checked in the source by the orchestrator; they supersede the text above where they differ.
+
+- **Q1 (accepted): the header.** `ID(8)` stays; `hdr(7)` carries N, the number of materials (0 reads
+  as mode A, so every older header is unchanged). One `ID(2N)` of (classTag, dbTag) under
+  `hostPayloadDbTag`, then each `mats[p]->sendSelf` on its own kept dbTag. `recvSelf` cross-checks
+  `hdr(7)` against the mode and the particle count. The SANISAND class-wide flag is re-asserted
+  from `sanisandStage` **after** the material loop (`ManzariDafalias::recvSelf` sets `mElastFlag`
+  from the record, `ManzariDafalias.cpp:884`). Restore without `wipe` deletes the host's own
+  materials and detaches their parameters first.
+- **Q2 (accepted): where material-derived observables are compared.** `DruckerPrager::recvSelf`
+  and `LadrunoJ2::recvSelf` restore the committed history but not their stress/tangent output
+  buffers (`LadrunoJ2.cpp:608-610`; DP's record carries `mEpsilon*`, not `mSigma`). So at the
+  restore point G1 compares the host-held items only; the material-derived ones (`mpm
+  particleResponse` for every response, `particleData sigZZ`) are compared after **every**
+  continued step, bit for bit. G1's band is unchanged: the end-of-run comparison covers the full
+  list. Not fixing the two vanilla `sendSelf`s is deliberate (it would change their record size,
+  which FileDatastore keys on); it goes in the quirk fragment.
+- **Q3 (accepted): v6 also packs the anti-locking state** `alFlag`, `alAveraged`, `alFallback`,
+  after the tallies; mode A gains it too. This is today's debt, not new; the owner's "no new debt"
+  condition and D2's intent (what `mpm debug`/`mpm info` shows comes back) cover it. Recorded for
+  the owner at the ready-flip.
+- **Q4 (ruled): route S's `lastGridP` is not packed.** It is cleared and rebuilt every route-S step
+  (`LadrunoMPMPattern.cpp:1261-1265`), last-step output like the contact dumps; `mpm info
+  gridPressure` is compared after continued steps only.
+- **Q5 (accepted, with one addition):** G3 runs the two Python shapes; LadrunoJ2 also runs the
+  same-process Tcl shape (its first coverage). G1 and G2 keep every shape.
+- **Q6 (accepted): G1m** as compile-time mutant codes 7–9 on 232m's mechanism, three pyd-only mutant
+  builds launched by the orchestrator. Mutant (i) is "`recvSelf`, then `revertToStart()`".
+- **Q7 (accepted): two gated rows added to G1's file**, both bit for bit against the uninterrupted
+  run: restore without `wipe`, and `mpm reset` after a restore (then the same N steps as a fresh
+  epoch).
+- **Q8 (accepted):** the 8-thread rows are the desktop's evidence, reported in the PR; Zone-A runs
+  what its runner has (WP-253's 2/4-thread guards stay).
+- **Q9:** mode A's pack drops the matrix-free solver setting (`useMatrixFree`, `mfCfg`). Out of
+  scope; a separate issue, opened by the orchestrator.
+
+The observable list of note §7 is frozen with Q2 and Q4 applied. Round 3 next: code and tests in
+one batch, then one five-target build.
