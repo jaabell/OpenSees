@@ -1257,7 +1257,7 @@ Read the "232k" section of .claude/skills/ladruno-mpm/references/wp-briefs.md fi
 K1–K9 and the gate table bind you. Never widen a band.
 Binary: <pyd path>, built by the orchestrator; print ops.ladrunoBuild() into every record.
 
-ROUND 1 — report before running anything long (at most 300 words + a plan):
+ROUND 1 — report before running anything long (compactly, plus a plan):
   - the two decks, quoted with file:line (SANISAND `_build_confined`, HS oedometer/footing), in
     the units the MPM cases use; the stage sequence each deck uses (command, id, theInt/theDouble);
   - for S1: whether a fork FE element drives the same hypo kernel entry as the particles
@@ -1994,7 +1994,7 @@ overlay. Read the "232l" section of .claude/skills/ladruno-mpm/references/wp-bri
 facts, U1–U12 and the gate table bind you. Never widen a band.
 Binary: <pyd path>, built by the orchestrator; print ops.ladrunoBuild() into every record.
 
-ROUND 1 — report before running anything long (at most 300 words + a plan):
+ROUND 1 — report before running anything long (compactly, plus a plan):
   - Terzaghi: the case you take from tests/test_ladruno_up_element_analytic.py, quoted with lines,
     in kN, t, m, s; its FE error at Tv 0.1 / 0.2 / 0.5 on the grids T2 uses (gimp: 1 cell wide;
     bspline2: 2 cells wide), so the max(2 × FE, 0.02) bands are known before any MPM number.

@@ -252,8 +252,18 @@ LadrunoMPMPattern::infoCounter(const std::string &w, bool &ok) const
   if (w == "retries") return nRetries;
   if (w == "domainChanges") return nDomainChanges;
   if (w == "connectivityChanges") return nConnChanges;
-  if (w == "gridNodes") return (long)liveTag.size();
+  if (w == "gridNodes") return useMatrixFree ? (long)mfLastActiveNodes : (long)liveTag.size();
   if (w == "mode") return (long)theMode;
+  if (w == "matrixFree") return useMatrixFree ? 1 : 0;
+  if (w == "mfNewtonIters") return mfNewtonTotal;
+  if (w == "mfKrylovIters") return mfKrylovTotal;
+  if (w == "mfResEvals") return mfResEvalsTotal;
+  if (w == "mfMatVecs") return mfMatVecsTotal;
+  if (w == "mfFdFallbacks") return mfFdFallbackTotal;
+  if (w == "mfNonMonotone") return mfNonMonotoneTotal;
+  if (w == "mfWallP2GUs") return mfWallP2GUs;
+  if (w == "mfWallResUs") return mfWallResUs;
+  if (w == "mfWallMatVecUs") return mfWallMatVecUs;
   if (w == "failDump") return LadrunoMPMPoint::diagnose ? 1 : 0;   // WP-249: the process-wide switch
   ok = false;
   return 0;

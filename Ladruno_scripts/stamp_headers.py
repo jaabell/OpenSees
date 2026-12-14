@@ -86,6 +86,7 @@ GLOBS = [
     "SRC/material/nD/LadrunoSANISAND3D.*",
     "SRC/material/nD/LadrunoSANISANDSasME.cpp",
     "SRC/material/nD/LadrunoSANISANDKernel.h", "SRC/material/nD/LadrunoSANISANDKernelGlue.h",   # WP-272
+    "SRC/material/nD/LadrunoSANISANDKernelTypes.h",   # WP-279
     "SRC/material/nD/LadrunoSANISANDPlaneStrain.*",
     "SRC/material/nD/LadrunoConcrete3D.*", "SRC/material/nD/LadrunoConcrete3DKernel.h",
     "SRC/material/nD/LadrunoHS.*", "SRC/material/nD/LadrunoHSKernel.h",
@@ -160,6 +161,7 @@ GLOBS = [
     "SRC/analysis/integrator/LadrunoThreadedAssembly.*",   # WP-192
     "SRC/system_of_eqn/linearSOE/mumps/LadrunoMumpsMixed*",   # WP-194
     "SRC/system_of_eqn/linearSOE/LadrunoSymmetryGuard*.h",   # WP-221
+    "SRC/domain/domain/LadrunoActivation.*",   # WP-296
     # WP-122: fork-added files that were never stamped, so the quirk lint never scanned
     # them (WP-120 R1: added on ladruno, absent upstream and at the merge-base)
     "SRC/Ladruno_mutation.h",

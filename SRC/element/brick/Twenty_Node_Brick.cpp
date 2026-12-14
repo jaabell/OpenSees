@@ -46,6 +46,7 @@
 #include <Channel.h>
 #include <FEM_ObjectBroker.h>
 #include <elementAPI.h>
+#include <LadrunoElementShell.h>   // Ladruno (WP-281): parameter forwarding helpers
 
 void* OPS_Twenty_Node_Brick()
 {
@@ -1838,6 +1839,26 @@ Twenty_Node_Brick::getResponse(int responseID, Information &eleInfo)
 
 }
 
+
+
+// Ladruno (WP-281, gap G01): forward setParameter to the Gauss-point materials.
+// Without it the MovableObject default (-1) answered, so updateMaterialStage,
+// `parameter ... element` and setParameter never reached the materials: on a
+// mesh made only of this element a staged material (LadrunoHS, PDMY, ...) never
+// left stage 0, with one console warning. 'material k <args>' addresses GP k
+// (1-based); every other name, materialState included, is a broadcast
+// (LadrunoElementShell.h). No element updateParameter: Parameter::update calls
+// the materials that registered themselves. Ki is not dropped (quad, stdBrick
+// and LadrunoQuad keep theirs too).
+int
+Twenty_Node_Brick::setParameter(const char **argv, int argc, Parameter &param)
+{
+  if (argc < 1)
+    return -1;
+  if (LadrunoShell::isMaterialPointToken(argv[0]))
+    return LadrunoShell::forwardToMaterialPoint(materialPointers, nintu, false, argv, argc, param);
+  return LadrunoShell::forwardToMaterials(materialPointers, nintu, argv, argc, param);
+}
 
 
 // calculate local shape functions

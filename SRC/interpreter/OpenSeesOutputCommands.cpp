@@ -1679,6 +1679,35 @@ int OPS_LadrunoContactForce()
     return 0;
 }
 
+// Ladruno #1227 -- ladrunoNtsOwner contactTag slaveTag -> [committedSeg, trialSeg]: the GLOBAL
+// segment ordinal of the 3D faceted NTS facet that OWNS the slave (LadrunoContactProjection::
+// resolveOwner3D), committed and at the last trial resolution; -1 = none / never resolved / no
+// engine. A diagnostic of the ownership rule and of its commit/revert double-buffer.
+int OPS_LadrunoNtsOwner()
+{
+    if (OPS_GetNumRemainingInputArgs() < 2) {
+        opserr << "WARNING want - ladrunoNtsOwner contactTag slaveTag\n";
+        return -1;
+    }
+    int id[2], two = 2;
+    if (OPS_GetIntInput(&two, id) < 0) {
+        opserr << "WARNING ladrunoNtsOwner - could not read contactTag slaveTag\n";
+        return -1;
+    }
+    int out[2] = {-1, -1};
+    Domain *theDomain = OPS_GetDomain();
+    if (theDomain != 0) {
+        LadrunoContactDomain *cd = theDomain->getLadrunoContactDomain();
+        if (cd != 0) {
+            out[0] = cd->getNtsOwnerCommitted(id[0], id[1]);
+            out[1] = cd->getNtsOwnerTrial(id[0], id[1]);
+        }
+    }
+    if (OPS_SetIntOutput(&two, out, false) < 0)
+        return -1;
+    return 0;
+}
+
 // Ladruno WP-274 -- contactTangent $tag ?mode?: the runtime tangent switch of a contact.
 //
 //   contactTangent $tag                      -> 1 if the exact (geomtan) tangent is on, else 0

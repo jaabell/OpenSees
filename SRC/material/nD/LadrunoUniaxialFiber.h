@@ -77,6 +77,13 @@ class LadrunoUniaxialFiber : public NDMaterial
     double getRho(void);
 
     int commitState(void);
+
+    // Ladruno WP-260f (260f_ladruno_element_threading.md section 5): the wrapper's own state
+    // is per instance (eps, sig, D, the WP-257 dowel memory; LadrunoDowelKernel.h is pure),
+    // setTrialStrainIncr's scratch is thread_local and its print is guarded, so the answer
+    // is the held uniaxial material's.
+    bool ladrunoThreadSafeUpdate(void) const;
+    bool ladrunoThreadSafeForm(void) const;
     int revertToLastCommit(void);
     int revertToStart(void);
 

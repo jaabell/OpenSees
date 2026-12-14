@@ -187,6 +187,7 @@ All WP-260 work packages compose through six seams. They are frozen when the own
 6. **GPU offload for implicit OpenSees** before SoA/assembly fixes (PCIe + <300k DOF sparse LU loses to CPU PARDISO).
 7. **Stock `HHTGeneralizedExplicit`** as a diagonal explicit wave integrator (`C` added to LHS).
 8. **Global `/arch:AVX2`** (ADR-77 V0: no speed) and **standalone `LadrunoJ2` `tang_flag`** / closed-form plane-stress J2 (ADR-68 T1/T2).
+9. **Learned iterative solvers** such as NeDO (Neural Deformable Optimizer, Zhou et al. 2026, <https://zhoujingyu.com/nedo/>, evaluated 2026-12-06): a ~110K-parameter GNN trained unsupervised on the implicit-Euler incremental potential, replacing Newton/VBD for graphics cloth. Rejected: it needs a potential, which path-dependent non-associated materials (`SANISAND`, `NorSand`, `HS`, `Concrete3D`) lack; its "lower residual in the same time budget" metric gives no hard tolerance at $\kappa \sim 10^{10}\text{–}10^{14}$ (cf. item 4); and it is Linux/CUDA PyTorch+Warp with no training code released (conflicts with D3). The one transferable piece, *Divide and Truncate* step truncation for penetration-free contact, is classical CCD and can be studied for `LadrunoContact` line search without the network.
 
 ---
 

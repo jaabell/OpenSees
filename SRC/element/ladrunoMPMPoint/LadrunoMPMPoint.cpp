@@ -42,6 +42,11 @@
 #include <OPS_Stream.h>
 #include <Ladruno_mutation.h>
 #include <LadrunoElementShell.h>
+#include <LadrunoHS.h>      // WP-282 (G04): LadrunoHS::isInitialStressToken (D6 refusal)
+#include <LadrunoThreads.h>            // WP-260f: LadrunoOutputGuard, ladruno_inThreadedRegion
+
+#include <atomic>
+#include <mutex>
 
 #include <algorithm>
 #include <cmath>
@@ -53,45 +58,77 @@ namespace {
 
 // Shared scratch, keyed by the number of DOFs (at most 64 nodes x 3: WP-232i's
 // cubic B-spline; 27 x 3 before). The pool is static and allocates a size only
-// when one is first used, so no element stores more (232i F2). The element is
-// serial (no threading opt-in), so one scratch per size is safe.
+// when one is first used, so no element stores more (232i F2). WP-260f: the
+// pools are per THREAD (thread_local, ADR-192 section 4), since the update and
+// form loops may run points concurrently (ladrunoThreadSafeUpdate/Form below).
+// Serially there is one thread, so one scratch per size, exactly as before.
 const int MAX_DOF = 260;            // WP-232l: 64 lattice nodes + a plate x (3 + p) (review of record)
+
+struct ScratchPool {                // WP-260f: frees its matrices when its thread ends
+  Matrix *m[MAX_DOF + 1];
+  ScratchPool() { for (int i = 0; i <= MAX_DOF; i++) m[i] = 0; }
+  ~ScratchPool() { for (int i = 0; i <= MAX_DOF; i++) delete m[i]; }
+  Matrix &get(int n)
+  {
+    if (m[n] == 0) m[n] = new Matrix(n, n);
+    return *m[n];
+  }
+};
 
 Matrix &scratchK(int n)
 {
-  static Matrix *pool[MAX_DOF + 1] = {0};
-  if (pool[n] == 0) pool[n] = new Matrix(n, n);
-  return *pool[n];
+  static thread_local ScratchPool pool;
+  return pool.get(n);
 }
 
 Matrix &scratchM(int n)
 {
-  static Matrix *pool[MAX_DOF + 1] = {0};
-  if (pool[n] == 0) pool[n] = new Matrix(n, n);
-  return *pool[n];
+  static thread_local ScratchPool pool;
+  return pool.get(n);
 }
 
 // WP-232l: the two-phase layout's full-size returns (node-major [u, p]), apart from the
 // compact u-u scratch they are assembled from
 Matrix &scratchKF(int n)
 {
-  static Matrix *pool[MAX_DOF + 1] = {0};
-  if (pool[n] == 0) pool[n] = new Matrix(n, n);
-  return *pool[n];
+  static thread_local ScratchPool pool;
+  return pool.get(n);
 }
 
 Matrix &scratchMF(int n)
 {
-  static Matrix *pool[MAX_DOF + 1] = {0};
-  if (pool[n] == 0) pool[n] = new Matrix(n, n);
-  return *pool[n];
+  static thread_local ScratchPool pool;
+  return pool.get(n);
 }
 
 Matrix &scratchC(int n)
 {
-  static Matrix *pool[MAX_DOF + 1] = {0};
-  if (pool[n] == 0) pool[n] = new Matrix(n, n);
-  return *pool[n];
+  static thread_local ScratchPool pool;
+  return pool.get(n);
+}
+
+// WP-260f: the host's LadrunoMPMPointHost callbacks that WRITE host state
+// (mpmBodyForce fills the pattern's one bfBuf; mpmTrialRefused keeps the first
+// refusing particle) are called under this lock inside a threaded region. Serially
+// it is never taken. The values handed back depend only on the particle, so the
+// lock orders the writes without changing any result.
+std::mutex hostWriteMutex;
+
+struct HostWriteLock {
+  bool on;
+  HostWriteLock() : on(ladruno_inThreadedRegion()) { if (on) hostWriteMutex.lock(); }
+  ~HostWriteLock() { if (on) hostWriteMutex.unlock(); }
+  HostWriteLock(const HostWriteLock &) = delete;
+  HostWriteLock &operator=(const HostWriteLock &) = delete;
+};
+
+// WP-260f: an exact warn budget (WP-259 pattern): claim slot k < budget, or -1.
+int claimWarnSlot(std::atomic<int> &used, int budget)
+{
+  int k = used.load();
+  while (k < budget)
+    if (used.compare_exchange_weak(k, k + 1)) return k;
+  return -1;
 }
 
 // σ (Voigt, tensor shear) -> 3x3 row-major tensor
@@ -380,7 +417,7 @@ LadrunoMPMPoint::computeTrial(void)
   }
   if (!h->mpmTrialAdmissible(p, x)) return -3;
   // the constitutive update on the accumulated unrotated strain
-  static Vector e3(3), e6(6);
+  static thread_local Vector e3(3), e6(6);        // WP-260f: per thread
   Vector &e = (nv == 6) ? e6 : e3;
   for (int k = 0; k < nv; k++) {
     epsT[k] = PP.eps[nv * p + k] + deps[k];
@@ -388,7 +425,10 @@ LadrunoMPMPoint::computeTrial(void)
   }
   if (mat->setTrialStrain(e) < 0) {
     LadrunoMPMPointHost *hh = host();             // WP-232k (D14): the host names the material
-    if (hh != 0) hh->mpmTrialRefused(p);
+    if (hh != 0) {
+      HostWriteLock lk;                           // WP-260f: a host write
+      hh->mpmTrialRefused(p);
+    }
     return -4;
   }
   if (diagnose) {                         // WP-232j: `mpm debug failDump`
@@ -494,12 +534,14 @@ LadrunoMPMPoint::update(void)
   // review item 1: armed AND inside the host's `mpm analyze` / tangentCheck window; a plain
   // `analyze` after a failed `mpm analyze` finds the elements still ARMED.
   if (h == 0 || st != ARMED || !h->mpmInStep()) {
-    static int nWarn = 0;
-    if (nWarn++ < 3)
+    static std::atomic<int> nWarn(0);             // WP-260f: exact atomic budget
+    if (claimWarnSlot(nWarn, 3) >= 0) {
+      LadrunoOutputGuard ladrunoOut;              // WP-260f: no-op outside a threaded region
       opserr << "ERROR LadrunoMPMPoint " << this->getTag() << " -- "
              << (h == 0 ? "its MPM host is gone (remove loadPattern)"
                         : "a step not prepared by `mpm analyze`")
              << ": mode-A particle elements move only through `mpm analyze` (ADR 232 §5.3)\n";
+    }
     return -1;
   }
   const int failMode = h->mpmFailThisAttempt();     // `mpm debug failAttempt`
@@ -518,11 +560,36 @@ LadrunoMPMPoint::update(void)
                     : (rc == -3) ? "its trial centre leaves the grid (interface A7)"
                     : (rc == -4) ? "its material failed to integrate the trial strain"
                                  : "a support node is missing";
+    LadrunoOutputGuard ladrunoOut;                // WP-260f: no-op outside a threaded region
     opserr << "LadrunoMPMPoint " << this->getTag() << " (particle index " << p
            << ") -- trial refused: " << why << "\n";
     return -1;
   }
   return 0;
+}
+
+// WP-260f (260f_ladruno_element_threading.md section 4): Element.h items 1-5 over update() and
+// the form getters. (1) Scratch: the five size pools and e3/e6 are thread_local; everything
+// else the paths write is per instance (uT, Frel, F1, R1, epsT, sigT, g, fInt, P, Pinc, Ki).
+// (2) No node writes (the trial reads node state; only tangentCheck and g2p write it, both
+// serial host calls). Host access is read-only (mpmParticles, mpmTrialAdmissible, mpmInStep,
+// mpmFailThisAttempt) except mpmBodyForce and mpmTrialRefused, which run under HostWriteLock.
+// (3) The material answers Update and Form. (4) Prints under LadrunoOutputGuard, the warn
+// budget is an exact atomic claim. (5) Nothing throws. Refused: a two-phase epoch (ndfN != ndm:
+// the host's mpmFluidDrive scratch, the u-p Rayleigh tail) and no host. Known gap: with
+// several refusing particles in one threaded update, the host's "first refusing" name is the
+// first to TAKE the lock, not the lowest index; the step's outcome is the same.
+bool
+LadrunoMPMPoint::ladrunoThreadSafeUpdate(void) const
+{
+  if (host() == 0 || mat == 0 || ndfN != ndm || tpOn) return false;
+  return mat->ladrunoThreadSafeUpdate() && mat->ladrunoThreadSafeForm();
+}
+
+bool
+LadrunoMPMPoint::ladrunoThreadSafeForm(void) const
+{
+  return this->ladrunoThreadSafeUpdate();
 }
 
 int
@@ -696,6 +763,7 @@ LadrunoMPMPoint::assembleForce(void)
   if (ndfN != ndm) { assembleForceUP(); return; }     // WP-232l
   LadrunoMPMPointHost *h = host();
   if (h != 0) {
+    HostWriteLock lk;                     // WP-260f: mpmBodyForce fills the host's one buffer
     const double *b = h->mpmBodyForce(p);
     for (int a = 0; a < ndm; a++) bf[a] = b[a];
   }
@@ -1579,6 +1647,18 @@ LadrunoMPMPoint::setParameter(const char **argv, int argc, Parameter &param)
     if (h != 0) {
       const int r = h->mpmStageParameter(argv, argc, param);
       if (r != -2) return r;
+    }
+  }
+  // WP-282 (G04): LadrunoHS's runtime initial-stress tokens are refused at particles (D6), here
+  // for mode A (particles are elements). A stateless token check, not a per-instance lock: a
+  // restored particle material comes back through element recvSelf, not admitMaterial.
+  {
+    const char *tok = (argc >= 3 && LadrunoShell::isMaterialPointToken(argv[0])) ? argv[2] : argv[0];
+    if (LadrunoHS::isInitialStressToken(tok) && mat->getClassTag() == ND_TAG_LadrunoHS) {
+      opserr << "WARNING LadrunoMPMPoint " << this->getTag() << " -- LadrunoHS '" << tok
+             << "' refused at particles (WP-232k D6: stage 0 under gravity, then the flip, is "
+                "the geostatic route)\n";
+      return -1;
     }
   }
   // `parameter ... element <tag> material 1 <args>` or a forall broadcast

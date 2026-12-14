@@ -95,6 +95,7 @@
 #include <limits>
 #include <type_traits>
 #include <LadrunoDual.h>
+#include <LadrunoSANISANDKernelTypes.h>   // Ladruno WP-279: Params, DualRecord
 
 namespace ladruno_sanisand_kernel {
 
@@ -120,35 +121,8 @@ enum KStat {
     KS_COUNT
 };
 
-// Material constants and the seams of the vanilla class, as plain data.
-struct Params {
-    double G0, nu, e_init, Mc, c, lambda_c, e0, ksi, P_atm, m, h0, ch, nb, A0, nd, z_max, cz;
-    double Pmin, Presidual, PreElastic;     // m_Pmin, m_Presidual, m_PreElastic
-    double TolF, TolR;                      // mTolF, mTolR
-    bool   honorTolRInME;                   // mHonorTolRInME
-    bool   useCurrentVoidRatioInG;          // mUseCurrentVoidRatioInG
-    bool   stressCorrectionInUse;           // mStressCorrectionInUse
-    int    elastFlag;                       // mElastFlag (the class-wide stage)
-    int    maxSubstepsInME;                 // mMaxSubstepsInME (0 = uncapped)
-    // dual-only switches (inert at T = double):
-    //   iftIntersection  false (DEFAULT): the derivative of the secant iterate the
-    //                    integrator actually uses as the elastic ratio -- the
-    //                    derivative of the executed map; true: the implicit-function
-    //                    derivative of the exact root f(a) = 0 instead (WP-262 rule 4).
-    //                    Measured (WP-272 P2): the executed-iterate derivative matches a
-    //                    finite difference of the map, the root's does not (quirk
-    //                    WP-272-dual-differentiates-the-executed-iterate);
-    //   freezeStepSize   false (DEFAULT): the substep-size controller differentiated
-    //                    (dT is a smooth function of the strain between rejections);
-    //                    true: frozen. Exists to MEASURE the controller's share.
-    bool   iftIntersection;
-    bool   freezeStepSize;
-    Params() : G0(0), nu(0), e_init(0), Mc(0), c(0), lambda_c(0), e0(0), ksi(0), P_atm(0), m(0),
-               h0(0), ch(0), nb(0), A0(0), nd(0), z_max(0), cz(0), Pmin(0), Presidual(0),
-               PreElastic(0), TolF(1e-7), TolR(1e-7), honorTolRInME(false),
-               useCurrentVoidRatioInG(false), stressCorrectionInUse(true), elastFlag(1),
-               maxSubstepsInME(0), iftIntersection(false), freezeStepSize(false) {}
-};
+// Material constants and the seams of the vanilla class: `Params`, in
+// LadrunoSANISANDKernelTypes.h (WP-279: the class records one per deferred dual tangent).
 
 // The class's per-update bookkeeping, by pointer (any may be 0 = not kept).
 struct Ctx {

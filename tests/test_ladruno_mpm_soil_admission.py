@@ -114,6 +114,34 @@ def test_d6_refuses_hs_sig0():
         ops.mpm("body", 1, "box", 0.0, 0.0, 1.0, 1.0, "-ppc", 2, "-mat", 4, "-rho", 2.0)
 
 
+def test_d6_refuses_hs_runtime_initial_stress(capfd):
+    """WP-282 (G04): the runtime initial-stress tokens (K0y/K0z, initStress11..13) are refused at
+    particles, like -sig0 (D6). The host refuses `parameter ... loadPattern <mpm> K0y` once (before
+    G04 it printed "no particle material answers parameter 'K0y'"), and a mode-A particle element
+    refuses `setParameter ... K0y` (before G04 it ignored the token silently; after G04 without
+    this guard the particle's stress would be written)."""
+    ops = _ops()
+    _column(ops, HS, 4, kind="LadrunoHS")
+    capfd.readouterr()
+    try:
+        ops.parameter(1, "loadPattern", 232, "K0y")
+        ops.updateParameter(1, 0.5)
+    except Exception:  # noqa: BLE001 - a refusal may also raise; the printed text is the gate
+        pass
+    cap = capfd.readouterr()
+    assert (cap.err + cap.out).count("refused at particles") == 1, cap.err + cap.out
+
+    _hs_column_qs(ops, "LadrunoHS", HS, "UmfPack")         # mode A: particles are elements
+    assert int(ops.mpm("analyze", 1, 0.1)) == 0
+    tags = ops.getEleTags()
+    assert tags, "mode A built no particle elements"
+    capfd.readouterr()
+    ops.setParameter("-val", 0.5, "-eleRange", min(tags), max(tags), "K0y")
+    ops.setParameter("-val", -10.0, "-ele", tags[0], "material", "1", "initStress22")
+    cap = capfd.readouterr()
+    assert (cap.err + cap.out).count("refused at particles") == len(tags) + 1, cap.err + cap.out
+
+
 def test_d7_stage_walk_counts_and_refusals():
     ops = _ops()
     _column(ops, SANISAND, 3)

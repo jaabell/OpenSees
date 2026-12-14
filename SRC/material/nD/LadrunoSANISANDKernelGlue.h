@@ -49,6 +49,12 @@
 // T = Dual<6>: the same update with the trial strain seeded; dSigdEps (row-
 // major 6x6, internal compression-positive Voigt, engineering shear) receives
 // d sigma / d eps, the algorithmic tangent of the executed map.
+//
+// Ladruno WP-279 (the lazy dual): record() copies an update's inputs and result
+// into a DualRecord; replayME() re-runs that update in Dual<6> from the record
+// alone (scratch census, no warnings), and cppmTangent() is IntScheme 2's
+// implicit-function tangent from the record. LadrunoSANISAND::integrate() uses
+// them when nobody read the previous update's tangent.
 
 #ifndef LadrunoSANISANDKernelGlue_h
 #define LadrunoSANISANDKernelGlue_h
@@ -57,8 +63,10 @@
 #include <Matrix.h>
 #include <OPS_Globals.h>
 #include <atomic>
+#include <cstring>        // Ladruno WP-279: memcmp, the replay's bit check
 #include <limits>
 #include <LadrunoSANISANDKernel.h>
+#include <LadrunoThreads.h>   // Ladruno WP-279: LadrunoOutputGuard (the warn thunks run on update workers)
 
 namespace ladruno_sanisand_kernel {
 
@@ -91,18 +99,31 @@ struct Glue {
     // PROCESS-WIDE budget of 10 (a separate counter from vanilla's, which no
     // longer runs on this path: a process running both vanilla ManzariDafalias
     // and LadrunoSANISAND can print up to 10 of each, 20 lines).
+    //
+    // Ladruno WP-279: both run on OpenMP update workers since WP-258 admitted
+    // IntScheme 1 to the threaded loops. WP-258 put ManzariDafalias.cpp's copies of
+    // these prints under LadrunoOutputGuard, but on LadrunoSANISAND that vanilla code
+    // no longer runs (WP-272 routes IntScheme 1 here), so these two were unguarded:
+    // concurrent multi-part `opserr <<` writes from workers into one stream. Now the
+    // budget is claimed with ONE fetch_add (k < 10 prints, k + 1 == 10 also prints the
+    // suppression line: the serial sequence exactly, no overshoot; the pre-check keeps
+    // the counter bounded) and the lines print under the guard.
     static void warnClampThunk(void *s, double p)
     {
         H &h = *static_cast<H *>(s);
         static std::atomic<int> ladrunoClampWarnCount(0);
-        if (ladrunoClampWarnCount.load() < 10) {
+        if (ladrunoClampWarnCount.load() >= 10)
+            return;
+        const int k = ladrunoClampWarnCount.fetch_add(1);
+        if (k < 10) {
+            LadrunoOutputGuard ladrunoOut;                       // Ladruno WP-279
             opserr << "WARNING ManzariDafalias::ModifiedEuler() - material tag "
                    << h.getTag() << ": mean stress p = " << p
                    << " is below the floor m_Pmin + m_Presidual = " << h.m_Pmin + h.m_Presidual
                    << "; CLAMPING the stress to p = " << h.m_Pmin
                    << " (deviator preserved). The result at this integration point is set "
                    << "by the clamp, not by the model." << endln;
-            if (ladrunoClampWarnCount.fetch_add(1) + 1 == 10)
+            if (k + 1 == 10)
                 opserr << "WARNING ManzariDafalias: further ModifiedEuler() low-p clamp "
                        << "warnings suppressed (budget 10 per process)." << endln;
         }
@@ -112,7 +133,11 @@ struct Glue {
     {
         H &h = *static_cast<H *>(s);
         static std::atomic<int> ladrunoSubstepCapWarnCount(0);
-        if (ladrunoSubstepCapWarnCount.load() < 10) {
+        if (ladrunoSubstepCapWarnCount.load() >= 10)
+            return;
+        const int k = ladrunoSubstepCapWarnCount.fetch_add(1);
+        if (k < 10) {
+            LadrunoOutputGuard ladrunoOut;                       // Ladruno WP-279
             opserr << "WARNING ManzariDafalias::ModifiedEuler() - material tag "
                    << h.getTag() << ": substep cap " << h.mMaxSubstepsInME
                    << " reached at T = " << T << ", dT = " << dT
@@ -134,7 +159,7 @@ struct Glue {
                    << " COMMIT time no element acts on it at all --"
                    << " Domain::commit() drops the return."
                    << endln;
-            if (ladrunoSubstepCapWarnCount.fetch_add(1) + 1 == 10)
+            if (k + 1 == 10)
                 opserr << "WARNING ManzariDafalias: further ModifiedEuler() substep-cap"
                        << " warnings suppressed (budget 10 per process)." << endln;
         }
@@ -257,6 +282,107 @@ struct Glue {
             return false;
         }
         return true;
+    }
+
+    // ---- Ladruno WP-279: the lazy dual -------------------------------------
+    //
+    // record(): after an update that STOOD (IntScheme 1: integrateME<double>
+    // returned true, no -maxSubsteps cap, no low-p abandon; IntScheme 2: a plain
+    // converged plastic CPPM return), copy into r everything a deferred dual
+    // tangent reads (DualRecord, LadrunoSANISANDKernelTypes.h). preZ / preDG are
+    // mFabric / mDGamma as they were BEFORE the update (IntScheme 1; any value for
+    // IntScheme 2, which does not read them). Called from integrate() itself, so
+    // mAlpha_in is still the one the update used (the P2-5 guard runs after).
+    static void record(const H& h, const double *preZ, double preDG, DualRecord& r)
+    {
+        r.P = params(h);
+        for (int i = 0; i < 6; i++) {
+            r.curS[i] = h.mSigma_n(i);  r.curE[i] = h.mEpsilon_n(i); r.curEe[i] = h.mEpsilonE_n(i);
+            r.curA[i] = h.mAlpha_n(i);  r.curZ[i] = h.mFabric_n(i);
+            r.ain[i]  = h.mAlpha_in(i); r.eps[i]  = h.mEpsilon(i);   r.preZ[i]  = preZ[i];
+            r.S[i] = h.mSigma(i); r.A[i] = h.mAlpha(i); r.Z[i] = h.mFabric(i); r.Ee[i] = h.mEpsilonE(i);
+        }
+        r.G = h.mG; r.K = h.mK; r.preDG = preDG; r.DG = h.mDGamma;
+        for (int i = 0; i < 6; i++)
+            for (int j = 0; j < 6; j++)
+                r.Ce[i*6 + j] = h.mCe(i, j);
+    }
+
+    template <class T> static V6<T> loadA(const double *a)
+    {
+        V6<T> v;
+        for (int i = 0; i < 6; i++) v[i] = T(a[i]);
+        return v;
+    }
+    static bool sameBits(double a, double b) { return std::memcmp(&a, &b, sizeof(double)) == 0; }
+
+    // replayME(): ONE recorded IntScheme-1 update, again, in Dual<6>, touching
+    // nothing but locals. It is integrateME<Dual<6>>'s kernel call with the same
+    // inputs (the record holds what that call loads from the host), so its value
+    // lanes are the double pass's bits and dSigdEps is the eager pass's D. The
+    // census, the substep counter and the flags go to scratch, and no warning or
+    // trace is emitted: the double pass counted and printed them once already.
+    // Ce (row-major) receives the operator the update left in mCe, for the cap.
+    // Returns true when the value lanes reproduce the record bit for bit.
+    static bool replayME(const DualRecord& r, double *dSigdEps, double *Ce)
+    {
+        typedef ladruno_dual::Dual<6> T;
+        double stats[KS_COUNT];
+        for (int i = 0; i < KS_COUNT; i++) stats[i] = 0.0;
+        bool entered = false, capHit = false, useElastic = false;
+        int substeps = 0, lastPath = -1;
+        double lastRatio = 0.0;
+        Ctx X;                                 // self, trace, warnClamp, warnCap stay 0
+        X.stats = stats;
+        X.enteredThisUpdate = &entered;
+        X.substepsTaken = &substeps;
+        X.capHit = &capHit;
+        X.useElasticTan = &useElastic;
+        X.lastPath = &lastPath;
+        X.lastElasticRatio = &lastRatio;
+
+        const V6<T> curS = loadA<T>(r.curS), curE = loadA<T>(r.curE), curEe = loadA<T>(r.curEe);
+        const V6<T> curA = loadA<T>(r.curA), curZ = loadA<T>(r.curZ), ain = loadA<T>(r.ain);
+        V6<T> next;
+        for (int j = 0; j < 6; j++) next[j] = T::variable(r.eps[j], j);
+        // outputs written before they are read on every path start from anything (the
+        // result, here); the two some path leaves untouched start from their old value
+        V6<T> nEe = loadA<T>(r.Ee), nS = loadA<T>(r.S), nA = loadA<T>(r.A), nZ = loadA<T>(r.preZ);
+        T dG = T(r.preDG), vr = T(0.0), G = T(r.G), K = T(r.K);
+        M6<double> aC = mzero<double>(), aCep = mzero<double>(), aCepC = mzero<double>();
+
+        explicitIntegrateME(r.P, X, curS, curE, curEe, curA, curZ, ain, next,
+                            nEe, nS, nA, nZ, dG, vr, G, K, aC, aCep, aCepC);
+
+        for (int i = 0; i < 6; i++)
+            for (int j = 0; j < 6; j++) {
+                dSigdEps[i*6 + j] = nS[i].d[j];
+                Ce[i*6 + j] = aC(i, j);
+            }
+        bool same = !capHit && !(stats[KS_LAST_ABANDON] > 0.0)
+                    && sameBits(value(dG), r.DG) && sameBits(value(G), r.G) && sameBits(value(K), r.K);
+        for (int i = 0; i < 36; i++)
+            same = same && sameBits(Ce[i], r.Ce[i]);
+        for (int i = 0; i < 6; i++)
+            same = same && sameBits(value(nS[i]), r.S[i]) && sameBits(value(nA[i]), r.A[i])
+                        && sameBits(value(nZ[i]), r.Z[i]) && sameBits(value(nEe[i]), r.Ee[i]);
+        return same;
+    }
+
+    // cppmTangent(): IntScheme 2's implicit-function tangent at the recorded root,
+    // the call LadrunoSANISAND::ladrunoCPPMDualTangent made eagerly before WP-279
+    // (same arguments, read from the record instead of the members). False when the
+    // Jacobian is singular or an entry is not finite.
+    static bool cppmTangent(const DualRecord& r, double *D)
+    {
+        double x[19];
+        for (int i = 0; i < 6; i++) {
+            x[i] = r.S[i]; x[6 + i] = r.A[i]; x[12 + i] = r.Z[i];
+        }
+        x[18] = r.DG;
+        return cppmIFTTangent(r.P, x, loadA<double>(r.eps), loadA<double>(r.curE),
+                              loadA<double>(r.curS), loadA<double>(r.curEe), loadA<double>(r.curA),
+                              loadA<double>(r.curZ), loadA<double>(r.ain), r.K, r.G, D);
     }
 };
 

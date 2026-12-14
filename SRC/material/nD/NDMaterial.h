@@ -77,6 +77,13 @@ class NDMaterial : public Material
     // carry the full tensor internally override to expose the true value.
     virtual double getStressZZ(void);
 
+    // Ladruno (WP-289, #1257): the COMMITTED stress that is elastic with respect to the material's elastic strain,
+    // eps_e = C_e^-1 : s with C_e = getInitialTangent() (a damage material's EFFECTIVE stress; for an elastic or
+    // elastoplastic material it is getStress() itself). Returns 0 and fills s (getOrder() components, getStress()'s
+    // ordering) when the material overrides it; the default -1 means "use getStress()". Finite-strain adaptors
+    // (LogStrainNDMaterial) recover the committed elastic strain from it.
+    virtual int getElasticStrainStress(Vector &s) {return -1;}
+
     virtual int commitState(void) = 0;
     virtual int revertToLastCommit(void) = 0;
     virtual int revertToStart(void) = 0;

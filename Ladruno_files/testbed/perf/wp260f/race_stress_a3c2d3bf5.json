@@ -1,0 +1,68 @@
+{
+ "rows": [
+  {
+   "case": "d1a",
+   "threads": 8,
+   "repeats": 10,
+   "mismatches": 0,
+   "seconds": 4.1
+  },
+  {
+   "case": "d1b",
+   "threads": 8,
+   "repeats": 10,
+   "mismatches": 0,
+   "seconds": 13.1
+  },
+  {
+   "case": "d3c",
+   "threads": 8,
+   "repeats": 10,
+   "mismatches": 0,
+   "seconds": 2.1
+  },
+  {
+   "case": "d4",
+   "threads": 8,
+   "repeats": 10,
+   "mismatches": 0,
+   "seconds": 2.2
+  },
+  {
+   "case": "d4fail",
+   "threads": 8,
+   "repeats": 10,
+   "mismatches": 0,
+   "seconds": 3.4
+  },
+  {
+   "case": "d5",
+   "threads": 8,
+   "repeats": 10,
+   "mismatches": 0,
+   "seconds": 21.3
+  },
+  {
+   "case": "brick_eas",
+   "threads": 8,
+   "repeats": 10,
+   "mismatches": 0,
+   "seconds": 1.6
+  },
+  {
+   "case": "brick_urik",
+   "threads": 8,
+   "repeats": 10,
+   "mismatches": 0,
+   "seconds": 1.8
+  },
+  {
+   "case": "crush",
+   "threads": 8,
+   "repeats": 10,
+   "mismatches": 0,
+   "seconds": 48.7
+  }
+ ],
+ "mismatches": 0
+}

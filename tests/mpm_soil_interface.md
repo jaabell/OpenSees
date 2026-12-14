@@ -54,6 +54,11 @@ the ADR (`Ladruno_implementation/232_ladruno_mpm_general_driver_adr.md`, §4–�
   (`LadrunoMPMPattern.cpp:448`, core §6.3). The first step would run with σ = 0 while the material
   holds σ₀. The value is also uniform per tag, so it cannot carry a geostatic state. No gate needs it.
   Message: "LadrunoHS tag t uses -sig0/-sig03: refused at particles (K3: stage under gravity)".
+  The runtime initial-stress writes of WP-282 G04 (`K0y`/`K0z`, `initStress11..13`) are refused
+  the same way, by the host (`parameter ... loadPattern <mpm> K0y`, one warning) and by the mode-A
+  particle element (`setParameter ... K0y`), through `LadrunoHS::isInitialStressToken`: "LadrunoHS
+  'K0y' refused at particles (WP-232k D6: stage 0 under gravity, then the flip, is the geostatic
+  route)" (`tests/test_ladruno_mpm_soil_admission.py::test_d6_refuses_hs_runtime_initial_stress`).
 
 ## 3. K4 — one stage walk, both modes
 

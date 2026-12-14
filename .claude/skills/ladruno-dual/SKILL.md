@@ -38,11 +38,12 @@ WAVE 2  WP-269 D-COROT   corot consistent tangent by Dual<3n>, opt-in -corotTang
 WAVE 3  decided at the wave-2 close
         WP-273 D-PERF    per-call cost of the dual tangents (corot, mortar -geomtan, SANISAND/RC
                          -dualTangent, LadrunoDual.h); defaults and tangents unchanged (PR #1206)
+        WP-279 D-LAZY    SANISAND lazy dual: computed only when the tangent is read (adaptive
+                         eager/lazy), same bits as the eager pass (PR #1223)
 ```
 
-- Wave-1 branches are cut from **WP-262's head** (they need `LadrunoDual.h`). Each PR is opened
-  with `--base ladruno`, never `--base wp/262-…`. Until #1172 merges, the PR diff includes WP-262's
-  commits. After it merges: `git merge origin/ladruno`.
+- Branches are cut from `origin/ladruno`, which carries `LadrunoDual.h`. Each PR is opened with
+  `--base ladruno`, never against another WP's branch.
 - **File ownership in wave 1:** 263 owns `LadrunoRCKernel.h`, `LadrunoRCConcrete.*`,
   `LadrunoRCFiniteStrain.*`. 264 owns `LadrunoConcrete3DKernel.h`, `LadrunoConcrete3D.*`,
   `LadrunoRebarBuckling.*`. 265 owns `Ladruno_scripts/mutation_gate.py`, `SRC/Ladruno_mutation.h`

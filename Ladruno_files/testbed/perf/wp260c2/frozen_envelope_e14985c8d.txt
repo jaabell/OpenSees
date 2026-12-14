@@ -1,0 +1,6 @@
+# frozen_envelope.py on ladrunoBuild e14985c8d (LadrunoHS source identical at daf08f5f3); cmd: py -3.12 Ladruno_files/testbed/perf/wp260c2/frozen_envelope.py tests
+implicit      rcs [0, 0, 0, 0, 0, 0, 0, 0] steps [0, 0, 0, 0, 0, 0, 0, 0]  q ['8.791', '15.14', '20.59', '25.38', '29.15', '32.25', '35.34', '38.34']  max|du|/max|u| vs implicit 0.000e+00
+implex        rcs [0, 0, 0, 0, 0, 0, 0, 0] steps [0, 0, 0, 0, 0, 0, 0, 0]  q ['8.791', '15.48', '21.24', '25.96', '30.32', '33.54', '36.15', '38.69']  max|du|/max|u| vs implicit 7.562e-03
+frozen        rcs [0, 0, 0, 0, 0, 0, 0, 0] steps [0, 0, 0, 0, 0, 0, 0, 0]  q ['12.78', '11.72', '21.03', '25.85', '30.37', '33.55', '36.15', '38.69']  max|du|/max|u| vs implicit 8.184e-03
+frozenCommit  rcs [0, 0, 0, 0, 0, 0, 0, 0] steps [0, 0, 0, 0, 0, 0, 0, 0]  q ['12.78', '11.72', '21.03', '25.85', '30.37', '33.55', '36.15', '38.69']  max|du|/max|u| vs implicit 8.184e-03
+frozenCommit == frozen: True

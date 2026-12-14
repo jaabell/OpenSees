@@ -515,8 +515,8 @@ def test_mpm_soil_column_runs_with_the_default():
         ops.mpm("particleBodyForce", *bf)
         assert int(ops.mpm("analyze", 1, 0.1)) == 0
     st = S._l(ops.mpm("particleResponse", "dualTangentStats"))
-    assert len(st) % 11 == 0 and st, st
-    per = [st[11 * p:11 * p + 11] for p in range(len(st) // 11)]
+    assert len(st) % 18 == 0 and st, st      # WP-279: 18 slots (11 before)
+    per = [st[18 * p:18 * p + 18] for p in range(len(st) // 18)]
     assert all(r[0] == 1.0 for r in per), "a particle lost the default"
     assert sum(r[1] for r in per) > 0, "no particle ran a dual tangent"
     sig = S._l(ops.mpm("particleData", "sig"))

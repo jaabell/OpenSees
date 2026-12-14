@@ -401,6 +401,43 @@ LadrunoContactFE::nts2dNextFarNode(void) const
     return theDomain->getNode(nts2dNextFarTag);
 }
 
+// #1227 -- resolve the slave's single owner facet (see LadrunoContactFE.h). The key is the exact
+// trial state the decision depends on, so the m adapters of a slave share one projection pass
+// per Newton evaluation and a reverted/changed state always re-resolves.
+int
+LadrunoNtsOwnerGroup::resolve(Node *slave, LadrunoContactDomain *cd,
+                              double &xiO, double &etaO, bool &inbO)
+{
+    const int m = (int)segIdx.size();
+    const int committed = (cd != 0) ? cd->getNtsOwnerCommitted(contactTag, slaveTag) : -1;
+    scratch.assign(4 + (size_t)m * nps * 3, 0.0);
+    {
+        const Vector &X = slave->getCrds(); const Vector &u = slave->getTrialDisp();
+        for (int d = 0; d < 3; d++) scratch[d] = X(d) + u(d);
+    }
+    scratch[3] = (double)committed;
+    for (size_t k = 0; k < nodes.size(); k++) {
+        if (nodes[k] == 0) continue;            // the handler never stores a null; defensive
+        const Vector &X = nodes[k]->getCrds(); const Vector &u = nodes[k]->getTrialDisp();
+        for (int d = 0; d < 3; d++) scratch[4 + k * 3 + d] = X(d) + u(d);
+    }
+    if (!valid || scratch != key) {
+        LadrunoContactProjection::OwnerPick p =
+            LadrunoContactProjection::resolveOwner3D(nps, m, &scratch[4], segIdx.data(),
+                                                     &scratch[0], lref, committed);
+        key.swap(scratch);
+        valid = true;
+        ownerSlot = p.idx; xi = p.xi; eta = p.eta; inBounds = p.inBounds;
+    }
+    // the trial owner is (re)written on every resolution, not only on a recompute: a reverted
+    // step resets the trial to the committed value, and a retry that lands on the cached state
+    // must put its own owner back before the next commit promotes it
+    if (cd != 0)
+        cd->setNtsOwnerTrial(contactTag, slaveTag, ownerSlot >= 0 ? segIdx[ownerSlot] : -1);
+    xiO = xi; etaO = eta; inbO = inBounds;
+    return ownerSlot;
+}
+
 bool
 LadrunoContactFE::segmentActive(double &gap, double n[3], double N[4], double *B,
                                 double *gTvec) const
@@ -416,14 +453,38 @@ LadrunoContactFE::segmentActive(double &gap, double n[3], double N[4], double *B
         const Vector &ui = segNode[i]->getTrialDisp();
         for (int d = 0; d < 3; d++) Xseg[i][d] = Xi(d) + ui(d);
     }
-    // ADR-63 #4a: smoothed nodal-normal field (frozen at handle time) when installed; else the
-    // shipped faceted normalOriented() (byte-identical). evalSegmentSmooth keeps the SAME facet
-    // closest-point projection + in-bounds/penetration gate (active set unchanged ⇒ R5 slide-off
-    // untouched); only the normal DIRECTION changes. orientDir is the degenerate-blend fallback.
-    bool active = useSmoothNormal
-        ? LadrunoContactProjection::evalSegmentSmooth(nps, Xseg, xs, nodalNorm, orientDir, gap, n, N,
-                                                      sharedEdge)
-        : LadrunoContactProjection::evalSegment(nps, Xseg, xs, orientDir, gap, n, N);
+    bool active;
+    if (ownerGroup) {
+        // #1227 / #1229 -- ORDERED OWNERSHIP: exactly one adapter of this slave evaluates, at the
+        // owner footpoint (in-bounds projection or the clamped end-cap). Faceted or smoothed normal
+        // (the ADR-63 field, same footpoint); the P2.1 shared-edge mask is superseded -- it could
+        // leave an edge/vertex slave with NO owner (#1229, a silent pass-through).
+        LadrunoContactDomain *cd = (theDomain != 0) ? theDomain->getLadrunoContactDomain() : 0;
+        double xiO, etaO; bool inbO;
+        int slot = ownerGroup->resolve(theSlave, cd, xiO, etaO, inbO);
+        if (slot < 0 || slot != ownerSlot) return false;      // nobody / another facet owns it
+        if (!LadrunoContactProjection::evalAt(nps, Xseg, xs, xiO, etaO, orientDir,
+                                               useSmoothNormal ? nodalNorm : 0, gap, n, N)) {
+            // the OWNER cannot form a normal: loud, never a silent zero-force slave (#1229)
+            if (cd != 0 && cd->warnOnce(contactTag, LadrunoContactDomain::WARN_NTS3D_OWNER_REFUSED))
+                opserr << "WARNING LadrunoContactFE - contact " << contactTag << ": slave node "
+                       << theSlave->getTag() << " -- its owner facet (segment " << segIndex
+                       << ") cannot form a contact normal (degenerate facet, or the orientation "
+                          "direction is perpendicular to it); the slave carries NO contact force "
+                          "this evaluation. Pass -outward, or check the master surface (#1227).\n";
+            return false;
+        }
+        active = (gap < 0.0);
+    } else {
+        // ADR-63 #4a: smoothed nodal-normal field (frozen at handle time) when installed; else the
+        // shipped faceted normalOriented() (byte-identical). evalSegmentSmooth keeps the SAME facet
+        // closest-point projection + in-bounds/penetration gate (active set unchanged ⇒ R5 slide-off
+        // untouched); only the normal DIRECTION changes. orientDir is the degenerate-blend fallback.
+        active = useSmoothNormal
+            ? LadrunoContactProjection::evalSegmentSmooth(nps, Xseg, xs, nodalNorm, orientDir, gap, n, N,
+                                                          sharedEdge)
+            : LadrunoContactProjection::evalSegment(nps, Xseg, xs, orientDir, gap, n, N);
+    }
     if (!active)
         return false;
     // gap operator B (1×ndof) over [u_s | u_1..u_nps]: [ nᵀ | −N_i nᵀ ]
@@ -457,8 +518,9 @@ LadrunoContactFE::segmentActive(double &gap, double n[3], double N[4], double *B
 //   3. else aPrev > 0 && aNext < 0       -> the VERTEX owns (UNSLACKED)
 //   4. else                              -> nobody (genuinely off the patch)
 // A SEGMENT adapter implements step 1 as a stand-down against its predecessor in
-// surface order (nts2dPrevFar -- the convex-corner strip overlap, which in 3D is
-// the accepted NTS corner double-count, is CLOSED in 2D by this rule); a VERTEX
+// surface order (nts2dPrevFar -- the convex-corner strip overlap, which in 3D WAS
+// the accepted NTS corner double-count until #1227 ported this rule to 3D as
+// resolveOwner3D, is CLOSED in 2D by this rule); a VERTEX
 // adapter implements steps 1-3 in full. The neighbour reads steer only the
 // ACTIVE-SET decision -- forces and tangents involve only the connectivity nodes,
 // exactly like the 3D in-bounds test. NO geometry lives here: every predicate is

@@ -1,0 +1,439 @@
+FFFFFFFFFF...............FFFFFFFF..FFF                                   [100%]
+================================== FAILURES ===================================
+______ test_material_point_lazy_equals_eager[ThreeDimensional--0.00015] _______
+
+view = 'ThreeDimensional', flags = '', scale = 0.00015
+tmp_path = WindowsPath('C:/Users/nmora/AppData/Local/Temp/pytest-of-nmora/pytest-7540/test_material_point_lazy_equal0')
+
+    @pytest.mark.skipif(not _HAVE_EXE, reason="classic OpenSees exe not built")
+    @pytest.mark.parametrize("view,flags,scale", _MP_CASES)
+    def test_material_point_lazy_equals_eager(view, flags, scale, tmp_path):
+        ops = _sequence(zlib.crc32(("%s|%s|%g" % (view, flags, scale)).encode()), _ORDER[view], scale)
+        lazy = _run_tcl(_tcl(C3D + " " + flags, view, ops), tmp_path, "lazy")
+        eager = _run_tcl(_tcl(C3D + " " + flags + " -eagerTangent", view, ops), tmp_path, "eager")
+        assert len(lazy) == len(eager)
+        for i, (a, b) in enumerate(zip(lazy, eager)):
+>           assert a == b, "line %d differs (%s, %s):\nlazy  %s\neager %s" % (i, view, flags, a, b)
+E           AssertionError: line 4 differs (ThreeDimensional, ):
+E             lazy  K 33333.333333333336 8333.3333333333339 8333.3333333333339 0 0 0 8333.3333333333339 33333.333333333336 8333.3333333333339 0 0 0 8333.3333333333339 8333.3333333333339 33333.333333333336 0 0 0 0 0 0 12500 0 0 0 0 0 0 12500 0 0 0 0 0 0 12500
+E             eager K 33333.333333333343 8333.3333333333358 8333.3333333333376 2.439454888092385e-13 -5.7733765684853111e-13 -1.3457659465976324e-12 8333.3333333333394 33333.333333333358 8333.3333333333394 6.9388939039072284e-13 3.4694469519536142e-13 3.4694469519536142e-13 8333.3333333333412 8333.3333333333394 33333.333333333358 -3.4694469519536142e-13 0 -1.7347234759768071e-12 1.1042345016880688e-12 1.148163747915045e-12 4.3665607222143255e-13 12500.000000000009 -1.3979431761484973e-12 6.7423822601442307e-13 -2.7466455036299452e-13 1.3191126431906972e-12 2.7068914239721429e-12 -6.9388939039072284e-13 12500.000000000011 6.9388939039072284e-13 -1.5222593783738537e-12 -6.4009573963218105e-13 -3.4183638066262864e-12 6.7762635780344027e-13 9.8255821881498839e-13 12500.000000000009
+E           assert 'K 33333.3333...0 0 0 0 12500' == 'K 33333.3333....000000000009'
+E             
+E             - K 33333.333333333343 8333.3333333333358 8333.3333333333376 2.439454888092385e-13 -5.7733765684853111e-13 -1.3457659465976324e-12 8333.3333333333394 33333.333333333358 8333.3333333333394 6.9388939039072284e-13 3.4694469519536142e-13 3.4694469519536142e-13 8333.3333333333412 8333.3333333333394 33333.333333333358 -3.4694469519536142e-13 0 -1.7347234759768071e-12 1.1042345016880688e-12 1.148163747915045e-12 4.3665607222143255e-13 12500.000000000009 -1.3979431761484973e-12 6.7423822601442307e-13 -2.7466455036299452e-13 1.3191126431906972e-12 2.7068914239721429e-12 -6.93889...
+E             
+E             ...Full output truncated (2 lines hidden), use '-vv' to show
+
+tests\test_wp260c2_lazy_tangent.py:155: AssertionError
+_______ test_material_point_lazy_equals_eager[ThreeDimensional--0.0012] _______
+
+view = 'ThreeDimensional', flags = '', scale = 0.0012
+tmp_path = WindowsPath('C:/Users/nmora/AppData/Local/Temp/pytest-of-nmora/pytest-7540/test_material_point_lazy_equal1')
+
+    @pytest.mark.skipif(not _HAVE_EXE, reason="classic OpenSees exe not built")
+    @pytest.mark.parametrize("view,flags,scale", _MP_CASES)
+    def test_material_point_lazy_equals_eager(view, flags, scale, tmp_path):
+        ops = _sequence(zlib.crc32(("%s|%s|%g" % (view, flags, scale)).encode()), _ORDER[view], scale)
+        lazy = _run_tcl(_tcl(C3D + " " + flags, view, ops), tmp_path, "lazy")
+        eager = _run_tcl(_tcl(C3D + " " + flags + " -eagerTangent", view, ops), tmp_path, "eager")
+        assert len(lazy) == len(eager)
+        for i, (a, b) in enumerate(zip(lazy, eager)):
+>           assert a == b, "line %d differs (%s, %s):\nlazy  %s\neager %s" % (i, view, flags, a, b)
+E           AssertionError: line 6 differs (ThreeDimensional, ):
+E             lazy  K 33333.333333333336 8333.3333333333339 8333.3333333333339 0 0 0 8333.3333333333339 33333.333333333336 8333.3333333333339 0 0 0 8333.3333333333339 8333.3333333333339 33333.333333333336 0 0 0 0 0 0 12500 0 0 0 0 0 0 12500 0 0 0 0 0 0 12500
+E             eager K -210.79614081871313 -125.76216916158236 -138.91632554072015 -111.73300003089784 -35.225423861413702 -120.27099655706959 -240.21045119493155 96.431739420046625 -52.890257987100256 -100.63010068537376 -30.916234971461904 -108.1561241556827 -269.72145728476505 -64.068759894684803 60.827325647285932 -103.66835936560359 -32.095425211975552 -111.471304730406 -90.112615755879347 -70.970861537975395 -71.881974173884458 59.351714884386688 -3.600687713695887 -10.122989110639672 42.131896047946412 33.182223550713552 33.6082116606147 4.3376223261436824 70.312607124655401 4.7329746376401047 -82.734615999858306 -65.160099141172878 -65.996614133355024 -8.5178107602252009 -3.3058802347394511 59.334949790038337
+E           assert 'K 33333.3333...0 0 0 0 12500' == 'K -210.79614...4949790038337'
+E             
+E             - K -210.79614081871313 -125.76216916158236 -138.91632554072015 -111.73300003089784 -35.225423861413702 -120.27099655706959 -240.21045119493155 96.431739420046625 -52.890257987100256 -100.63010068537376 -30.916234971461904 -108.1561241556827 -269.72145728476505 -64.068759894684803 60.827325647285932 -103.66835936560359 -32.095425211975552 -111.471304730406 -90.112615755879347 -70.970861537975395 -71.881974173884458 59.351714884386688 -3.600687713695887 -10.122989110639672 42.131896047946412 33.182223550713552 33.6082116606147 4.3376223261436824 70.312607124655401 4.7329...
+E             
+E             ...Full output truncated (2 lines hidden), use '-vv' to show
+
+tests\test_wp260c2_lazy_tangent.py:155: AssertionError
+___ test_material_point_lazy_equals_eager[ThreeDimensional--implex-0.00015] ___
+
+view = 'ThreeDimensional', flags = '-implex', scale = 0.00015
+tmp_path = WindowsPath('C:/Users/nmora/AppData/Local/Temp/pytest-of-nmora/pytest-7540/test_material_point_lazy_equal2')
+
+    @pytest.mark.skipif(not _HAVE_EXE, reason="classic OpenSees exe not built")
+    @pytest.mark.parametrize("view,flags,scale", _MP_CASES)
+    def test_material_point_lazy_equals_eager(view, flags, scale, tmp_path):
+        ops = _sequence(zlib.crc32(("%s|%s|%g" % (view, flags, scale)).encode()), _ORDER[view], scale)
+        lazy = _run_tcl(_tcl(C3D + " " + flags, view, ops), tmp_path, "lazy")
+        eager = _run_tcl(_tcl(C3D + " " + flags + " -eagerTangent", view, ops), tmp_path, "eager")
+        assert len(lazy) == len(eager)
+        for i, (a, b) in enumerate(zip(lazy, eager)):
+>           assert a == b, "line %d differs (%s, %s):\nlazy  %s\neager %s" % (i, view, flags, a, b)
+E           AssertionError: line 5 differs (ThreeDimensional, -implex):
+E             lazy  K 33333.333333333336 8333.3333333333339 8333.3333333333339 0 0 0 8333.3333333333339 33333.333333333336 8333.3333333333339 0 0 0 8333.3333333333339 8333.3333333333339 33333.333333333336 0 0 0 0 0 0 12500 0 0 0 0 0 0 12500 0 0 0 0 0 0 12500
+E             eager K 33142.288242854331 8270.8444438835486 8291.251770999068 59.651591375210018 4.2146166698561922 -90.658784956264199 8183.8545441944643 32783.91599812088 8214.6745172871015 65.213276537559423 -42.092158766889739 -14.19545148418945 8209.9152298857061 8220.3278758628239 32786.122105308248 21.264943196444737 -35.538214110641604 -59.126192162715569 108.3615284116151 113.92321357396345 69.974880232849813 12349.0824034366 -46.064770938206415 -36.147827118805132 -20.257302066034718 -66.564077502781174 -60.010132846532692 -46.064770938206721 12302.351116742077 34.309664843123514 -145.3189278239864 -68.855594351911378 -113.7863350304369 -36.147827118805154 34.309664843124729 12344.516501685719
+E           assert 'K 33333.3333...0 0 0 0 12500' == 'K 33142.2882....516501685719'
+E             
+E             - K 33142.288242854331 8270.8444438835486 8291.251770999068 59.651591375210018 4.2146166698561922 -90.658784956264199 8183.8545441944643 32783.91599812088 8214.6745172871015 65.213276537559423 -42.092158766889739 -14.19545148418945 8209.9152298857061 8220.3278758628239 32786.122105308248 21.264943196444737 -35.538214110641604 -59.126192162715569 108.3615284116151 113.92321357396345 69.974880232849813 12349.0824034366 -46.064770938206415 -36.147827118805132 -20.257302066034718 -66.564077502781174 -60.010132846532692 -46.064770938206721 12302.351116742077 34.3096648431235...
+E             
+E             ...Full output truncated (2 lines hidden), use '-vv' to show
+
+tests\test_wp260c2_lazy_tangent.py:155: AssertionError
+__ test_material_point_lazy_equals_eager[ThreeDimensional--eta 0.05-0.0003] ___
+
+view = 'ThreeDimensional', flags = '-eta 0.05', scale = 0.0003
+tmp_path = WindowsPath('C:/Users/nmora/AppData/Local/Temp/pytest-of-nmora/pytest-7540/test_material_point_lazy_equal3')
+
+    @pytest.mark.skipif(not _HAVE_EXE, reason="classic OpenSees exe not built")
+    @pytest.mark.parametrize("view,flags,scale", _MP_CASES)
+    def test_material_point_lazy_equals_eager(view, flags, scale, tmp_path):
+        ops = _sequence(zlib.crc32(("%s|%s|%g" % (view, flags, scale)).encode()), _ORDER[view], scale)
+        lazy = _run_tcl(_tcl(C3D + " " + flags, view, ops), tmp_path, "lazy")
+        eager = _run_tcl(_tcl(C3D + " " + flags + " -eagerTangent", view, ops), tmp_path, "eager")
+        assert len(lazy) == len(eager)
+        for i, (a, b) in enumerate(zip(lazy, eager)):
+>           assert a == b, "line %d differs (%s, %s):\nlazy  %s\neager %s" % (i, view, flags, a, b)
+E           AssertionError: line 2 differs (ThreeDimensional, -eta 0.05):
+E             lazy  K 33333.333333333336 8333.3333333333339 8333.3333333333339 0 0 0 8333.3333333333339 33333.333333333336 8333.3333333333339 0 0 0 8333.3333333333339 8333.3333333333339 33333.333333333336 0 0 0 0 0 0 12500 0 0 0 0 0 0 12500 0 0 0 0 0 0 12500
+E             eager K 22041.352699880226 2401.7696757100089 8514.4054886336744 1962.7083666781307 -1072.1535569427479 -2646.679833023727 -976.6900133762415 -1124.9111572331121 -787.77800173321793 1866.7841960734443 -1258.2228635646375 238.3327031951992 7253.8387197254006 -137.91215964801955 17086.002255999705 1513.8028214739877 -1309.5412139097814 -2472.7429837563564 2760.3682856050727 2902.025316264725 2053.5051286294492 5139.9205300274507 -336.63221432950138 -561.06621883320508 -1625.8849242142633 -1992.2296121379604 -1689.9262813528694 -333.00858588747474 4901.525873219698 486.36083146848614 -4385.9352094651431 -3516.7077695926373 -4208.3747317557463 -207.44453770296977 248.77963020414632 6052.5898310436951
+E           assert 'K 33333.3333...0 0 0 0 12500' == 'K 22041.3526...5898310436951'
+E             
+E             - K 22041.352699880226 2401.7696757100089 8514.4054886336744 1962.7083666781307 -1072.1535569427479 -2646.679833023727 -976.6900133762415 -1124.9111572331121 -787.77800173321793 1866.7841960734443 -1258.2228635646375 238.3327031951992 7253.8387197254006 -137.91215964801955 17086.002255999705 1513.8028214739877 -1309.5412139097814 -2472.7429837563564 2760.3682856050727 2902.025316264725 2053.5051286294492 5139.9205300274507 -336.63221432950138 -561.06621883320508 -1625.8849242142633 -1992.2296121379604 -1689.9262813528694 -333.00858588747474 4901.525873219698 486.3608314...
+E             
+E             ...Full output truncated (2 lines hidden), use '-vv' to show
+
+tests\test_wp260c2_lazy_tangent.py:155: AssertionError
+_ test_material_point_lazy_equals_eager[ThreeDimensional--subIncr refuse-0.002] _
+
+view = 'ThreeDimensional', flags = '-subIncr refuse', scale = 0.002
+tmp_path = WindowsPath('C:/Users/nmora/AppData/Local/Temp/pytest-of-nmora/pytest-7540/test_material_point_lazy_equal4')
+
+    @pytest.mark.skipif(not _HAVE_EXE, reason="classic OpenSees exe not built")
+    @pytest.mark.parametrize("view,flags,scale", _MP_CASES)
+    def test_material_point_lazy_equals_eager(view, flags, scale, tmp_path):
+        ops = _sequence(zlib.crc32(("%s|%s|%g" % (view, flags, scale)).encode()), _ORDER[view], scale)
+        lazy = _run_tcl(_tcl(C3D + " " + flags, view, ops), tmp_path, "lazy")
+        eager = _run_tcl(_tcl(C3D + " " + flags + " -eagerTangent", view, ops), tmp_path, "eager")
+        assert len(lazy) == len(eager)
+        for i, (a, b) in enumerate(zip(lazy, eager)):
+>           assert a == b, "line %d differs (%s, %s):\nlazy  %s\neager %s" % (i, view, flags, a, b)
+E           AssertionError: line 4 differs (ThreeDimensional, -subIncr refuse):
+E             lazy  K 33333.333333333336 8333.3333333333339 8333.3333333333339 0 0 0 8333.3333333333339 33333.333333333336 8333.3333333333339 0 0 0 8333.3333333333339 8333.3333333333339 33333.333333333336 0 0 0 0 0 0 12500 0 0 0 0 0 0 12500 0 0 0 0 0 0 12500
+E             eager K 19822.934244734861 6791.3631922682562 6053.9260360112303 458.3203322282946 818.69918093417061 -1180.2210573037935 6749.5116474582519 19946.973537839505 5807.4665306125717 555.58006468700978 -1152.5662534762405 288.43896617134078 6383.9540953656478 6070.9331086525744 20101.654660068292 524.44322271397061 -521.48308301617374 -181.73953326542292 -146.09114364220011 135.57596385607314 31.5322668286558 7095.1996467994586 252.20560094599719 -187.901779912606 1067.6092918273393 -990.76614196181652 -230.43245620071599 90.935015890879896 5264.5674084145894 1373.1543280740823 -688.58661829319055 639.02432513036115 148.62432069006186 -58.651264611572898 1188.7469530345231 6221.986101515583
+E           assert 'K 33333.3333...0 0 0 0 12500' == 'K 19822.9342....986101515583'
+E             
+E             - K 19822.934244734861 6791.3631922682562 6053.9260360112303 458.3203322282946 818.69918093417061 -1180.2210573037935 6749.5116474582519 19946.973537839505 5807.4665306125717 555.58006468700978 -1152.5662534762405 288.43896617134078 6383.9540953656478 6070.9331086525744 20101.654660068292 524.44322271397061 -521.48308301617374 -181.73953326542292 -146.09114364220011 135.57596385607314 31.5322668286558 7095.1996467994586 252.20560094599719 -187.901779912606 1067.6092918273393 -990.76614196181652 -230.43245620071599 90.935015890879896 5264.5674084145894 1373.1543280740823...
+E             
+E             ...Full output truncated (2 lines hidden), use '-vv' to show
+
+tests\test_wp260c2_lazy_tangent.py:155: AssertionError
+_________ test_material_point_lazy_equals_eager[PlaneStrain--0.00015] _________
+
+view = 'PlaneStrain', flags = '', scale = 0.00015
+tmp_path = WindowsPath('C:/Users/nmora/AppData/Local/Temp/pytest-of-nmora/pytest-7540/test_material_point_lazy_equal5')
+
+    @pytest.mark.skipif(not _HAVE_EXE, reason="classic OpenSees exe not built")
+    @pytest.mark.parametrize("view,flags,scale", _MP_CASES)
+    def test_material_point_lazy_equals_eager(view, flags, scale, tmp_path):
+        ops = _sequence(zlib.crc32(("%s|%s|%g" % (view, flags, scale)).encode()), _ORDER[view], scale)
+        lazy = _run_tcl(_tcl(C3D + " " + flags, view, ops), tmp_path, "lazy")
+        eager = _run_tcl(_tcl(C3D + " " + flags + " -eagerTangent", view, ops), tmp_path, "eager")
+        assert len(lazy) == len(eager)
+        for i, (a, b) in enumerate(zip(lazy, eager)):
+>           assert a == b, "line %d differs (%s, %s):\nlazy  %s\neager %s" % (i, view, flags, a, b)
+E           AssertionError: line 2 differs (PlaneStrain, ):
+E             lazy  K 33333.333333333336 8333.3333333333339 0 8333.3333333333339 33333.333333333336 0 0 0 12500
+E             eager K 33333.333333333328 8333.3333333333321 0 8333.3333333333321 33333.333333333328 0 0 0 12499.999999999998
+E           assert 'K 33333.3333...6 0 0 0 12500' == 'K 33333.3333....999999999998'
+E             
+E             - K 33333.333333333328 8333.3333333333321 0 8333.3333333333321 33333.333333333328 0 0 0 12499.999999999998
+E             ?                   ^^                 ^^                   ^^                 ^^         ^^^^^^^^^^^^^^^^
+E             + K 33333.333333333336 8333.3333333333339 0 8333.3333333333339 33333.333333333336 0 0 0 12500
+E             ?                   ^^                 ^^                   ^^                 ^^         ^^^
+
+tests\test_wp260c2_lazy_tangent.py:155: AssertionError
+_________ test_material_point_lazy_equals_eager[PlaneStrain--0.0012] __________
+
+view = 'PlaneStrain', flags = '', scale = 0.0012
+tmp_path = WindowsPath('C:/Users/nmora/AppData/Local/Temp/pytest-of-nmora/pytest-7540/test_material_point_lazy_equal6')
+
+    @pytest.mark.skipif(not _HAVE_EXE, reason="classic OpenSees exe not built")
+    @pytest.mark.parametrize("view,flags,scale", _MP_CASES)
+    def test_material_point_lazy_equals_eager(view, flags, scale, tmp_path):
+        ops = _sequence(zlib.crc32(("%s|%s|%g" % (view, flags, scale)).encode()), _ORDER[view], scale)
+        lazy = _run_tcl(_tcl(C3D + " " + flags, view, ops), tmp_path, "lazy")
+        eager = _run_tcl(_tcl(C3D + " " + flags + " -eagerTangent", view, ops), tmp_path, "eager")
+        assert len(lazy) == len(eager)
+        for i, (a, b) in enumerate(zip(lazy, eager)):
+>           assert a == b, "line %d differs (%s, %s):\nlazy  %s\neager %s" % (i, view, flags, a, b)
+E           AssertionError: line 4 differs (PlaneStrain, ):
+E             lazy  K 33333.333333333336 8333.3333333333339 0 8333.3333333333339 33333.333333333336 0 0 0 12500
+E             eager K -186.46959263746112 -312.83865302708659 216.53480832746664 -50.177953128999661 1089.1918282705674 323.03279004909461 356.43915399330439 462.93713571493259 323.174457234334
+E           assert 'K 33333.3333...6 0 0 0 12500' == 'K -186.46959....174457234334'
+E             
+E             - K -186.46959263746112 -312.83865302708659 216.53480832746664 -50.177953128999661 1089.1918282705674 323.03279004909461 356.43915399330439 462.93713571493259 323.174457234334
+E             + K 33333.333333333336 8333.3333333333339 0 8333.3333333333339 33333.333333333336 0 0 0 12500
+
+tests\test_wp260c2_lazy_tangent.py:155: AssertionError
+_____ test_material_point_lazy_equals_eager[PlaneStrain--implex-0.00015] ______
+
+view = 'PlaneStrain', flags = '-implex', scale = 0.00015
+tmp_path = WindowsPath('C:/Users/nmora/AppData/Local/Temp/pytest-of-nmora/pytest-7540/test_material_point_lazy_equal7')
+
+    @pytest.mark.skipif(not _HAVE_EXE, reason="classic OpenSees exe not built")
+    @pytest.mark.parametrize("view,flags,scale", _MP_CASES)
+    def test_material_point_lazy_equals_eager(view, flags, scale, tmp_path):
+        ops = _sequence(zlib.crc32(("%s|%s|%g" % (view, flags, scale)).encode()), _ORDER[view], scale)
+        lazy = _run_tcl(_tcl(C3D + " " + flags, view, ops), tmp_path, "lazy")
+        eager = _run_tcl(_tcl(C3D + " " + flags + " -eagerTangent", view, ops), tmp_path, "eager")
+        assert len(lazy) == len(eager)
+        for i, (a, b) in enumerate(zip(lazy, eager)):
+>           assert a == b, "line %d differs (%s, %s):\nlazy  %s\neager %s" % (i, view, flags, a, b)
+E           AssertionError: line 5 differs (PlaneStrain, -implex):
+E             lazy  K 33333.333333333336 8333.3333333333339 0 8333.3333333333339 33333.333333333336 0 0 0 12500
+E             eager K 33333.333333333328 8333.3333333333303 0 8333.3333333333303 33333.333333333328 0 8.6736173798840355e-14 -8.6736173798840355e-14 12499.999999999996
+E           assert 'K 33333.3333...6 0 0 0 12500' == 'K 33333.3333....999999999996'
+E             
+E             - K 33333.333333333328 8333.3333333333303 0 8333.3333333333303 33333.333333333328 0 8.6736173798840355e-14 -8.6736173798840355e-14 12499.999999999996
+E             + K 33333.333333333336 8333.3333333333339 0 8333.3333333333339 33333.333333333336 0 0 0 12500
+
+tests\test_wp260c2_lazy_tangent.py:155: AssertionError
+_____ test_material_point_lazy_equals_eager[PlaneStrain--eta 0.05-0.0003] _____
+
+view = 'PlaneStrain', flags = '-eta 0.05', scale = 0.0003
+tmp_path = WindowsPath('C:/Users/nmora/AppData/Local/Temp/pytest-of-nmora/pytest-7540/test_material_point_lazy_equal8')
+
+    @pytest.mark.skipif(not _HAVE_EXE, reason="classic OpenSees exe not built")
+    @pytest.mark.parametrize("view,flags,scale", _MP_CASES)
+    def test_material_point_lazy_equals_eager(view, flags, scale, tmp_path):
+        ops = _sequence(zlib.crc32(("%s|%s|%g" % (view, flags, scale)).encode()), _ORDER[view], scale)
+        lazy = _run_tcl(_tcl(C3D + " " + flags, view, ops), tmp_path, "lazy")
+        eager = _run_tcl(_tcl(C3D + " " + flags + " -eagerTangent", view, ops), tmp_path, "eager")
+        assert len(lazy) == len(eager)
+        for i, (a, b) in enumerate(zip(lazy, eager)):
+>           assert a == b, "line %d differs (%s, %s):\nlazy  %s\neager %s" % (i, view, flags, a, b)
+E           AssertionError: line 2 differs (PlaneStrain, -eta 0.05):
+E             lazy  K 33333.333333333336 8333.3333333333339 0 8333.3333333333339 33333.333333333336 0 0 0 12500
+E             eager K 33333.333333333336 8333.3333333333339 0 8333.3333333333339 33333.333333333336 0 4.3368086899420177e-14 -4.3368086899420177e-14 12499.999999999998
+E           assert 'K 33333.3333...6 0 0 0 12500' == 'K 33333.3333....999999999998'
+E             
+E             Skipping 72 identical leading characters in diff, use -v to show
+E             - 3333336 0 4.3368086899420177e-14 -4.3368086899420177e-14 12499.999999999998
+E             + 3333336 0 0 0 12500
+
+tests\test_wp260c2_lazy_tangent.py:155: AssertionError
+__ test_material_point_lazy_equals_eager[PlaneStrain--subIncr refuse-0.002] ___
+
+view = 'PlaneStrain', flags = '-subIncr refuse', scale = 0.002
+tmp_path = WindowsPath('C:/Users/nmora/AppData/Local/Temp/pytest-of-nmora/pytest-7540/test_material_point_lazy_equal9')
+
+    @pytest.mark.skipif(not _HAVE_EXE, reason="classic OpenSees exe not built")
+    @pytest.mark.parametrize("view,flags,scale", _MP_CASES)
+    def test_material_point_lazy_equals_eager(view, flags, scale, tmp_path):
+        ops = _sequence(zlib.crc32(("%s|%s|%g" % (view, flags, scale)).encode()), _ORDER[view], scale)
+        lazy = _run_tcl(_tcl(C3D + " " + flags, view, ops), tmp_path, "lazy")
+        eager = _run_tcl(_tcl(C3D + " " + flags + " -eagerTangent", view, ops), tmp_path, "eager")
+        assert len(lazy) == len(eager)
+        for i, (a, b) in enumerate(zip(lazy, eager)):
+>           assert a == b, "line %d differs (%s, %s):\nlazy  %s\neager %s" % (i, view, flags, a, b)
+E           AssertionError: line 4 differs (PlaneStrain, -subIncr refuse):
+E             lazy  K 33333.333333333336 8333.3333333333339 0 8333.3333333333339 33333.333333333336 0 0 0 12500
+E             eager K 15681.122006267409 6198.8047083591537 132.96246002626512 5031.5538561792637 10079.98960543322 -2780.9079951481813 -564.12803471982704 -3477.998489894273 3112.2947561700134
+E           assert 'K 33333.3333...6 0 0 0 12500' == 'K 15681.1220...2947561700134'
+E             
+E             - K 15681.122006267409 6198.8047083591537 132.96246002626512 5031.5538561792637 10079.98960543322 -2780.9079951481813 -564.12803471982704 -3477.998489894273 3112.2947561700134
+E             + K 33333.333333333336 8333.3333333333339 0 8333.3333333333339 33333.333333333336 0 0 0 12500
+
+tests\test_wp260c2_lazy_tangent.py:155: AssertionError
+______________ test_fe_lazy_equals_eager[brick3d/newton/default] ______________
+
+key = 'brick3d/newton/default'
+
+    @pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
+    @pytest.mark.parametrize("key", _FE_LAZY)
+    def test_fe_lazy_equals_eager(key):
+        lazy = gb.run_case(_DIST_BIN, key)
+        eager = gb.run_case(_DIST_BIN, key, ["-eagerTangent"])
+>       assert gb.diff(eager, lazy) == "", (key, gb.diff(eager, lazy))
+E       AssertionError: ('brick3d/newton/default', 'step 0: displacements differ (rc 0 vs 0)')
+E       assert 'step 0: disp...r (rc 0 vs 0)' == ''
+E         
+E         + step 0: displacements differ (rc 0 vs 0)
+
+tests\test_wp260c2_lazy_tangent.py:219: AssertionError
+____________ test_fe_lazy_equals_eager[brick3d/modnewton/default] _____________
+
+key = 'brick3d/modnewton/default'
+
+    @pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
+    @pytest.mark.parametrize("key", _FE_LAZY)
+    def test_fe_lazy_equals_eager(key):
+        lazy = gb.run_case(_DIST_BIN, key)
+        eager = gb.run_case(_DIST_BIN, key, ["-eagerTangent"])
+>       assert gb.diff(eager, lazy) == "", (key, gb.diff(eager, lazy))
+E       AssertionError: ('brick3d/modnewton/default', 'step 0: displacements differ (rc 0 vs 0)')
+E       assert 'step 0: disp...r (rc 0 vs 0)' == ''
+E         
+E         + step 0: displacements differ (rc 0 vs 0)
+
+tests\test_wp260c2_lazy_tangent.py:219: AssertionError
+_____________ test_fe_lazy_equals_eager[lbrick3d/krylov/default] ______________
+
+key = 'lbrick3d/krylov/default'
+
+    @pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
+    @pytest.mark.parametrize("key", _FE_LAZY)
+    def test_fe_lazy_equals_eager(key):
+        lazy = gb.run_case(_DIST_BIN, key)
+        eager = gb.run_case(_DIST_BIN, key, ["-eagerTangent"])
+>       assert gb.diff(eager, lazy) == "", (key, gb.diff(eager, lazy))
+E       AssertionError: ('lbrick3d/krylov/default', 'step 0: displacements differ (rc 0 vs 0)')
+E       assert 'step 0: disp...r (rc 0 vs 0)' == ''
+E         
+E         + step 0: displacements differ (rc 0 vs 0)
+
+tests\test_wp260c2_lazy_tangent.py:219: AssertionError
+_____________ test_fe_lazy_equals_eager[lbrickstd/newton/default] _____________
+
+key = 'lbrickstd/newton/default'
+
+    @pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
+    @pytest.mark.parametrize("key", _FE_LAZY)
+    def test_fe_lazy_equals_eager(key):
+        lazy = gb.run_case(_DIST_BIN, key)
+        eager = gb.run_case(_DIST_BIN, key, ["-eagerTangent"])
+>       assert gb.diff(eager, lazy) == "", (key, gb.diff(eager, lazy))
+E       AssertionError: ('lbrickstd/newton/default', 'step 0: displacements differ (rc 0 vs 0)')
+E       assert 'step 0: disp...r (rc 0 vs 0)' == ''
+E         
+E         + step 0: displacements differ (rc 0 vs 0)
+
+tests\test_wp260c2_lazy_tangent.py:219: AssertionError
+_____________ test_fe_lazy_equals_eager[brick3dc/krylov/default] ______________
+
+key = 'brick3dc/krylov/default'
+
+    @pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
+    @pytest.mark.parametrize("key", _FE_LAZY)
+    def test_fe_lazy_equals_eager(key):
+        lazy = gb.run_case(_DIST_BIN, key)
+        eager = gb.run_case(_DIST_BIN, key, ["-eagerTangent"])
+>       assert gb.diff(eager, lazy) == "", (key, gb.diff(eager, lazy))
+E       AssertionError: ('brick3dc/krylov/default', 'step 0: displacements differ (rc 0 vs 0)')
+E       assert 'step 0: disp...r (rc 0 vs 0)' == ''
+E         
+E         + step 0: displacements differ (rc 0 vs 0)
+
+tests\test_wp260c2_lazy_tangent.py:219: AssertionError
+_____________ test_fe_lazy_equals_eager[brick3dcr/newton/refuse] ______________
+
+key = 'brick3dcr/newton/refuse'
+
+    @pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
+    @pytest.mark.parametrize("key", _FE_LAZY)
+    def test_fe_lazy_equals_eager(key):
+        lazy = gb.run_case(_DIST_BIN, key)
+        eager = gb.run_case(_DIST_BIN, key, ["-eagerTangent"])
+>       assert gb.diff(eager, lazy) == "", (key, gb.diff(eager, lazy))
+E       AssertionError: ('brick3dcr/newton/refuse', 'step 0: load factor differ (rc 0 vs 0)')
+E       assert 'step 0: load...r (rc 0 vs 0)' == ''
+E         
+E         + step 0: load factor differ (rc 0 vs 0)
+
+tests\test_wp260c2_lazy_tangent.py:219: AssertionError
+_______________ test_fe_lazy_equals_eager[apex/newton/default] ________________
+
+key = 'apex/newton/default'
+
+    @pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
+    @pytest.mark.parametrize("key", _FE_LAZY)
+    def test_fe_lazy_equals_eager(key):
+        lazy = gb.run_case(_DIST_BIN, key)
+        eager = gb.run_case(_DIST_BIN, key, ["-eagerTangent"])
+>       assert gb.diff(eager, lazy) == "", (key, gb.diff(eager, lazy))
+E       AssertionError: ('apex/newton/default', 'step 0: displacements differ (rc 0 vs 0)')
+E       assert 'step 0: disp...r (rc 0 vs 0)' == ''
+E         
+E         + step 0: displacements differ (rc 0 vs 0)
+
+tests\test_wp260c2_lazy_tangent.py:219: AssertionError
+________________ test_fe_lazy_equals_eager[pe/krylov/default] _________________
+
+key = 'pe/krylov/default'
+
+    @pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
+    @pytest.mark.parametrize("key", _FE_LAZY)
+    def test_fe_lazy_equals_eager(key):
+        lazy = gb.run_case(_DIST_BIN, key)
+        eager = gb.run_case(_DIST_BIN, key, ["-eagerTangent"])
+>       assert gb.diff(eager, lazy) == "", (key, gb.diff(eager, lazy))
+E       AssertionError: ('pe/krylov/default', 'step 0: displacements differ (rc 0 vs 0)')
+E       assert 'step 0: disp...r (rc 0 vs 0)' == ''
+E         
+E         + step 0: displacements differ (rc 0 vs 0)
+
+tests\test_wp260c2_lazy_tangent.py:219: AssertionError
+________________ test_fe_lazy_equals_eager[brick3d/newton/eta] ________________
+
+key = 'brick3d/newton/eta'
+
+    @pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
+    @pytest.mark.parametrize("key", _FE_LAZY)
+    def test_fe_lazy_equals_eager(key):
+        lazy = gb.run_case(_DIST_BIN, key)
+        eager = gb.run_case(_DIST_BIN, key, ["-eagerTangent"])
+>       assert gb.diff(eager, lazy) == "", (key, gb.diff(eager, lazy))
+E       AssertionError: ('brick3d/newton/eta', 'step 0: displacements differ (rc 0 vs 0)')
+E       assert 'step 0: disp...r (rc 0 vs 0)' == ''
+E         
+E         + step 0: displacements differ (rc 0 vs 0)
+
+tests\test_wp260c2_lazy_tangent.py:219: AssertionError
+______________ test_fe_lazy_equals_eager[brick3d/krylov/implex] _______________
+
+key = 'brick3d/krylov/implex'
+
+    @pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
+    @pytest.mark.parametrize("key", _FE_LAZY)
+    def test_fe_lazy_equals_eager(key):
+        lazy = gb.run_case(_DIST_BIN, key)
+        eager = gb.run_case(_DIST_BIN, key, ["-eagerTangent"])
+>       assert gb.diff(eager, lazy) == "", (key, gb.diff(eager, lazy))
+E       AssertionError: ('brick3d/krylov/implex', 'step 0: displacements differ (rc 0 vs 0)')
+E       assert 'step 0: disp...r (rc 0 vs 0)' == ''
+E         
+E         + step 0: displacements differ (rc 0 vs 0)
+
+tests\test_wp260c2_lazy_tangent.py:219: AssertionError
+________________ test_fe_lazy_equals_eager[d1b/krylov/default] ________________
+
+key = 'd1b/krylov/default'
+
+    @pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
+    @pytest.mark.parametrize("key", _FE_LAZY)
+    def test_fe_lazy_equals_eager(key):
+        lazy = gb.run_case(_DIST_BIN, key)
+        eager = gb.run_case(_DIST_BIN, key, ["-eagerTangent"])
+>       assert gb.diff(eager, lazy) == "", (key, gb.diff(eager, lazy))
+E       AssertionError: ('d1b/krylov/default', 'step 0: load factor differ (rc 0 vs 0)')
+E       assert 'step 0: load...r (rc 0 vs 0)' == ''
+E         
+E         + step 0: load factor differ (rc 0 vs 0)
+
+tests\test_wp260c2_lazy_tangent.py:219: AssertionError
+=========================== short test summary info ===========================
+FAILED tests\test_wp260c2_lazy_tangent.py::test_material_point_lazy_equals_eager[ThreeDimensional--0.00015]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_material_point_lazy_equals_eager[ThreeDimensional--0.0012]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_material_point_lazy_equals_eager[ThreeDimensional--implex-0.00015]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_material_point_lazy_equals_eager[ThreeDimensional--eta 0.05-0.0003]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_material_point_lazy_equals_eager[ThreeDimensional--subIncr refuse-0.002]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_material_point_lazy_equals_eager[PlaneStrain--0.00015]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_material_point_lazy_equals_eager[PlaneStrain--0.0012]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_material_point_lazy_equals_eager[PlaneStrain--implex-0.00015]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_material_point_lazy_equals_eager[PlaneStrain--eta 0.05-0.0003]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_material_point_lazy_equals_eager[PlaneStrain--subIncr refuse-0.002]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_fe_lazy_equals_eager[brick3d/newton/default]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_fe_lazy_equals_eager[brick3d/modnewton/default]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_fe_lazy_equals_eager[lbrick3d/krylov/default]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_fe_lazy_equals_eager[lbrickstd/newton/default]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_fe_lazy_equals_eager[brick3dc/krylov/default]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_fe_lazy_equals_eager[brick3dcr/newton/refuse]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_fe_lazy_equals_eager[apex/newton/default]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_fe_lazy_equals_eager[pe/krylov/default]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_fe_lazy_equals_eager[brick3d/newton/eta]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_fe_lazy_equals_eager[brick3d/krylov/implex]
+FAILED tests\test_wp260c2_lazy_tangent.py::test_fe_lazy_equals_eager[d1b/krylov/default]
+21 failed, 17 passed, 20 deselected in 68.10s (0:01:08)

@@ -40,3 +40,15 @@ by 20-26 % (`QTR0V` lines; xfail `test_qtr_zero_limit_virgin`).
 - Pre-existing.
 - It costs only the first Newton iteration of an isotropic consolidation from a virgin state.
 - Issue #1201.
+
+#### Follow-up (WP-285)
+
+The virgin scope above (issue 1201) is fixed by WP-285 G15, along the direction the kernel's q = 0
+convention names. At a gamma_p-virgin state (committed gamma_p <= 1e-12) the isotropic branch now
+builds its deviatoric block from the shear+cap one-sided limit, 1/r_sc = 1/r_cap + 3 Ge c_hyp0
+Theta_sig / (s c_gam), in the TANGENT only (the stress keeps sens[1][1], so stress, history and
+regime are bit-identical). Along TXC (x = +1) it equals the dual at q_tr = 6.5e-5 to 1.4e-7 (was
+9.6e-2) and a one-sided FD2 to 4.4e-10 (`QTR0VT` lines); every other tested direction is closer than
+the cap-only tangent (`QTR0VD`). The rule of this entry still holds unchanged (gamma_p > 0: the cap
+limit is right, the QTR0 legs still pass at 1.4e-8). The `QTR0V` xfail along shear 12 stays: no
+isotropic tangent can pass it (quirk `WP-285-hs-isotropic-tangent-is-a-directional-limit`).

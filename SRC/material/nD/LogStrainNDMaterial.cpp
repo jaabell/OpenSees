@@ -248,9 +248,30 @@ const Matrix &LogStrainNDMaterial::getInitialTangent(void)
 // =========================================================================== //
 int LogStrainNDMaterial::commitState(void)
 {
+  // Ladruno WP-289 (#1257, ADR-31 §4.4 R3): commit the inner first, then recover the committed elastic strain from the
+  // stress the inner declares elastic (getElasticStrainStress: LadrunoConcrete3D's committed EFFECTIVE stress), when it
+  // provides one: eps_e = C_e : sigma_eff keeps the plastic-inner invariant eps_p,inner = eps_feed - eps_e exact for a
+  // damage material, whose nominal stress (C_e : tau above) shrinks eps_e by the damage, and under IMPL-EX is the explicit
+  // extrapolation, not the return. Its implicit return exists only after the inner's commit (ADR-288 D1). An inner that
+  // does not provide one keeps the trial's C_e : tau (bit-identical for elastic and elastoplastic inner materials).
+  const int rc = theMaterial->commitState();
+  if (rc == 0) {
+    static Vector sE(6);
+    if (theMaterial->getElasticStrainStress(sE) == 0) {
+      static Matrix Ce(6, 6);
+      Matrix D0(theMaterial->getInitialTangent());
+      if (D0.Invert(Ce) == 0) {
+        static Vector epsE(6);
+        epsE.addMatrixVector(0.0, Ce, sE, 1.0);      // εᵉ_{n+1} = Cᵉ σ_eff (eng. Voigt)
+        double epsE6[6];
+        for (int k = 0; k < 6; k++) epsE6[k] = epsE(k);
+        be_from_hencky_voigt(epsE6, Be_trialUpd);
+      }
+    }
+  }
   for (int i = 0; i < 9; i++) { Fn[i] = Ftrial9[i]; Be_n[i] = Be_trialUpd[i]; }
   for (int k = 0; k < 6; k++) epsFeed_n[k] = epsFeedTrial[k];   // protocol state
-  return theMaterial->commitState();
+  return rc;
 }
 
 int LogStrainNDMaterial::revertToLastCommit(void)
@@ -390,6 +411,8 @@ Response *LogStrainNDMaterial::setResponse(const char **argv, int argc, OPS_Stre
     if (strcmp(argv[0], "strain")  == 0 || strcmp(argv[0], "strains")  == 0)
       return new MaterialResponse(this, 2, henckyStrain);   // Hencky εᵉᵗʳ (6)
 
+    if (strcmp(argv[0], "elasticLeftCauchyGreen") == 0 || strcmp(argv[0], "be") == 0)   // Ladruno WP-289: committed bᵉ (row-major 3x3)
+      return new MaterialResponse(this, 4, Vector(9));
     if (strcmp(argv[0], "tangent") == 0)
       return new MaterialResponse(this, 3, aTangent);       // spatial c (6×6)
   }
@@ -402,6 +425,7 @@ int LogStrainNDMaterial::getResponse(int responseID, Information &matInfo)
   case 1: return matInfo.setVector(sigmaCauchy);
   case 2: return matInfo.setVector(henckyStrain);
   case 3: return matInfo.setMatrix(aTangent);
+  case 4: { static Vector be(9); for (int i = 0; i < 9; i++) be(i) = Be_n[i]; return matInfo.setVector(be); }
   default: return theMaterial->getResponse(responseID, matInfo);
   }
 }

@@ -1,0 +1,26 @@
+OK     brick3d/krylov/implexCommit          vs brick3d/krylov/implex          [substeps] 
+DIFF   brick3d/modnewton/implexCommit       vs brick3d/modnewton/implex       [substeps,stepFailed] Gauss-point damage differs at 48 points
+DIFF   brick3d/newton/implexCommit          vs brick3d/newton/implex          [substeps,stepFailed] Gauss-point damage differs at 48 points
+OK     lbrick3d/krylov/implexCommit         vs lbrick3d/krylov/implex         [substeps] 
+DIFF   lbrick3d/modnewton/implexCommit      vs lbrick3d/modnewton/implex      [substeps,stepFailed] Gauss-point damage differs at 44 points
+OK     lbrick3d/newton/implexCommit         vs lbrick3d/newton/implex         [substeps] 
+OK     ps/krylov/implexCommit               vs ps/krylov/implex               [substeps] 
+DIFF   ps/modnewton/implexCommit            vs ps/modnewton/implex            [substeps,stepFailed] Gauss-point damage differs at 18 points
+DIFF   ps/newton/implexCommit               vs ps/newton/implex               [substeps,stepFailed] Gauss-point damage differs at 18 points
+OK     shell/krylov/implexCommit            vs shell/krylov/implex            [cracked,substeps] 
+DIFF   shell/modnewton/implexCommit         vs shell/modnewton/implex         [substeps,stepFailed] Gauss-point damage differs at 48 points
+DIFF   shell/newton/implexCommit            vs shell/newton/implex            [substeps,stepFailed] Gauss-point damage differs at 48 points
+compared 12 cases, 7 differ; branches crossed: {'cracked': True, 'dead': False, 'crushed': False, 'compDamage': False, 'substeps': True, 'returnFailures': False, 'stepFailed': True}
+-implexCommit (5b562c4bc) vs -implex (d2147da83), ignoring CALL_COUNTERS + damage + kappaP (implicit-history readouts of a never-committed trial):
+brick3d/krylov/implexCommit        OK | steps [0, 0, 0, 0, 0, 0, 0, 0]
+brick3d/modnewton/implexCommit     OK | steps [0, 0, 0, 0, 0, 0, 0, -3]
+brick3d/newton/implexCommit        OK | steps [0, 0, 0, 0, 0, 0, 0, -3]
+lbrick3d/krylov/implexCommit       OK | steps [0, 0, 0, 0, 0, 0, 0, 0]
+lbrick3d/modnewton/implexCommit    OK | steps [0, 0, 0, 0, 0, 0, 0, -3]
+lbrick3d/newton/implexCommit       OK | steps [0, 0, 0, 0, 0, 0, 0, 0]
+ps/krylov/implexCommit             OK | steps [0, 0, 0, 0, 0, 0, 0, 0]
+ps/modnewton/implexCommit          OK | steps [0, 0, 0, 0, 0, 0, 0, -3]
+ps/newton/implexCommit             OK | steps [0, 0, 0, 0, 0, 0, 0, -3]
+shell/krylov/implexCommit          OK | steps [0, 0, 0, 0, 0, 0, 0, 0]
+shell/modnewton/implexCommit       OK | steps [0, 0, 0, 0, 0, 0, -3, -3]
+shell/newton/implexCommit          OK | steps [0, 0, 0, 0, 0, 0, -3, -3]

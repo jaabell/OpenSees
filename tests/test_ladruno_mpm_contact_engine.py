@@ -214,6 +214,18 @@ def test_mode_a_refuses_a_row():
             " (ADR 232 §9; 232m K1)") in out, out[-2000:]
 
 
+def test_matrix_free_refuses_a_row():
+    """WP-298's matrix-free driver skips admitAnalysis; it must refuse a row too (C9')."""
+    cmds = blocks()
+    cmds.insert(4, ("mpm", ["mode", "implicit", "-matrixFree"]))
+    cmds += [("mpm", ["solver", "matrixFree", "-tol", 1.0e-10, "-newmark", 0.5, 0.25]),
+             ("mpm", ["analyze", 1, 1.0e-3])]
+    out, steps = _child(cmds)
+    assert steps[len(cmds) - 1][0] == "EXC", out[-2000:]
+    assert ("`mpm contact` is mode F only: implicit contact is decided with phase 8's seam"
+            " (ADR 232 §9; 232m K1)") in out, out[-2000:]
+
+
 def _refused_step(cmds, tag):
     """The bodies share nodes from the start, so every step is refused: the error line carries
     the K6 / K6a text and the step index, the particles keep their state, and the tallies are a

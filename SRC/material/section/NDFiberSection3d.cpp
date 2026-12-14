@@ -458,9 +458,9 @@ NDFiberSection3d::setTrialSectionDeformation (const Vector &deforms)
   double d4 = deforms(4);
   double d5 = deforms(5);
 
-  static double yLocs[10000];
-  static double zLocs[10000];
-  static double fiberArea[10000];
+  static double yLocs[10000]; // ladruno-lint: thread-ok stock body, overridden by LadrunoNDFiberSection3d (WP-260f)
+  static double zLocs[10000]; // ladruno-lint: thread-ok stock body, overridden by LadrunoNDFiberSection3d (WP-260f)
+  static double fiberArea[10000]; // ladruno-lint: thread-ok stock body, overridden by LadrunoNDFiberSection3d (WP-260f)
 
   if (sectionIntegr != 0) {
     sectionIntegr->getFiberLocations(numFibers, yLocs, zLocs);
@@ -474,7 +474,7 @@ NDFiberSection3d::setTrialSectionDeformation (const Vector &deforms)
     }
   }
   
-  static Vector eps(3);
+  static Vector eps(3); // ladruno-lint: thread-ok stock body, overridden by LadrunoNDFiberSection3d (WP-260f)
 
   double rootAlpha = 1.0;
   if (alpha != 1.0)
@@ -601,13 +601,13 @@ NDFiberSection3d::getSectionDeformation(void)
 const Matrix&
 NDFiberSection3d::getInitialTangent(void)
 {
-  static double kInitial[36];
-  static Matrix ki(kInitial, 6, 6);
+  static double kInitial[36]; // ladruno-lint: thread-ok stock body, overridden by LadrunoNDFiberSection3d (WP-260f)
+  static Matrix ki(kInitial, 6, 6); // ladruno-lint: thread-ok stock body, overridden by LadrunoNDFiberSection3d (WP-260f)
   ki.Zero();
 
-  static double yLocs[10000];
-  static double zLocs[10000];
-  static double fiberArea[10000];
+  static double yLocs[10000]; // ladruno-lint: thread-ok stock body, overridden by LadrunoNDFiberSection3d (WP-260f)
+  static double zLocs[10000]; // ladruno-lint: thread-ok stock body, overridden by LadrunoNDFiberSection3d (WP-260f)
+  static double fiberArea[10000]; // ladruno-lint: thread-ok stock body, overridden by LadrunoNDFiberSection3d (WP-260f)
 
   if (sectionIntegr != 0) {
     sectionIntegr->getFiberLocations(numFibers, yLocs, zLocs);
@@ -820,9 +820,9 @@ NDFiberSection3d::revertToLastCommit(void)
   ks->Zero();
   s->Zero();
   
-  static double yLocs[10000];
-  static double zLocs[10000];
-  static double fiberArea[10000];
+  static double yLocs[10000]; // ladruno-lint: thread-ok stock body, overridden by LadrunoNDFiberSection3d (WP-260f)
+  static double zLocs[10000]; // ladruno-lint: thread-ok stock body, overridden by LadrunoNDFiberSection3d (WP-260f)
+  static double fiberArea[10000]; // ladruno-lint: thread-ok stock body, overridden by LadrunoNDFiberSection3d (WP-260f)
 
   if (sectionIntegr != 0) {
     sectionIntegr->getFiberLocations(numFibers, yLocs, zLocs);
@@ -959,9 +959,9 @@ NDFiberSection3d::revertToStart(void)
   ks->Zero();
   s->Zero();
   
-  static double yLocs[10000];
-  static double zLocs[10000];
-  static double fiberArea[10000];
+  static double yLocs[10000]; // ladruno-lint: thread-ok stock body, overridden by LadrunoNDFiberSection3d (WP-260f)
+  static double zLocs[10000]; // ladruno-lint: thread-ok stock body, overridden by LadrunoNDFiberSection3d (WP-260f)
+  static double fiberArea[10000]; // ladruno-lint: thread-ok stock body, overridden by LadrunoNDFiberSection3d (WP-260f)
 
   if (sectionIntegr != 0) {
     sectionIntegr->getFiberLocations(numFibers, yLocs, zLocs);

@@ -45,6 +45,7 @@
 #define LadrunoContactProjection_h
 
 #include <cmath>
+#include <vector>   // #1227 resolveOwner3D
 #include "LadrunoContactNormalField.h"   // ADR-63 #4a: smoothNormal() blend for evalSegmentSmooth()
 
 namespace LadrunoContactProjection {
@@ -351,6 +352,107 @@ inline bool evalSegmentSmooth(int nps, const double X[4][3], const double xs[3],
         if (-gap > edgeGapFrac * h) return false;    // large penetration on a shared edge ⇒ neighbour owns it
     }
     return true;                                     // penetrating, in-bounds, owned
+}
+
+// ------------------------------------------- #1227: 3D faceted NTS ordered ownership
+// The 3D NTS handler builds one stateless adapter per (slave, candidate facet). Before #1227 each
+// adapter gated itself on its OWN in-bounds test (1e-9 parametric slack) and nothing coordinated the
+// adapters of one slave, so a slave on a facet edge/vertex was claimed by 0..k facets depending on
+// deformed-geometry roundoff -- a concave dish claimed it k times, a convex swing 0 times, and the
+// count flipped iteration to iteration (Newton 2-cycle with a fixed geometric active set; #1225/#1227).
+// A slave on the free boundary of a lone facet dropped out on roundoff the same way.
+//
+// resolveOwner3D picks EXACTLY ONE owner per slave from its candidate set (the 3D port of the ADR-85
+// 2D ordered-ownership contract, segment2DActive / NTS2D_ENDCAP_REACH_TOL):
+//   * eligible: an IN-BOUNDS projection, or an OUT-OF-BOUNDS one whose clamped footpoint lies within
+//     NTS3D_CAP_REACH_TOL*lref (in the facet plane) of the unclamped one -- the END-CAP, which
+//     extends the facet flat past its edge, so gap and force are C0 across the boundary;
+//   * owner = the eligible facet with the NEAREST closest point (in-bounds: |gap|; cap: distance to
+//     the clamped footpoint). Nearest-first, not 2D's lowest-index-first: on a sharp convex ridge a
+//     slave penetrating facet A can project IN-BOUNDS onto neighbour B too, with a spurious gap
+//     proportional to its distance from the ridge (the ADR-63 P2.1 finding); lowest-index would hand
+//     B that spurious force. On coplanar facets (the #1227 cases) all eligible distances are equal and
+//     nearest-first reduces to the 2D rule exactly;
+//   * a distance tie (within NTS3D_OWNER_TIE_TOL*lref) goes to the COMMITTED owner when it is among
+//     the tied, else to the LOWEST global segment ordinal -- deterministic, and hysteretic so an
+//     exact tie cannot alternate between iterations.
+// lref is the surface-wide reference length (the median facet diagonal, reference coords) -- the
+// same stable, mesh-relative gauge role nts2dLref plays in 2D. Every adapter of one slave calls
+// this with the SAME inputs in the SAME order, so all of them agree on the owner.
+static const double NTS3D_CAP_REACH_TOL  = 5.0e-2;   // fraction of lref (the 2D end-cap value)
+static const double NTS3D_OWNER_TIE_TOL  = 1.0e-10;  // fraction of lref
+
+struct OwnerPick {
+    int    idx;        // index into the candidate list, -1 = no eligible facet
+    double xi, eta;    // footpoint parameters on the owner (CLAMPED for a cap)
+    bool   inBounds;   // false => the owner is an end-cap
+    double dist;       // closest-point distance to the owner footpoint
+};
+
+// X: m candidate facets, nps nodes each (row-major [m][nps][3] in a flat array); segIdx: their
+// global segment ordinals (for the tiebreak); committedSeg: the committed owner ordinal or -1.
+inline OwnerPick resolveOwner3D(int nps, int m, const double *X, const int *segIdx,
+                                const double xs[3], double lref, int committedSeg,
+                                double tolR = 1e-12, int maxIt = 10) {
+    OwnerPick best; best.idx = -1; best.xi = best.eta = 0.0; best.inBounds = false; best.dist = 0.0;
+    const double reach = NTS3D_CAP_REACH_TOL * lref;
+    const double tie   = NTS3D_OWNER_TIE_TOL * lref;
+    // pass 1: every candidate's footpoint + distance (eligible ones only)
+    double dmin = HUGE_VAL;
+    std::vector<OwnerPick> el;
+    el.reserve(m);
+    for (int c = 0; c < m; c++) {
+        double Xc[4][3];
+        for (int k = 0; k < nps; k++)
+            for (int d = 0; d < 3; d++) Xc[k][d] = X[((size_t)c * nps + k) * 3 + d];
+        double xi, eta;
+        int st = project(nps, Xc, xs, xi, eta, tolR, maxIt);
+        if (st < 0) continue;                                      // degenerate / no projection
+        double N[4], dNx[4], dNe[4], foot[3];
+        OwnerPick p; p.idx = c; p.inBounds = (st == 0);
+        if (!p.inBounds) {
+            double footU[3];
+            shape(nps, xi, eta, N, dNx, dNe); interp(nps, N, Xc, footU);
+            clampParam(nps, xi, eta);
+            shape(nps, xi, eta, N, dNx, dNe); interp(nps, N, Xc, foot);
+            double dd[3] = { footU[0]-foot[0], footU[1]-foot[1], footU[2]-foot[2] };
+            if (norm3(dd) > reach) continue;                       // past the cap's reach
+        } else {
+            shape(nps, xi, eta, N, dNx, dNe); interp(nps, N, Xc, foot);
+        }
+        double r[3] = { xs[0]-foot[0], xs[1]-foot[1], xs[2]-foot[2] };
+        p.xi = xi; p.eta = eta; p.dist = norm3(r);
+        el.push_back(p);
+        if (p.dist < dmin) dmin = p.dist;
+    }
+    if (el.empty()) return best;
+    // pass 2: among the tied-nearest, the committed owner, else the lowest segment ordinal
+    int pick = -1;
+    for (size_t i = 0; i < el.size(); i++) {
+        if (el[i].dist > dmin + tie) continue;
+        if (segIdx[el[i].idx] == committedSeg) { pick = (int)i; break; }
+        if (pick < 0 || segIdx[el[i].idx] < segIdx[el[pick].idx]) pick = (int)i;
+    }
+    return el[pick];
+}
+
+// Evaluate a pair AT a given footpoint (ξ, η) on facet X -- the owner's in-bounds projection or its
+// clamped cap footpoint. Faceted normal (normalOriented, refDir) unless nodalNorm != 0 (the ADR-63
+// smoothed field, falling back to the faceted normal on a degenerate blend). Returns false only when
+// no normal can be formed (degenerate facet / refDir ⟂ n); gap is signed (< 0 penetrating).
+inline bool evalAt(int nps, const double X[4][3], const double xs[3], double xi, double eta,
+                   const double refDir[3], const double (*nodalNorm)[3],
+                   double &gap, double n[3], double N[4]) {
+    double dNxi[4], dNeta[4], xbar[3];
+    shape(nps, xi, eta, N, dNxi, dNeta);
+    bool ok = false;
+    if (nodalNorm != 0)
+        ok = LadrunoContactNormalField::smoothNormal(nps, N, nodalNorm, n);
+    if (!ok && !normalOriented(nps, xi, eta, X, refDir, n)) return false;
+    interp(nps, N, X, xbar);
+    double d[3] = { xs[0]-xbar[0], xs[1]-xbar[1], xs[2]-xbar[2] };
+    gap = dot3(n, d);
+    return true;
 }
 
 // ------------------------------------------------ rich projection (mortar GP loop)

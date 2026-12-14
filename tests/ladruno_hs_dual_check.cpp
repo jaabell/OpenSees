@@ -21,7 +21,13 @@
 //   IMPLEX the IMPL-EX tangent (implex_predictor_3d_comp, the code LadrunoHS runs) with
 //         the dual derivative of the extrapolated map; also the pre-WP-268 tangent C_iso;
 //   MUT   break-the-gate mutants that must miss;
-//   BITID bit-identity legs (verbatim transcriptions of moved / restructured code).
+//   BITID bit-identity legs (verbatim transcriptions of moved / restructured code);
+//   QTR0VT / QTR0VD  (WP-285 G15, issue 1201) the q_tr = 0 isotropic cap tangent at a
+//         gamma_p-virgin state: exact along TXC (the kernel's x = +1 convention) against the dual
+//         and a one-sided FD2, and no direction worse than the pre-WP-285 cap-only tangent.
+//   ORIGIN (WP-285 G08) Masing splits of a flipped HSsmall point (e_dev_ref = dev(eps0) != 0), no
+//         / full / partial reset: dGe_deps vs FD, the flipped point against its -sig03 twin, and
+//         the pre-WP-268 transcription (which measures from the origin) missing the twin.
 //
 // Every metric is max|A - B| / max|B| (B the dual); sens entries are first scaled to
 // (MPa of p, q) per relative change of (p_tr, q_tr, x, Ge).
@@ -409,8 +415,9 @@ static void make_trial(const HSParams& p, const HSState& st_n, const double eps[
 
 static double p_cut_of(const HSParams& p) { return std::max(p.p_min - p.a_apex, -p.sigma_t); }
 
-// tension-corner mode, by the solver's own logic (solve_tension_corner)
-static int tension_mode(const HSParams& p, const HSState& st_n, const Trial& t) {
+// tension-corner mode, by the solver's own logic (solve_tension_corner); q_lim_out (WP-285 part 3)
+// gets the q_lim the selection compared q_tr with
+static int tension_mode(const HSParams& p, const HSState& st_n, const Trial& t, double* q_lim_out = nullptr) {
   double p_cut  = p_cut_of(p);
   double alpha2 = p.alpha_cap * p.alpha_cap;
   double p_hat  = std::max(p.p_min, p_cut + p.a_apex);
@@ -419,6 +426,7 @@ static int tension_mode(const HSParams& p, const HSState& st_n, const Trial& t) 
   double q_cap  = std::sqrt(std::max(0.0, alpha2 * (pp_hat * pp_hat - p_hat * p_hat)));
   bool fail_binds = q_fail <= q_cap;
   double q_lim  = std::min(q_fail, q_cap);
+  if (q_lim_out) *q_lim_out = q_lim;
   double q_hi   = std::min(t.q_tr, q_lim);
   double R = 0.0;
   eval_tension_residual<double>(p, p_cut, q_hi, t.q_tr, t.k3, t.Ths, t.k1, t.Ge, st_n.gamma_p, st_n.void_ratio, R);
@@ -566,8 +574,11 @@ static void dual_full(const HSParams& p, const HSState& st_n, const double eps[6
   }
 }
 
-// verbatim transcription of return_map_3d_comp's reconstruction (step 4)
-static void reconstruct(const Trial& t, double p_new, double q_new, const double sens[2][4], double C[6][6]) {
+// verbatim transcription of return_map_3d_comp's reconstruction (step 4). WP-285 (G15): the
+// isotropic branch's tangent-only scale needs the parameters, the regime, the solved p and the
+// committed gamma_p (p.Ei_ref / Eur_ref, stiffness_scale_and_derivs at (p_new, 0)).
+static void reconstruct(const HSParams& p, const Trial& t, int regime, double gamma_p_n, double p_new,
+                        double q_new, const double sens[2][4], double C[6][6]) {
   double s_tr[6];
   for (int i = 0; i < 6; ++i) s_tr[i] = t.sig_tr[i] - t.p_tr * I6[i];
   if (t.q_tr > 1.0e-12) {
@@ -594,14 +605,23 @@ static void reconstruct(const Trial& t, double p_new, double q_new, const double
       }
   } else {
     double scale_q = std::max(0.0, std::min(1.0, sens[1][1]));
-    (void)scale_q;
+    double scale_t = scale_q;
+    if (regime == REGIME_CAP && gamma_p_n <= 1.0e-12) {
+      double s_v = 1.0, ds_dp_v = 0.0, ds_dq_v = 0.0;
+      stiffness_scale_and_derivs(p, p_new, 0.0, s_v, ds_dp_v, ds_dq_v);
+      double c_gam = 0.0, dc_dx_v = 0.0, dc_ds_v = 0.0;
+      gamma_factor<double>(t.k1, t.dk1_dx, 0.0, c_gam, dc_dx_v, dc_ds_v);
+      double c_hyp0 = std::max(0.0, 2.0 / p.Ei_ref - 2.0 / p.Eur_ref);
+      double a_sh = 3.0 * t.Ge * c_hyp0 * t.Ths / (s_v * c_gam);
+      scale_t = std::max(0.0, std::min(1.0, sens[1][1] / (1.0 + a_sh * sens[1][1])));
+    }
     double grad_p[6];
     for (int j = 0; j < 6; ++j) grad_p[j] = sens[0][0] * (I6[j] / 3.0);
     double dsig_dsig_tr[6][6];
     for (int i = 0; i < 6; ++i)
       for (int j = 0; j < 6; ++j) {
         double i_dev_ij = ((i == j) ? 1.0 : 0.0) - (I6[i] * I6[j]) / 3.0;
-        dsig_dsig_tr[i][j] = I6[i] * grad_p[j] + scale_q * i_dev_ij;
+        dsig_dsig_tr[i][j] = I6[i] * grad_p[j] + scale_t * i_dev_ij;
       }
     for (int i = 0; i < 6; ++i)
       for (int j = 0; j < 6; ++j) {
@@ -610,6 +630,27 @@ static void reconstruct(const Trial& t, double p_new, double q_new, const double
         C[i][j] = sum + sens[0][3] * I6[i] * t.dGe[j];
       }
   }
+}
+
+// WP-285 (G15): the pre-WP-285 isotropic-branch tangent, the cap-only limit scale_q = dq/dq_tr
+// of regime 3 on the whole deviatoric block, transcribed verbatim from the kernel before the fix.
+// The QTR0VT / QTR0VD rows compare it with the shipped tangent (break-the-gate: it must miss).
+static void old_isotropic_tangent(const Trial& t, const double sens[2][4], double C[6][6]) {
+  double scale_q = std::max(0.0, std::min(1.0, sens[1][1]));
+  double grad_p[6];
+  for (int j = 0; j < 6; ++j) grad_p[j] = sens[0][0] * (I6[j] / 3.0);
+  double dsig_dsig_tr[6][6];
+  for (int i = 0; i < 6; ++i)
+    for (int j = 0; j < 6; ++j) {
+      double i_dev_ij = ((i == j) ? 1.0 : 0.0) - (I6[i] * I6[j]) / 3.0;
+      dsig_dsig_tr[i][j] = I6[i] * grad_p[j] + scale_q * i_dev_ij;
+    }
+  for (int i = 0; i < 6; ++i)
+    for (int j = 0; j < 6; ++j) {
+      double sum = 0.0;
+      for (int k = 0; k < 6; ++k) sum += dsig_dsig_tr[i][k] * t.C_e[k][j];
+      C[i][j] = sum + sens[0][3] * I6[i] * t.dGe[j];
+    }
 }
 
 // ---- metrics ------------------------------------------------------------------------
@@ -752,17 +793,21 @@ static void probe(const Scenario& sc) {
   }
   Trial t;
   make_trial(sc.p, sc.st, sc.eps, t);
-  double p_cut = p_cut_of(sc.p);
-  bool apex = (reg == REGIME_TENSION) && (p_cut <= sc.p.p_min - sc.p.a_apex + 1.0e-12 * std::max(1.0, std::fabs(sc.p.p_min - sc.p.a_apex)));
-  if (apex) {
-    // exact tangent is 0 (sigma = p_cut I for every strain); the kernel ships 1e-3 C_e on
-    // purpose (a Newton-rate floor, never in the stress). Report the floor, do not gate it.
-    double Ce_s[6][6];
-    for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) Ce_s[i][j] = 1.0e-3 * t.C_e[i][j];
-    std::printf("APEX %s floor_vs_1e-3Ce=%.3e (exact tangent 0)\n", sc.name.c_str(), rel66(C_k, Ce_s));
-    return;
-  }
-  int tmode = (reg == REGIME_TENSION) ? tension_mode(sc.p, sc.st, t) : -1;
+  // WP-285 (G07): no apex short-circuit any more. The tension cutoff at the floored apex (p_cut =
+  // p_min - a) goes through solve_tension_corner like the case above it, so its hand sens and
+  // C_alg are gated against the dual below (the pre-WP-285 collapse to p_cut I shipped 1e-3 C_e
+  // and was only reported, as APEX); a detached return there carries the G07 floor like any other.
+  double qlim_t = -1.0;
+  int tmode = (reg == REGIME_TENSION) ? tension_mode(sc.p, sc.st, t, &qlim_t) : -1;
+  // WP-285 (G07 floor, owner decision 2026-12-10): a fully detached tension return (modes 2 and 3:
+  // p and q both pinned at p_cut) ships its consistent tangent PLUS 1e-3 C_e (tangent only). The
+  // reconstruction transcription adds it as the kernel does, and the FULL rows compare C_alg with
+  // the dual chain plus the same floor; every other row is compared exactly as before.
+  // WP-285 part 3 (owner decision 2026-12-10: "floor mode 0 only where q_lim = 0, the stress-free
+  // c' = 0 point"): a mode-0 return whose q_lim (the solver's own value) is exactly 0.0 is detached
+  // too (the cap collapsed to the apex at p_cut; there q_tr == 0, and every q_tr > 0 is mode 3).
+  const bool qlim0 = (reg == REGIME_TENSION) && tmode == 0 && qlim_t == 0.0;
+  const bool detached = (reg == REGIME_TENSION) && (tmode == 2 || tmode == 3 || qlim0);
   double p_sol = t.p_tr, q_sol = t.q_tr;
   double sens_h[2][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}};
   if (reg != REGIME_ELASTIC) {
@@ -774,9 +819,28 @@ static void probe(const Scenario& sc) {
   }
   // bit-identity of the reconstruction transcription with the kernel (shipped sens)
   double C_rec[6][6];
-  reconstruct(t, p_sol, q_sol, sens_h, C_rec);
+  reconstruct(sc.p, t, reg, sc.st.gamma_p, p_sol, q_sol, sens_h, C_rec);
+  if (detached)
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) C_rec[i][j] += 1.0e-3 * t.C_e[i][j];
   bool rec_bitid = (reg == REGIME_ELASTIC) || std::memcmp(C_rec, C_k, sizeof(C_rec)) == 0;
   if (!rec_bitid) { std::printf("FAILRECON %s\n", sc.name.c_str()); ++n_fail; }
+  if (sc.name.compare(0, 11, "tension_sf_") == 0) {
+    // WP-285 part 3: the stress-free apex rows. c' = 0: mode 0 at q_lim == 0, floored; c' = 1: mode 0
+    // with q_lim > 0, not floored. The gate is FAILRECON above (transcription + the predicate's floor
+    // == the kernel's C_alg, bit for bit); here the declared class of each row. The boundary rows
+    // (review round 1: c' = 0 with the cap not collapsed, _hard_ / _ulp_) are mode 0 with
+    // 0 < q_lim < 1e-6 / 1e-8 and NOT floored: a toleranced trigger in the kernel fails FAILRECON.
+    const bool edge = sc.name.find("_hard_") != std::string::npos || sc.name.find("_ulp_") != std::string::npos;
+    const bool c0 = !edge && sc.name.find("_c0_") != std::string::npos;
+    const double q_bar = sc.name.find("_ulp_") != std::string::npos ? 1.0e-8 : 1.0e-6;
+    std::printf("SFAPEX %s tmode=%d qlim0=%d floor=%d recon_bitid=%d qlim=%.17g\n", sc.name.c_str(), tmode,
+                (tmode == 0 && qlim_t == 0.0) ? 1 : 0, detached ? 1 : 0, rec_bitid ? 1 : 0, qlim_t);
+    if (tmode != 0 || detached != c0 || (edge && !(qlim_t > 0.0 && qlim_t < q_bar))) {
+      std::printf("FAILSFAPEX %s tmode=%d floor=%d\n", sc.name.c_str(), tmode, detached ? 1 : 0);
+      ++n_fail;
+    }
+  }
 
   if (t.q_tr <= 1.0e-12) {
     // q_tr = 0: the kernel's isotropic branch (WP-210); the dual chain cannot go through
@@ -809,6 +873,9 @@ static void probe(const Scenario& sc) {
   }
   double Cd[6][6], sig_d[6];
   dual_full(sc.p, sc.st, sc.eps, t, reg, tmode, p_sol, q_sol, Cd, sig_d);
+  if (detached)   // the dual consistent tangent + the declared floor (WP-285 G07 floor)
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) Cd[i][j] += 1.0e-3 * t.C_e[i][j];
   double err_f = rel66(C_k, Cd);
   double sig_err = 0.0, sig_den = 0.0;
   for (int i = 0; i < 6; ++i) {
@@ -826,9 +893,9 @@ static void probe(const Scenario& sc) {
   double err_fo = rel66(C_dopt, Cd);
   double asym = asym66(Cd);
   bool corner = (reg == REGIME_SHEAR_CAP || reg == REGIME_FAILURE_CAP);
-  std::printf("FULL %s %s err=%.3e err_dualopt=%.3e sig=%.3e asym=%.3e stress_bitid=%d recon_bitid=%d\n",
+  std::printf("FULL %s %s err=%.3e err_dualopt=%.3e sig=%.3e asym=%.3e stress_bitid=%d recon_bitid=%d floor=%d\n",
               sc.name.c_str(), reg_name(reg), err_f, err_fo, sig_err / sig_den, asym,
-              stress_bitid ? 1 : 0, rec_bitid ? 1 : 0);
+              stress_bitid ? 1 : 0, rec_bitid ? 1 : 0, detached ? 1 : 0);
   if (!stress_bitid) { std::printf("FAILBITID %s -cornerSens dual changed the stress\n", sc.name.c_str()); ++n_fail; }
   if (corner) worst_fd_full = std::max(worst_fd_full, err_f);
   else worst_full = std::max(worst_full, err_f);
@@ -859,7 +926,7 @@ static void mutants(const Scenario& sc, double tol) {
     if (sm[m.r][m.c] == 0.0) continue;  // nothing to drop in this regime
     sm[m.r][m.c] = 0.0;
     double Cm[6][6];
-    reconstruct(t, p_sol, q_sol, sm, Cm);
+    reconstruct(sc.p, t, reg, sc.st.gamma_p, p_sol, q_sol, sm, Cm);
     double e = rel66(Cm, Cd);
     bool caught = e > 10.0 * tol;
     std::printf("MUT %s %s %s err=%.3e caught=%d\n", sc.name.c_str(), reg_name(reg), m.name, e, caught ? 1 : 0);
@@ -1049,6 +1116,146 @@ static void fdc_leg(const std::string& name, const HSParams& p, const HSState& s
   worst_fdc = std::max(worst_fdc, e);
 }
 
+// ---- WP-285 (G08): the HSsmall Masing rejoin measured from the last small-strain reset -----
+// A flipped point A (initialize_state_with_history on the flip's route + applyStageTransition's
+// restore: eps = eps0, e_dev = e_dev_ref = dev(eps0)) and its -sig03 twin B (the start route,
+// eps = 0) at the same K0 stress, OCR 20 and mean-p stiffness (paraelastic), take the same
+// committed increments d1 then -0.6 d1 (a full reversal: both non-virgin, H = -1.6 dev d1,
+// gamma_hist_max = |dev d1|). Each ORIGIN probe is a Masing split (reload past gamma_hist_max) of a
+// given reset class. Per row, fixed before the first run (2026-12-10):
+//   class   the reset class (n_kept directions kept) holds, the split fires, and the state sits
+//           away from every switch the FD steps (1e-8, 2e-8) could cross: min |vals_a Hhat_aa|
+//           > 1e-10 (the reset test is at 1e-16), gamma margin > 1e-6, and for a partial reset
+//           every kept/reset eigen-gap > 5 x kResetGapFloor of its scale (the floor is a separate
+//           question, a WP-285 follow-up);
+//   err     dGe_deps vs the Richardson FD of G_sec: <= 1e-5 (the GSEC FD bar, measured <= 2.7e-6);
+//   twin    G_sec, H_new, gamma_hist_max and virgin of A against B: <= 1e-12 (the two differ by a
+//           constant strain; round-off of eps0 + d against d is ~1e-16 relative of H);
+//   twin_pre the pre-WP-268 transcription (old_hssmall_predictor), which measures from the origin
+//           as the kernel did before WP-285, on A against B: > 1e-3 (break-the-gate);
+// and the same states join FDC (C_alg vs the FD of the return map, <= 1e-7).
+static HSParams g08_params() {
+  HSParams p;
+  p.E50_ref = 40000.0; p.Eoed_ref = 40000.0; p.Eur_ref = 120000.0; p.m = 0.5; p.c = 1.0;
+  p.phi_deg = 35.0; p.psi_deg = 5.0; p.use_small_strain = true; p.G0_ref = 150000.0;
+  p.gamma_07 = 2.0e-4; p.OCR = 20.0; p.stiff_stress = STIFF_MEAN_P;
+  p.finalize();
+  return p;
+}
+static const double G08_SIG[6]  = {74.3447, 174.3447, 74.3447, 0.0, 0.0, 0.0};
+static const double G08_EPS0[6] = {0.0, 1.0e-3, 0.0, 0.0, 0.0, 0.0};
+static const double G08_D1[6]   = {2.0e-5, 1.0e-4, -5.0e-5, 8.0e-5, 3.0e-5, -2.0e-5};
+static void g08_states(const HSParams& p, HSState& a, HSState& b) {
+  initialize_state_with_history(p, G08_SIG, a, ocr_path_for_route(OCR_PATH_K0NC, true));
+  for (int i = 0; i < 6; ++i) a.eps[i] = G08_EPS0[i];
+  const double ev = (G08_EPS0[0] + G08_EPS0[1] + G08_EPS0[2]) / 3.0;
+  a.e_dev[0][0] = G08_EPS0[0] - ev;
+  a.e_dev[1][1] = G08_EPS0[1] - ev;
+  a.e_dev[2][2] = G08_EPS0[2] - ev;
+  a.e_dev[0][1] = a.e_dev[1][0] = 0.5 * G08_EPS0[3];
+  a.e_dev[1][2] = a.e_dev[2][1] = 0.5 * G08_EPS0[4];
+  a.e_dev[0][2] = a.e_dev[2][0] = 0.5 * G08_EPS0[5];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) a.e_dev_ref[i][j] = a.e_dev[i][j];
+  initialize_state_with_history(p, G08_SIG, b, ocr_path_for_route(ocr_path_default(true, G08_SIG), false));
+  for (double t : {1.0, -0.6}) {
+    double ea[6], eb[6];
+    for (int i = 0; i < 6; ++i) { eb[i] = t * G08_D1[i]; ea[i] = G08_EPS0[i] + eb[i]; }
+    a = commit(p, a, ea);
+    b = commit(p, b, eb);
+  }
+}
+static double g08_twin(double Ga, double Gb, const HSState& na, const HSState& nb, double gha, double ghb) {
+  double hmax = 0.0, dh = 0.0;
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      hmax = std::max(hmax, std::fabs(na.H_hist[i][j]));
+      dh = std::max(dh, std::fabs(na.H_hist[i][j] - nb.H_hist[i][j]));
+    }
+  double t = std::fabs(Ga - Gb) / std::fabs(Ga);
+  t = std::max(t, dh / std::max(hmax, 1e-300));
+  t = std::max(t, std::fabs(gha - ghb) / std::max(std::fabs(gha), 1e-300));
+  if (na.is_virgin != nb.is_virgin) t = std::max(t, 1.0);
+  return t;
+}
+static double worst_origin = 0.0, worst_origin_twin = 0.0, least_origin_pre = 1e300;
+static int n_origin = 0;
+static void origin_leg(const std::string& name, const HSParams& p, const HSState& a, const HSState& b,
+                       const double P[6], int want_kept) {
+  double ea[6], eb[6];
+  for (int i = 0; i < 6; ++i) { eb[i] = P[i]; ea[i] = G08_EPS0[i] + P[i]; }
+  // class: the predictor's own reset test and the floor's gap scale, on A
+  double ev = ea[0] + ea[1] + ea[2], e[3][3], de[3][3], er[3][3], sr = 0.0;
+  e[0][0] = ea[0] - ev / 3.0; e[1][1] = ea[1] - ev / 3.0; e[2][2] = ea[2] - ev / 3.0;
+  e[0][1] = e[1][0] = 0.5 * ea[3]; e[1][2] = e[2][1] = 0.5 * ea[4]; e[0][2] = e[2][0] = 0.5 * ea[5];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      de[i][j] = e[i][j] - a.e_dev[i][j];
+      er[i][j] = e[i][j] - a.e_dev_ref[i][j];
+      sr += er[i][j] * er[i][j];
+    }
+  double vals[3], vecs[3][3], w[3];
+  sym_eigen_3x3(de, vals, vecs);
+  int kept = 0;
+  double minprod = 1e300, hn = 0.0;
+  for (int k = 0; k < 3; ++k) {
+    double h = 0.0;
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) h += vecs[i][k] * a.H_hist[i][j] * vecs[j][k];
+    w[k] = (vals[k] * h < -1.0e-16) ? 0.0 : 1.0;
+    kept += (w[k] > 0.0) ? 1 : 0;
+    minprod = std::min(minprod, std::fabs(vals[k] * h));
+  }
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) hn += a.H_hist[i][j] * a.H_hist[i][j];
+  const double lmax = std::max(std::fabs(vals[0]), std::max(std::fabs(vals[1]), std::fabs(vals[2])));
+  const double gscale = std::max(lmax, std::sqrt(hn));
+  double gapmin = 1e300;
+  for (int k = 0; k < 3; ++k)
+    for (int l = 0; l < 3; ++l)
+      if (w[k] > 0.0 && !(w[l] > 0.0)) gapmin = std::min(gapmin, std::fabs(vals[k] - vals[l]) / gscale);
+  const double gmargin = std::sqrt(2.0 * sr) - a.gamma_hist_max;
+  gate(kept == want_kept, "origin_class_kept", name, kept, want_kept);
+  gate(minprod > 1.0e-10, "origin_class_reset_margin", name, minprod, 1.0e-10);
+  gate(gmargin > 1.0e-6, "origin_class_split_margin", name, gmargin, 1.0e-6);
+  if (kept > 0 && kept < 3) gate(gapmin > 5.0 * kResetGapFloor, "origin_class_gap", name, gapmin, 5.0 * kResetGapFloor);
+  // dGe_deps vs the Richardson FD of G_sec
+  Trial t, tb;
+  make_trial(p, a, ea, t);
+  make_trial(p, b, eb, tb);
+  double num = 0.0, den = 0.0;
+  for (int j = 0; j < 6; ++j) {
+    double d1 = fd_gsec(p, a, ea, j, 2.0e-8), d2 = fd_gsec(p, a, ea, j, 1.0e-8);
+    double ref = (4.0 * d2 - d1) / 3.0;
+    num = std::max(num, std::fabs(t.dGe[j] - ref));
+    den = std::max(den, std::fabs(ref));
+  }
+  const double err = num / std::max(den, 1e-300);
+  // the twin, through the shipped predictor and the pre-WP-268 transcription
+  HSState na = a, nb = b, oa = a, ob = b;
+  double Ga, Gb, Goa, Gob, C[6][6], dg[6], gha = 0.0, ghb = 0.0, ghoa = 0.0, ghob = 0.0;
+  hssmall_predictor(p, a, ea, t.s_n, Ga, na.e_dev, na.H_hist, na.is_virgin, C, dg, &gha);
+  hssmall_predictor(p, b, eb, tb.s_n, Gb, nb.e_dev, nb.H_hist, nb.is_virgin, C, dg, &ghb);
+  old_hssmall_predictor(p, a, ea, t.s_n, Goa, oa.e_dev, oa.H_hist, oa.is_virgin, C, dg, &ghoa);
+  old_hssmall_predictor(p, b, eb, tb.s_n, Gob, ob.e_dev, ob.H_hist, ob.is_virgin, C, dg, &ghob);
+  bool split = !a.is_virgin && na.is_virgin;
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) split = split && (na.H_hist[i][j] == er[i][j]);
+  gate(split, "origin_class_split", name, split ? 1.0 : 0.0, 1.0);
+  const double twin = g08_twin(Ga, Gb, na, nb, gha, ghb);
+  const double twin_pre = g08_twin(Goa, Gob, oa, ob, ghoa, ghob);
+  std::printf("ORIGIN %s kept=%d split=%d err=%.3e twin=%.3e twin_pre=%.3e minprod=%.3e gapmin=%.3e "
+              "gmargin=%.3e G=%.6g\n", name.c_str(), kept, split ? 1 : 0, err, twin, twin_pre, minprod,
+              (gapmin > 1e299) ? 0.0 : gapmin, gmargin, Ga);
+  gate(err <= 1.0e-5, "origin_gsec", name, err, 1.0e-5);
+  gate(twin <= 1.0e-12, "origin_twin", name, twin, 1.0e-12);
+  gate(twin_pre > 1.0e-3, "origin_pre_wp285_must_miss", name, twin_pre, 1.0e-3);
+  worst_origin = std::max(worst_origin, err);
+  worst_origin_twin = std::max(worst_origin_twin, twin);
+  least_origin_pre = std::min(least_origin_pre, twin_pre);
+  ++n_origin;
+}
+
 int main() {
   // ===== LODE: hand derivatives vs dual; value bit-identity of the transcription =====
   {
@@ -1097,6 +1304,9 @@ int main() {
     double e_q[6]; std::memcpy(e_q, E_ISO, sizeof(e_q)); e_q[3] = 1.0e-9;
     add("cap_qtr_1e-9", p, st_iso, e_q, REGIME_CAP);
     add("cap_qtr_0", p, st_iso, E_ISO, REGIME_CAP);
+    // WP-285 (G15): the same isotropic cap step from a gamma_p-virgin state (committed gamma_p 0):
+    // the reconstruction transcription's shear+cap limit scale is held bit for bit (FAILRECON)
+    add("cap_qtr_0_gpvirgin", p, init_state(p, SIG_ISO, 1.0), E_ISO, REGIME_CAP);
     // tension cutoff above the apex: the other modes along t * E_TC
     {
       bool seen[4] = {false, false, false, false};
@@ -1145,6 +1355,7 @@ int main() {
       add("hss_shear", ph, h1, e_next, REGIME_SHEAR);
       add("hss_masing_cross", ph, hu, e_cross, REGIME_SHEAR);
       add("hss_cap", ph, init_state(ph, SIG_ISO, 1.0, 0.05), E_CP, REGIME_CAP);
+      add("hss_cap_qtr_0_gpvirgin", ph, init_state(ph, SIG_ISO, 1.0), E_ISO, REGIME_CAP);   // WP-285 (G15)
       add("hss_shear_cap", ph, init_state(ph, SIG_K0, 1.0), E_SC, -2);
       HSParams pr = pr_params(lode);
       HSState r0 = init_state(pr, PR_SIG0, 8.0), r1 = commit(pr, r0, PR_E0), r2 = commit(pr, r1, PR_E1);
@@ -1185,7 +1396,51 @@ int main() {
       }
     }
   }
-  // tension at the apex (sigma_t >= c cot phi): the documented 1e-3 C_e floor
+  // WP-285 (G07): tension at the floored apex (p_cut = p_min - a, the pre-WP-285 kernel case (a))
+  // goes through solve_tension_corner like the case above it: the hand sens must equal the dual IFT
+  // sens, and C_alg the dual chain, in every mode found. Three decks, each with MC and MN: sigma_t
+  // = 10 c cot phi (the old APEX row's deck), the T5 deck (c 0.02, phi 27.47, psi = phi: c cot phi
+  // = 0.0385 < p_min = 0.1) and c = 0 (every cohesionless deck); the modes are found along three
+  // rays from a low-stress state (the first tension return of each mode is kept).
+  {
+    struct FA { const char* name; double c, phi, psi, sigt_mult; };
+    const FA fas[] = {{"apex_sigt", 5.0, 38.0, 10.0, 10.0},
+                      {"apex_t5", 0.02, 27.47, 27.47, 0.0},
+                      {"apex_c0", 0.0, 38.0, 10.0, 0.0}};
+    const double sig_lo[6] = {2.0, 1.5, 1.2, 0.3, -0.2, 0.1};
+    const double dirs[3][6] = {{-1.0e-4, -0.8e-4, -0.9e-4, 2.0e-4, -5.0e-5, 4.0e-5},
+                               {-2.0e-4, -2.0e-4, -2.0e-4, 1.0e-6, 0.0, 0.0},
+                               {-2.0e-4, -2.0e-4, -2.0e-4, 5.0e-5, -1.0e-5, 5.0e-6}};
+    for (const FA& fa : fas) {
+      for (int lode : {LODE_MC, LODE_MN}) {
+        HSParams pa = base_params(lode);
+        pa.c = fa.c; pa.phi_deg = fa.phi; pa.psi_deg = fa.psi; pa.K0nc = -1.0;
+        pa.alpha_cap = -1.0; pa.beta_cap = -1.0;
+        pa.sigma_t = (fa.c > 0.0) ? fa.sigt_mult * fa.c / std::tan(fa.phi * kPi / 180.0) : 0.0;
+        if (!pa.finalize()) { std::printf("FAILPARAMS %s\n", fa.name); ++n_fail; continue; }
+        HSState s0 = init_state(pa, sig_lo, 15.0);
+        bool seen[4] = {false, false, false, false};
+        for (const auto& d : dirs) {
+          for (int k = 1; k <= 400; ++k) {
+            double e[6]; scaled(d, 3.0 * k / 400.0, e);
+            HSState sn; double C[6][6];
+            if (return_map_3d_comp(pa, s0, e, sn, C) != REGIME_TENSION) continue;
+            Trial t; make_trial(pa, s0, e, t);
+            if (t.q_tr <= 1.0e-12) continue;
+            int m = tension_mode(pa, s0, t);
+            if (seen[m]) continue;
+            seen[m] = true;
+            Scenario sc; char nm[96];
+            std::snprintf(nm, sizeof(nm), "tension_%s_m%d_%s", fa.name, m, lode == LODE_MC ? "mc" : "mn");
+            sc.name = nm; sc.p = pa; sc.st = s0; std::memcpy(sc.eps, e, sizeof(sc.eps)); sc.expect = REGIME_TENSION;
+            S.push_back(sc);
+          }
+        }
+      }
+    }
+  }
+  // the pre-WP-285 APEX row's state (sigma_t = 10 c cot phi, a deep isotropic extension from st_ocr):
+  // now a floored-apex tension return like the ones above, gated the same way
   {
     HSParams pa = base_params(LODE_MC);
     pa.sigma_t = 10.0 * pa.c / std::tan(pa.phi_deg * kPi / 180.0);
@@ -1194,6 +1449,39 @@ int main() {
     const double e_tn[6] = {-2.0e-2, -2.0e-2, -2.0e-2, 0.0, 0.0, 0.0};
     std::memcpy(sc.eps, e_tn, sizeof(sc.eps)); sc.expect = REGIME_TENSION;
     S.push_back(sc);
+  }
+  // WP-285 part 3 (owner decision 2026-12-10, "floor mode 0 only where q_lim = 0, the stress-free
+  // c' = 0 point"): the G14 sand (30000/30000/90000 m 0.5 phi 35 psi 5 nu 0.2) from the stress-free
+  // state at zero strain, the first tangent of a stress-free stage-1 point. c' = 0: tension mode 0
+  // with q_lim == 0 (cap collapsed to the apex), floored; c' = 1: mode 0 with q_lim > 0, not floored;
+  // and the c' = 0 boundary rows (_hard_, _ulp_), not floored.
+  // q_tr = 0, so each row stops at ISO after the FAILRECON gate (SFAPEX prints its class).
+  for (int lode : {LODE_MC, LODE_MN}) {
+    for (double c : {0.0, 1.0}) {
+      HSParams ps;
+      ps.E50_ref = 30000.0; ps.Eoed_ref = 30000.0; ps.Eur_ref = 90000.0; ps.m = 0.5; ps.c = c;
+      ps.phi_deg = 35.0; ps.psi_deg = 5.0; ps.nu_ur = 0.2; ps.p_ref = 100.0; ps.Rf = 0.9; ps.lode_shape = lode;
+      if (!ps.finalize()) { std::printf("FAILPARAMS sf_c%g\n", c); ++n_fail; continue; }
+      const double zero6[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+      Scenario sc;
+      initialize_state_with_history(ps, zero6, sc.st, OCR_PATH_K0NC);
+      char nm[64];
+      std::snprintf(nm, sizeof(nm), "tension_sf_c%d_zero_%s", static_cast<int>(c), lode == LODE_MC ? "mc" : "mn");
+      sc.name = nm; sc.p = ps; std::memcpy(sc.eps, zero6, sizeof(sc.eps)); sc.expect = REGIME_TENSION;
+      S.push_back(sc);
+      if (c != 0.0) continue;
+      // the boundary of the rule (review round 1): the same c' = 0 point at sigma = (3/32) I (exactly
+      // isotropic, below p_cut = p_min) with the cap NOT collapsed, p_p = p_min (1 + 1e-12) (q_lim
+      // 2.4e-7) or nextafter(p_min) (the deck's smallest positive q_lim): mode 0, no floor
+      for (int v = 0; v < 2; ++v) {
+        Scenario se = sc;
+        for (int i = 0; i < 3; ++i) se.st.sig[i] = 0.09375;
+        se.st.p_p = (v == 0) ? ps.p_min * (1.0 + 1.0e-12) : std::nextafter(ps.p_min, 2.0 * ps.p_min);
+        std::snprintf(nm, sizeof(nm), "tension_sf_c0_%s_%s", v == 0 ? "hard" : "ulp", lode == LODE_MC ? "mc" : "mn");
+        se.name = nm;
+        S.push_back(se);
+      }
+    }
   }
 
   for (const Scenario& sc : S) probe(sc);
@@ -1213,11 +1501,15 @@ int main() {
     std::printf("QTR0 %s iso_branch_vs_dual_at_qtr=%.2e err=%.3e\n", lode == LODE_MC ? "mc" : "mn", t.q_tr, rel66(C0, Cd));
     gate(rel66(C0, Cd) <= 1.0e-6, "qtr0", "gamma_p_0.05", rel66(C0, Cd), 1.0e-6);
   }
-  // m2 (WP-268 review): the same limit at a VIRGIN isotropic state (gamma_p from the
-  // initial stress, 0 at q = 0). Any q > 0 activates shear hardening there, so the one-
-  // sided limit of the tangent is the shear+cap one and the isotropic branch (cap only)
-  // is too stiff. Pre-existing (WP-210 fix scope), first Newton iteration of an isotropic
-  // consolidation only; measured, NOT gated here (pytest xfail, issue filed).
+  // m2 (WP-268 review): the same limit at a gamma_p-VIRGIN isotropic state (gamma_p from the
+  // initial stress, 0 at q = 0), along shear 12. Any q > 0 activates shear hardening there, so
+  // the one-sided limit of the tangent is the shear+cap one. Measured, NOT gated here (strict
+  // pytest xfail, issue 1201). WP-285 (G15) gave the isotropic branch the shear+cap limit at the
+  // kernel's q = 0 Lode convention x = +1 (TXC; QTR0VT below, gated), but along shear 12 the
+  // dual tangent carries an O(1) shear-normal Lode coupling (C[3][0], C[3][2]) that every
+  // isotropic tangent leaves at zero: the "iso_floor" printed in QTR0VD is a lower bound of err
+  // for ANY q_tr = 0 tangent, so this row cannot reach 1e-6 (quirk
+  // WP-285-hs-isotropic-tangent-is-a-directional-limit).
   for (int lode : {LODE_MC, LODE_MN}) {
     HSParams p = base_params(lode);
     HSState st_v = init_state(p, SIG_ISO, 1.0);
@@ -1232,6 +1524,173 @@ int main() {
     std::printf("QTR0V %s virgin regime_at_qtr=%s err=%.3e C00_ratio=%.4f C22_ratio=%.4f C33_ratio=%.4f\n",
                 lode == LODE_MC ? "mc" : "mn", reg_name(reg), rel66(C0, Cd),
                 C0[0][0] / Cd[0][0], C0[2][2] / Cd[2][2], C0[3][3] / Cd[3][3]);
+  }
+
+  // WP-285 (G15, issue 1201): the gamma_p-virgin isotropic cap tangent along TXC, the direction
+  // the kernel's q = 0 convention names (invariants_and_lode_grad resolves q < 1e-12 to x = +1,
+  // Theta = 1, zero Lode gradients). There the one-sided limit is a linear map (dx/dsig = 0), and
+  // the isotropic branch must equal it:
+  //   err     kernel q_tr = 0 tangent vs the dual at q_tr from a 1e-9 TXC strain, <= 1e-6 (the
+  //           WP-268 QTR0 tolerance; the gap is O(q_tr), 1.4e-8 for the gamma_p 0.05 QTR0 rows);
+  //   err_fd2 kernel tangent . d vs an independent ONE-SIDED second-order FD of the stress along
+  //           d = TXC, (-3 s0 + 4 s(h) - s(2h)) / 2h at h = 1e-7, <= 1e-6 (a central FD straddles
+  //           the kink at q = 0);
+  //   err_old the pre-WP-285 cap-only tangent (old_isotropic_tangent) vs the same dual: must
+  //           miss by > 1e-2 (break-the-gate; it is the 10-26 % defect of issue 1201).
+  // Plain HS, MC and MN, sigma3 and mean-p stiffness, c = 5 and 0. HSsmall is in QTR0VD only:
+  // its gamma_p-virgin point has a second, O(1) kink of its own (dGe/deps at gamma = 0).
+  for (int lode : {LODE_MC, LODE_MN})
+    for (int stiff : {STIFF_SIGMA3, STIFF_MEAN_P})
+      for (double c : {5.0, 0.0}) {
+        HSParams p = base_params(lode);
+        p.stiff_stress = stiff; p.c = c; p.alpha_cap = -1.0; p.beta_cap = -1.0; p.finalize();
+        char nm[64];
+        std::snprintf(nm, sizeof(nm), "%s_%s_c%g", lode == LODE_MC ? "mc" : "mn",
+                      stiff == STIFF_SIGMA3 ? "sigma3" : "pmean", c);
+        HSState st = init_state(p, SIG_ISO, 1.0);
+        HSState s0; double C0[6][6];
+        int reg0 = return_map_3d_comp(p, st, E_ISO, s0, C0);
+        if (!(st.gamma_p <= 1.0e-12) || reg0 != REGIME_CAP) {
+          std::printf("FAILSTATE qtr0vt %s gamma_p=%.3e regime=%s\n", nm, st.gamma_p, reg_name(reg0));
+          ++n_fail;
+          continue;
+        }
+        const double d_txc[6] = {2.0, -1.0, -1.0, 0.0, 0.0, 0.0};
+        double e_q[6];
+        for (int i = 0; i < 6; ++i) e_q[i] = E_ISO[i] + 1.0e-9 * d_txc[i];
+        HSState s1; double C1[6][6];
+        int reg = return_map_3d_comp(p, st, e_q, s1, C1);
+        Trial t; make_trial(p, st, e_q, t);
+        double ps, qs, sens[2][4], Cd[6][6], sd[6];
+        shipped_solve(p, st, t, reg, ps, qs, sens);
+        dual_full(p, st, e_q, t, reg, -1, ps, qs, Cd, sd);
+        Trial t0; make_trial(p, st, E_ISO, t0);
+        double ps0, qs0, sens0[2][4], C_old[6][6];
+        shipped_solve(p, st, t0, REGIME_CAP, ps0, qs0, sens0);
+        old_isotropic_tangent(t0, sens0, C_old);
+        double err = rel66(C0, Cd), err_old = rel66(C_old, Cd);
+        // one-sided FD2 of the stress along TXC from the q_tr = 0 point
+        const double h = 1.0e-7;
+        double e1[6], e2[6];
+        for (int i = 0; i < 6; ++i) { e1[i] = E_ISO[i] + h * d_txc[i]; e2[i] = E_ISO[i] + 2.0 * h * d_txc[i]; }
+        HSState sa, sb; double Ca[6][6], Cb[6][6];
+        return_map_3d_comp(p, st, e1, sa, Ca);
+        return_map_3d_comp(p, st, e2, sb, Cb);
+        double num = 0.0, num_old = 0.0, den = 0.0;
+        for (int i = 0; i < 6; ++i) {
+          double fd = (-3.0 * s0.sig[i] + 4.0 * sa.sig[i] - sb.sig[i]) / (2.0 * h);
+          double cd = 0.0, co = 0.0;
+          for (int j = 0; j < 6; ++j) { cd += C0[i][j] * d_txc[j]; co += C_old[i][j] * d_txc[j]; }
+          num = std::max(num, std::fabs(fd - cd));
+          num_old = std::max(num_old, std::fabs(fd - co));
+          den = std::max(den, std::fabs(fd));
+        }
+        double err_fd2 = num / den, err_old_fd2 = num_old / den;
+        std::printf("QTR0VT %s regime_at_qtr=%s q_tr=%.2e err=%.3e err_fd2=%.3e err_old=%.3e err_old_fd2=%.3e "
+                    "C33_ratio=%.4f C33_ratio_old=%.4f\n",
+                    nm, reg_name(reg), t.q_tr, err, err_fd2, err_old, err_old_fd2,
+                    C0[3][3] / Cd[3][3], C_old[3][3] / Cd[3][3]);
+        gate(err <= 1.0e-6, "qtr0v_txc", nm, err, 1.0e-6);
+        gate(err_fd2 <= 1.0e-6, "qtr0v_txc_fd2", nm, err_fd2, 1.0e-6);
+        gate(err_old > 1.0e-2, "qtr0v_txc_old_must_miss", nm, err_old, 1.0e-2);
+      }
+
+  // WP-285 (G15): off x = +-1 no q_tr = 0 tangent is exact (the limit depends on the Lode angle
+  // of the perturbation and carries an O(1) n_s (x) q_tr dk/dx term), so the criterion fixed
+  // before the change is "no direction worse than the shipped pre-WP-285 tangent". Metric: the
+  // error along the step direction itself (what Newton's first iterate sees),
+  //   err = |C d - C_dual d| / |C_dual d|,  C_dual the dual at the 1e-9 perturbation along d,
+  // for the kernel tangent (err_new) and old_isotropic_tangent (err_old). Directions: TXE, shear
+  // 12, x = 0 (1, -1, 0), a mixed one and 8 fixed pseudo-random deviatoric ones (splitmix64,
+  // seed 1201: the same on every compiler). Plain HS (MC, MN): err_new < err_old, STRICT.
+  // HSsmall: err_new <= err_old (non-strict). Its gamma_p-virgin point keeps an O(1) kink
+  // (dGe/deps = G'(gamma) (2/gamma1) H1_dev at gamma = 0) that no tangent removes, so both are
+  // ~1 there; G15 claims only that it is not made worse. iso_floor: max over the entries an
+  // isotropic tangent leaves at zero (shear-normal and shear-shear off-diagonal) of |C_dual| /
+  // max|C_dual| -- a lower bound of rel66 for ANY q_tr = 0 tangent (why the QTR0V xfail stays).
+  {
+    struct SplitMix {
+      unsigned long long s;
+      double next() {   // uniform in [-1, 1)
+        unsigned long long z = (s += 0x9E3779B97F4A7C15ULL);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        z = z ^ (z >> 31);
+        return 2.0 * (static_cast<double>(z >> 11) * (1.0 / 9007199254740992.0)) - 1.0;
+      }
+    };
+    struct Dir { std::string n; double d[6]; };
+    std::vector<Dir> dirs;
+    dirs.push_back({"txe", {-2.0, 1.0, 1.0, 0.0, 0.0, 0.0}});
+    dirs.push_back({"d12", {0.0, 0.0, 0.0, 1.0, 0.0, 0.0}});
+    dirs.push_back({"x0", {1.0, -1.0, 0.0, 0.0, 0.0, 0.0}});
+    dirs.push_back({"mix", {1.0, 0.2, -1.2, 0.3, -0.2, 0.1}});
+    SplitMix rng{1201ULL};
+    for (int k = 0; k < 8; ++k) {
+      Dir r; r.n = "rnd" + std::to_string(k);
+      for (int i = 0; i < 6; ++i) r.d[i] = rng.next();
+      dirs.push_back(r);
+    }
+    for (Dir& dd : dirs) {   // deviatoric, unit norm
+      double m = (dd.d[0] + dd.d[1] + dd.d[2]) / 3.0;
+      for (int i = 0; i < 3; ++i) dd.d[i] -= m;
+      double nn = 0.0;
+      for (int i = 0; i < 6; ++i) nn += dd.d[i] * dd.d[i];
+      nn = std::sqrt(nn);
+      for (int i = 0; i < 6; ++i) dd.d[i] /= nn;
+    }
+    auto along = [](const double A[6][6], const double B[6][6], const double d[6]) {
+      double num = 0.0, den = 0.0;
+      for (int i = 0; i < 6; ++i) {
+        double a = 0.0, b = 0.0;
+        for (int j = 0; j < 6; ++j) { a += A[i][j] * d[j]; b += B[i][j] * d[j]; }
+        num += (a - b) * (a - b);
+        den += b * b;
+      }
+      return std::sqrt(num / den);
+    };
+    for (int small = 0; small < 2; ++small)
+      for (int lode : {LODE_MC, LODE_MN}) {
+        HSParams p = small ? hss_params(lode) : base_params(lode);
+        std::string set = std::string(small ? "hss_" : "hs_") + (lode == LODE_MC ? "mc" : "mn");
+        HSState st = init_state(p, SIG_ISO, 1.0);
+        HSState s0; double C0[6][6];
+        int reg0 = return_map_3d_comp(p, st, E_ISO, s0, C0);
+        if (!(st.gamma_p <= 1.0e-12) || reg0 != REGIME_CAP) {
+          std::printf("FAILSTATE qtr0vd %s gamma_p=%.3e regime=%s\n", set.c_str(), st.gamma_p, reg_name(reg0));
+          ++n_fail;
+          continue;
+        }
+        Trial t0; make_trial(p, st, E_ISO, t0);
+        double ps0, qs0, sens0[2][4], C_old[6][6];
+        shipped_solve(p, st, t0, REGIME_CAP, ps0, qs0, sens0);
+        old_isotropic_tangent(t0, sens0, C_old);
+        for (const Dir& dd : dirs) {
+          double e_q[6];
+          for (int i = 0; i < 6; ++i) e_q[i] = E_ISO[i] + 1.0e-9 * dd.d[i];
+          HSState s1; double C1[6][6];
+          int reg = return_map_3d_comp(p, st, e_q, s1, C1);
+          Trial t; make_trial(p, st, e_q, t);
+          double ps, qs, sens[2][4], Cd[6][6], sd[6];
+          shipped_solve(p, st, t, reg, ps, qs, sens);
+          dual_full(p, st, e_q, t, reg, -1, ps, qs, Cd, sd);
+          double err_new = along(C0, Cd, dd.d), err_old = along(C_old, Cd, dd.d);
+          double mx = 0.0, fl = 0.0;
+          for (int i = 0; i < 6; ++i)
+            for (int j = 0; j < 6; ++j) {
+              mx = std::max(mx, std::fabs(Cd[i][j]));
+              bool iso_zero = ((i < 3) != (j < 3)) || (i >= 3 && j >= 3 && i != j);
+              if (iso_zero) fl = std::max(fl, std::fabs(Cd[i][j]));
+            }
+          std::printf("QTR0VD %s %s x=%+.3f regime_at_qtr=%s err_new=%.3e err_old=%.3e rel66_new=%.3e "
+                      "rel66_old=%.3e iso_floor=%.3e\n",
+                      set.c_str(), dd.n.c_str(), t.x, reg_name(reg), err_new, err_old, rel66(C0, Cd),
+                      rel66(C_old, Cd), fl / mx);
+          std::string nm = set + "_" + dd.n;
+          if (small) gate(err_new <= err_old, "qtr0vd_hss_no_worse", nm, err_new, err_old);
+          else gate(err_new < err_old, "qtr0vd_no_worse", nm, err_new, err_old);
+        }
+      }
   }
 
   // the corner sens across the cap-hardening kink max(0, deps_v^pc), just past the
@@ -1419,6 +1878,28 @@ int main() {
     fdc_leg("hss_partial_reversal_" + s, pr, r2, PR_E2);
     fdc_leg("hss_partial_synthetic_" + s, ph, h1, e_ps);
     fdc_leg("hs_shear_" + s, p, init_state(p, SIG_OCR, 15.0), E_SH);
+  }
+
+  // WP-285 (G08): Masing splits after a reset with stage-0 strain (e_dev_ref != 0)
+  {
+    HSParams p = g08_params();
+    HSState a, b;
+    g08_states(p, a, b);
+    double Pn[6], Pf[6];
+    for (int i = 0; i < 6; ++i) { Pn[i] = -1.5 * G08_D1[i]; Pf[i] = 1.5 * G08_D1[i]; }
+    const double P1[6] = {-3.3e-5, -2.5e-5, 6.4e-5, 3.0e-5, -8.0e-5, 1.84e-4};
+    const double P2[6] = {-3.3e-5, -3.0e-6, 1.2e-4, -1.45e-4, -1.0e-5, 1.59e-4};
+    struct Row { const char* name; const double* P; int kept; };
+    const Row rows[4] = {{"noreset_split", Pn, 3}, {"fullreset_split", Pf, 0},
+                         {"partial1_split", P1, 1}, {"partial2_split", P2, 2}};
+    for (const Row& r : rows) {
+      origin_leg(r.name, p, a, b, r.P, r.kept);
+      double ea[6];
+      for (int i = 0; i < 6; ++i) ea[i] = G08_EPS0[i] + r.P[i];
+      fdc_leg(std::string("origin_") + r.name, p, a, ea);
+    }
+    std::printf("ORIGINSUM rows=%d worst_err=%.3e worst_twin=%.3e least_twin_pre=%.3e\n", n_origin, worst_origin,
+                worst_origin_twin, least_origin_pre);
   }
 
   // timing: return_map_3d_comp at the shear+cap state, -cornerSens fd vs dual, and the sens alone

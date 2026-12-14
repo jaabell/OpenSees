@@ -17,9 +17,9 @@ recipe: `SRC/material/nD/LadrunoDual.h`, `SRC/material/nD/LadrunoJ2Kernel.h` (`r
 and `tests/ladruno_uniaxialj2_dual_check.cpp` (oracle + bit-identity + break-the-gate patterns),
 and the two WP-262 quirk fragments in `Ladruno_implementation/ledger/quirks/`.
 
-Your worktree was created from WP-262's head. First act: `git switch -c wp/<n>-<slug>` there.
+First act in your worktree: `git switch -c wp/<n>-<slug>`.
 Open your draft PR yourself: `gh pr create --repo nmorabowen/OpenSees --base ladruno --draft
---head wp/<n>-<slug>` (until #1172 merges its diff includes WP-262; say so in the body). Do not
+--head wp/<n>-<slug>`. Do not
 run `build.bat` (rule 9): when you need a binary run, finish your code, write the test, and say in
 your report exactly which tests the orchestrator must run after building. Report at the end: what
 changed (files), the gates you ran with their exact numbers, what the orchestrator must build/run,

@@ -22,6 +22,7 @@
 // Ladruno WP-245 (program #1131, rcbf-3): see LadrunoNDFiberSection3d.h.
 
 #include "LadrunoNDFiberSection3d.h"
+#include <LadrunoThreads.h>   // WP-260f: LadrunoOutputGuard
 
 #include <NDMaterial.h>
 #include <Vector.h>
@@ -184,6 +185,7 @@ LadrunoNDFiberSection3d::checkGeometry(void)
   for (int i = 0; i < numFibers; i++) {
     const double y = matData[3*i] - yBar, z = matData[3*i+1] - zBar;
     if (!ladruno_shear::inside(spec, y, z)) {
+      LadrunoOutputGuard ladrunoOut;               // WP-260f: no-op outside a threaded region
       opserr << "ERROR section LadrunoNDFiber " << this->getTag() << ": fibre " << i
              << " at (y, z) = (" << y << ", " << z << ") from the centroid lies outside the "
                 "parabolic band |y| <= " << 0.5*spec.hy << ", |z| <= " << 0.5*spec.hz
@@ -207,7 +209,7 @@ LadrunoNDFiberSection3d::setTrialSectionDeformation(const Vector &deforms)
   for (int i = 0; i < 6; i++) ev[i] = deforms(i);
   for (int i = 0; i < 6; i++) for (int j = 0; j < 6; j++) K[i][j] = 0.0;
 
-  static Vector eps(3);
+  static thread_local Vector eps(3);             // WP-260f: per thread
   int res = 0;
   for (int f = 0; f < numFibers; f++) {
     const double y = matData[3*f] - yBar, z = matData[3*f+1] - zBar, A = matData[3*f+2];
@@ -236,7 +238,7 @@ int
 LadrunoNDFiberSection3d::sweep(const double ev[6], double S6[6])
 {
   double a[3][6], b[3][6], epsv[3], sig[3];
-  static Vector eps(3);
+  static thread_local Vector eps(3);             // WP-260f: per thread
   int res = 0;
   for (int i = 0; i < 6; i++) S6[i] = 0.0;
   for (int f = 0; f < numFibers; f++) {
@@ -308,8 +310,8 @@ LadrunoNDFiberSection3d::assembleFromMaterials(void)
 const Matrix&
 LadrunoNDFiberSection3d::getInitialTangent(void)
 {
-  static double kInit[36];
-  static Matrix ki(kInit, 6, 6);
+  static thread_local double kInit[36];          // WP-260f: per thread
+  static thread_local Matrix ki(kInit, 6, 6);
   ki.Zero();
   double a[3][6], b[3][6], D[3][3], K[6][6];
   for (int i = 0; i < 6; i++) for (int j = 0; j < 6; j++) K[i][j] = 0.0;
@@ -499,4 +501,25 @@ LadrunoNDFiberSection3d::commitSensitivity(const Vector& dedh, int gradIndex, in
 {
   if (spec.profile == ladruno_shear::PARABOLIC) return -1;
   return NDFiberSection3d::commitSensitivity(dedh, gradIndex, numGrads);
+}
+
+// Ladruno WP-260f: see the declaration. Every fibre material answers, or the section refuses.
+bool
+LadrunoNDFiberSection3d::ladrunoThreadSafeUpdate(void) const
+{
+  for (int i = 0; i < numFibers; i++)
+    if (theMaterials[i] == 0 || !theMaterials[i]->ladrunoThreadSafeUpdate())
+      return false;
+  return true;
+}
+
+bool
+LadrunoNDFiberSection3d::ladrunoThreadSafeForm(void) const
+{
+  if (!this->ladrunoThreadSafeUpdate())
+    return false;
+  for (int i = 0; i < numFibers; i++)
+    if (!theMaterials[i]->ladrunoThreadSafeForm())
+      return false;
+  return true;
 }

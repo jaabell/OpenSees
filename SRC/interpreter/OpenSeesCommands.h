@@ -285,6 +285,7 @@ int OPS_LadrunoMortarPenetration();    // Ladruno: ADR-41 C2.2 query (max ‖ḡ
 int OPS_LadrunoEdgePenetration();      // Ladruno: ADR-57 E6 query (max edge-edge ALM ‖gN‖ penetration)
 int OPS_LadrunoMortarTieResidual();    // Ladruno: ADR-41 C4 query (max ‖r̄‖ tie bond)
 int OPS_LadrunoContactForce();         // Ladruno: ADR-39 B3 query (NTS nodal contact force)
+int OPS_LadrunoNtsOwner();             // Ladruno #1227: 3D NTS owner facet of a slave (committed, trial)
 int OPS_LadrunoContactTangent();       // Ladruno: WP-274 runtime contact tangent switch
 int OPS_LadrunoBeginAugment();         // Ladruno: ADR-41 D1 (open held-load augmentation sweep)
 int OPS_LadrunoEndAugment();           // Ladruno: ADR-41 D1 (close held-load augmentation sweep)
@@ -306,6 +307,7 @@ int OPS_LadrunoArcLengthCmd();   // Ladruno: Layer-B reduceStep/revert runtime c
 int OPS_LadrunoLoadControlCmd();   // Ladruno (ADR-80 S1): setDeltaLambda without reconstructing
 int OPS_LadrunoDRCmd();          // Ladruno: rung-5 DR settling/micro-burst query command
 int OPS_LadrunoSymmetryGuard();  // Ladruno WP-221: half-storage asymmetry guard query
+int OPS_LadrunoActivate();       // Ladruno WP-296: element activation keeping the sparsity
 int OPS_Recorder();
 int OPS_eleForce();
 int OPS_eleDynamicalForce();

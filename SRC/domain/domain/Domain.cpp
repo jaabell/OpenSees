@@ -4600,8 +4600,12 @@ Domain::calculateNodalReactions(int flag)
   }
 
   ElementIter &theElements = this->getElements();
+  // Ladruno WP-296 (ADR-296): an inactive element (ladrunoActivate off) is out
+  // of the model, so it must not reach the reactions either (its body force
+  // would). Before WP-296 no interpreter could deactivate an element, so this
+  // changes no existing result.
   while ((theElement = theElements()) != 0)
-    if (theElement->isSubdomain() == false)
+    if (theElement->isSubdomain() == false && theElement->isActive())
       theElement->addResistingForceToNodalReaction(flag);
   return 0;
 }

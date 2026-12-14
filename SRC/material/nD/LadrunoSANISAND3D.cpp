@@ -174,7 +174,9 @@ LadrunoSANISAND3D::getTangent()
 		return mCe;
 	else if (mTangType == 1)
 		return mCep;
-	else if (mLadrunoDualTangent != 0 && mLadrunoDualValid)   // Ladruno WP-272: -dualTangent on
+	if (mLadrunoDualTangent != 0)                             // Ladruno WP-279: compute an owed dual tangent
+		this->ladrunoDualEnsure();
+	if (mLadrunoDualTangent != 0 && mLadrunoDualValid)        // Ladruno WP-272: -dualTangent on
 		return mCepDual;
 	else if (mLadrunoDualTangent != 0 && mLadrunoDualCapped)  // Ladruno WP-272: above the cap
 		return mCep;

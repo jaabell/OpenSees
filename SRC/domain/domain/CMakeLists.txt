@@ -8,9 +8,11 @@ target_sources(OPS_Domain
   PRIVATE
     Domain.cpp
     DomainModalProperties.cpp
+    LadrunoActivation.cpp   # Ladruno WP-296: ladrunoActivate + orphan-DOF stamp
   PUBLIC
     Domain.h
     DomainModalProperties.h
+    LadrunoActivation.h
     ElementIter.h
     LoadCaseIter.h
     MP_ConstraintIter.h

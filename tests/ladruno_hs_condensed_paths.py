@@ -19,6 +19,22 @@ engine:
 The engine was the main checkout's dist built 2026-11-15, whose HS kernel and material
 behave as abdcf1026's. `tests/test_ladrunoHS_tangent_gate.py::test_condensed_hssmall_paths_pinned`
 compares against it.
+
+WP-285 (G07 floor, owner decision 2026-12-10): the implicit PlaneStress paths at amp 1.5e-3
+and 4e-3 DO cross the tension cutoff (regime 6 at steps 9-15 and 31-37, resp. 7-15 and 29-37;
+the compression bias below keeps only amp 3e-4 out of it, so the pin's "stays out of tension"
+premise is false at amp >= 1.5e-3: issue #1272). There the kernel's tension corner
+can return fully detached (mode 2 or 3: q pinned on the failure line or the cap at p_cut), whose
+consistent tangent is singular in the meridional plane; WP-285 adds 1e-3 C_e to it, which changes the sigma_33 condensation slope
+d22Slope_ and so these two paths by 1.5e-11 and 3.0e-11 of their scale (measured A/B: the same
+tree built with and without the floor; the pre-floor engine is within 1.8e-15 of the pre-WP-268
+pin). The -implex paths do not move (the IMPL-EX trial forms no consistent tangent). Those two
+paths are re-pinned under "repinned" with the floored engine:
+
+    python tests/ladruno_hs_condensed_paths.py --repin tests/data/ladruno_hs_condensed_pin.json <dist\\bin> <key> ...
+
+and the gate compares them with the re-pin at the unchanged 1e-12 and with the pre-WP-268 path
+at the floor's declared bound (the condensation Newton's own tolerance, 1e-10).
 """
 import json
 import math
@@ -34,11 +50,13 @@ NSTEP = 40
 def _strain(amp, k):
     """Compression-biased, non-proportional cycle (tension-positive OpenSees strains).
 
-    Biased to stay OUT of the tension cutoff: there the sigma_33 condensation is nearly
-    flat (sigma_33 hardly depends on eps_33), so eps_33 and the void ratio drift with the
-    element and any tangent change. A quad and a shell already disagree from step 8 on one
-    engine (pre-existing, issue #1202), and a pin through it would measure that,
-    not WP-268.
+    Biased toward compression to keep the paths out of the tension cutoff, where the sigma_33
+    condensation is nearly flat (sigma_33 hardly depends on eps_33), so eps_33 and the void
+    ratio drift with the element and any tangent change. A quad and a shell already disagree
+    from step 8 on one engine (pre-existing, issue #1202), and a pin through it would measure
+    that, not WP-268. The bias keeps only amp 3e-4 out of it: the implicit PlaneStress paths at
+    amp 1.5e-3 and 4e-3 reach the tension regime from steps 9 and 7 (found in WP-285, issue
+    #1272; module docstring).
     """
     exx = -amp * (2.0 + math.sin(0.31 * k))
     eyy = -0.6 * amp * (2.0 + math.sin(0.23 * k + 1.0))
@@ -107,13 +125,29 @@ def paths(ops):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4 or sys.argv[1] != "--write":
-        sys.exit("usage: ladruno_hs_condensed_paths.py --write <fixture.json> <dist\\bin>")
+    usage = ("usage: ladruno_hs_condensed_paths.py --write <fixture.json> <dist\\bin>\n"
+             "       ladruno_hs_condensed_paths.py --repin <fixture.json> <dist\\bin> <key> [<key> ...]")
+    if len(sys.argv) < 4 or sys.argv[1] not in ("--write", "--repin") or \
+            (sys.argv[1] == "--write" and len(sys.argv) != 4) or (sys.argv[1] == "--repin" and len(sys.argv) < 5):
+        sys.exit(usage)
     dist = sys.argv[3]
     os.add_dll_directory(dist)
     sys.path.insert(0, dist)
     import opensees as _ops  # noqa: E402
-    data = {"engine": getattr(_ops, "__file__", ""), "paths": paths(_ops)}
+    if sys.argv[1] == "--write":
+        data = {"engine": getattr(_ops, "__file__", ""), "paths": paths(_ops)}
+        print("wrote", sys.argv[2], len(data["paths"]), "paths")
+    else:
+        # WP-285 (G07 floor): re-pin the named keys with this engine; "paths" (pre-WP-268) is kept
+        with open(sys.argv[2], encoding="utf-8") as f:
+            data = json.load(f)
+        new = paths(_ops)
+        keys = sys.argv[4:]
+        if not set(keys) <= set(new):
+            sys.exit("unknown key(s): %s" % sorted(set(keys) - set(new)))
+        data.setdefault("repinned", {}).update({k: new[k] for k in keys})
+        data["repinned_engine"] = {"engine": getattr(_ops, "__file__", ""),
+                                   "ladrunoBuild": str(_ops.ladrunoBuild()) if hasattr(_ops, "ladrunoBuild") else ""}
+        print("re-pinned", sorted(keys))
     with open(sys.argv[2], "w", encoding="utf-8") as f:
         json.dump(data, f, indent=0)
-    print("wrote", sys.argv[2], len(data["paths"]), "paths")

@@ -85,6 +85,12 @@ class LadrunoMCFTStrip : public NDMaterial
     double getRho(void) {return 0.0;}
 
     int commitState(void);
+
+    // Ladruno WP-260f (260f_ladruno_element_threading.md section 5): the strip's state lives
+    // in its members (eps, sig, D, hC, oT) and the kernel (LadrunoMCFTKernel.h) is pure;
+    // the two prints of setTrialStrain are under LadrunoOutputGuard; nothing throws.
+    bool ladrunoThreadSafeUpdate(void) const { return true; }
+    bool ladrunoThreadSafeForm(void) const { return true; }
     int revertToLastCommit(void);
     int revertToStart(void);
 

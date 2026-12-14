@@ -426,7 +426,8 @@ void *OPS_ASDConcrete3DMaterial(void)
 			"<-implex> <-implexControl $implexErrorTolerance $implexTimeReductionLimit> <-implexAlpha $alpha>"
 			"<-cdf $cdf>"
 			"<-crackPlanes $nct $ncc $smoothingAngle>"
-			"<-eta $eta> <-tangent> <-autoRegularization $lch_ref>\n";
+			"<-eta $eta> <-tangent> <-autoRegularization $lch_ref>"
+			"<-shearRetention $beta0 $eps0>\n";
 		return nullptr;
 	}
 
@@ -447,6 +448,8 @@ void *OPS_ASDConcrete3DMaterial(void)
 	double Kc = 2.0 / 3.0; // default suggested by Lubliner et al.
 	bool tangent = false;
 	bool auto_regularization = false;
+	double shear_retention = 0.0;
+	double shear_retention_eps0 = 1.0;
 	double lch_ref = 1.0;
 	std::vector<double> Te, Ts, Td, Ce, Cs, Cd;
 	double cdf = 0.0;
@@ -637,6 +640,20 @@ void *OPS_ASDConcrete3DMaterial(void)
 			if (!lam_optional_double("cdf", cdf))
 				return nullptr;
 		}
+		else if (strcmp(value, "-shearRetention") == 0) {
+			if (OPS_GetNumRemainingInputArgs() < 2) {
+				opserr << "nDMaterial ASDConcrete3D Error: '-shearRetention' given without the next 2 arguments $beta0 $eps0.\n";
+				return nullptr;
+			}
+			if (!lam_optional_double("beta0", shear_retention))
+				return nullptr;
+			if (!lam_optional_double("eps0", shear_retention_eps0))
+				return nullptr;
+			if (shear_retention < 0.0 || shear_retention > 1.0 || !(shear_retention_eps0 > 0.0)) {
+				opserr << "nDMaterial ASDConcrete3D Error: '-shearRetention' needs 0 <= $beta0 <= 1 and $eps0 > 0.\n";
+				return nullptr;
+			}
+		}
 	}
 
 	// Set a default value of tension strength if none specified
@@ -814,6 +831,8 @@ void *OPS_ASDConcrete3DMaterial(void)
 		opserr << "nDMaterial ASDConcrete3D Error: failed to allocate a new material.\n";
 		return nullptr;
 	}
+	if (shear_retention > 0.0)
+		static_cast<ASDConcrete3DMaterial*>(instance)->setShearRetention(shear_retention, shear_retention_eps0);
 	return instance;
 }
 
@@ -1856,6 +1875,7 @@ int ASDConcrete3DMaterial::commitState(void)
 	// for output purposes
 	xt_max_commit = xt_max;
 	xc_max_commit = xc_max;
+	sr_normal_commit = sr_normal;
 	// done
 	commit_done = true;
 	return 0;
@@ -1917,11 +1937,42 @@ int ASDConcrete3DMaterial::revertToStart(void)
 	xt_max_commit = 0.0;
 	xc_max = 0.0;
 	xc_max_commit = 0.0;
+	sr_normal.Zero();
+	sr_normal_commit.Zero();
 	iso_crack_normal.Zero();
 	iso_crush_normal.Zero();
 
 	// Done
 	return 0;
+}
+
+void ASDConcrete3DMaterial::setShearRetention(double beta0, double eps0)
+{
+	shear_retention = beta0;
+	shear_retention_eps0 = eps0;
+}
+
+void ASDConcrete3DMaterial::shearRetentionProjector(const double n[3], Matrix& P)
+{
+	// P maps a stress (Voigt xx yy zz xy yz xz, tensor shear) to its shear traction on the plane
+	// with normal n, as a symmetric tensor: t = n (x) tau + tau (x) n, tau = s.n - (n.s.n) n.
+	static const int vi[6] = { 0, 1, 2, 0, 1, 0 };
+	static const int vj[6] = { 0, 1, 2, 1, 2, 2 };
+	for (int k = 0; k < 6; ++k) {
+		double sm[3][3] = { {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0} };
+		sm[vi[k]][vj[k]] = 1.0;
+		sm[vj[k]][vi[k]] = 1.0;
+		double sn[3], nsn = 0.0;
+		for (int i = 0; i < 3; ++i) {
+			sn[i] = sm[i][0] * n[0] + sm[i][1] * n[1] + sm[i][2] * n[2];
+			nsn += n[i] * sn[i];
+		}
+		double tau[3];
+		for (int i = 0; i < 3; ++i)
+			tau[i] = sn[i] - nsn * n[i];
+		for (int r = 0; r < 6; ++r)
+			P(r, k) = n[vi[r]] * tau[vj[r]] + tau[vi[r]] * n[vj[r]];
+	}
 }
 
 NDMaterial * ASDConcrete3DMaterial::getCopy(void)
@@ -1958,7 +2009,7 @@ int ASDConcrete3DMaterial::sendSelf(int commitTag, Channel &theChannel)
 	int counter;
 
 	// variable DBL data size
-	int nv_dbl = 131 +
+	int nv_dbl = 139 +
 		ht.serializationDataSize() +
 		hc.serializationDataSize() +
 		svt.serializationDataSize() +
@@ -2026,6 +2077,10 @@ int ASDConcrete3DMaterial::sendSelf(int commitTag, Channel &theChannel)
 	ddata(counter++) = xt_max_commit;
 	ddata(counter++) = xc_max;
 	ddata(counter++) = xc_max_commit;
+	ddata(counter++) = shear_retention;
+	ddata(counter++) = shear_retention_eps0;
+	for (int i = 0; i < 3; ++i) ddata(counter++) = sr_normal(i);
+	for (int i = 0; i < 3; ++i) ddata(counter++) = sr_normal_commit(i);
 	ht.serialize(ddata, counter);
 	hc.serialize(ddata, counter);
 	svt.serialize(ddata, counter);
@@ -2110,6 +2165,10 @@ int ASDConcrete3DMaterial::recvSelf(int commitTag, Channel & theChannel, FEM_Obj
 	xt_max_commit = ddata(counter++);
 	xc_max = ddata(counter++);
 	xc_max_commit = ddata(counter++);
+	shear_retention = ddata(counter++);
+	shear_retention_eps0 = ddata(counter++);
+	for (int i = 0; i < 3; ++i) sr_normal(i) = ddata(counter++);
+	for (int i = 0; i < 3; ++i) sr_normal_commit(i) = ddata(counter++);
 	ht.deserialize(ddata, counter);
 	hc.deserialize(ddata, counter);
 	svt.deserialize(ddata, counter);
@@ -2415,6 +2474,7 @@ int ASDConcrete3DMaterial::compute(bool do_implex, bool do_tangent)
 	stress_eff = stress_eff_commit;
 	xt_max = xt_max_commit;
 	xc_max = xc_max_commit;
+	sr_normal = sr_normal_commit;
 
 	// time factor for explicit extrapolation
 	double time_factor = 1.0;
@@ -2499,6 +2559,9 @@ int ASDConcrete3DMaterial::compute(bool do_implex, bool do_tangent)
 				iso_crack_normal(0) = D.V(0, 0);
 				iso_crack_normal(1) = D.V(1, 0);
 				iso_crack_normal(2) = D.V(2, 0);
+				// crack normal for -shearRetention: the direction of the largest opening so far
+				for (int i = 0; i < 3; ++i)
+					sr_normal(i) = D.V(i, 0);
 			}
 		}
 		if (xc_trial > pc.x) {
@@ -2546,6 +2609,33 @@ int ASDConcrete3DMaterial::compute(bool do_implex, bool do_tangent)
 	stress.addVector(0.0, D.ST, 1.0 - dt_bar);
 	stress.addVector(1.0, D.SC, 1.0 - dc_bar);
 
+	// -shearRetention: restore beta of the shear stress lost to damage on the plane of the
+	// committed crack normal n: stress += beta * Ps(n) * (Seff_trial - stress), with
+	// beta = beta0 / (1 + <n.eps_commit.n>/eps0). Ps(n) and beta are fixed in the step (committed
+	// n and opening), so the update is linear in the effective stress and the secant below is exact.
+	bool do_sr = shear_retention > 0.0 && dt_bar > 0.0;
+	static thread_local Matrix SR(6, 6);   // Ladruno WP-293
+	if (do_sr) {
+		double n[3] = { sr_normal_commit(0), sr_normal_commit(1), sr_normal_commit(2) };
+		const Vector& e = strain_commit;
+		double E3[3][3] = {
+			{ e(0), 0.5 * e(3), 0.5 * e(5) },
+			{ 0.5 * e(3), e(1), 0.5 * e(4) },
+			{ 0.5 * e(5), 0.5 * e(4), e(2) } };
+		double enn = 0.0;
+		for (int i = 0; i < 3; ++i)
+			for (int j = 0; j < 3; ++j)
+				enn += n[i] * E3[i][j] * n[j];
+		double beta = shear_retention / (1.0 + std::max(0.0, enn) / shear_retention_eps0);
+		shearRetentionProjector(n, SR);
+		SR *= beta;
+		static thread_local Vector lost(6);   // Ladruno WP-293
+		lost = D.ST;
+		lost.addVector(1.0, D.SC, 1.0);
+		lost.addVector(1.0, stress, -1.0);
+		stress.addMatrixVector(1.0, SR, lost, 1.0);
+	}
+
 	// tangent matrix
 	if (do_tangent) {
 		static thread_local Matrix W(6, 6);   // Ladruno WP-192
@@ -2554,6 +2644,15 @@ int ASDConcrete3DMaterial::compute(bool do_implex, bool do_tangent)
 			W(i, i) = 1.0;
 		W.addMatrix(1.0, D.PT, -dt_bar);
 		W.addMatrix(1.0, D.PC, -dc_bar);
+		if (do_sr) {
+			// W + beta Ps (I - W)
+			static thread_local Matrix IW(6, 6);   // Ladruno WP-293
+			IW.Zero();
+			for (int i = 0; i < 6; ++i)
+				IW(i, i) = 1.0;
+			IW.addMatrix(1.0, W, -1.0);
+			W.addMatrixProduct(1.0, SR, IW, 1.0);
+		}
 		C.addMatrixProduct(0.0, W, getInitialTangent(), 1.0);
 	}
 

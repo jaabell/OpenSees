@@ -335,6 +335,23 @@ class MaterialPoints {
   virtual void   clearRefusals() {}
   // M_p: largest normal diagonal entry of the current tangent (interface §6.1).
   virtual double normalModulus(int p) = 0;
+  // Ladruno WP-298: diagonal entries of the initial elastic tangent
+  // for O(P) matrix-free P2G nodal diagonal scaling: [Cxx, Cyy, Cxy] in 2D,
+  // [Cxx, Cyy, Czz, Cxy, Cyz, Czx] in 3D. Default falls back to normalModulus(p).
+  virtual void   elasticDiagonalModuli(int p, double Cdiag[6])
+  {
+    const double M = normalModulus(p);
+    Cdiag[0] = Cdiag[1] = Cdiag[2] = M;
+    Cdiag[3] = Cdiag[4] = Cdiag[5] = 0.35 * M;
+  }
+  // Ladruno WP-298: full row-major nv x nv current algorithmic tangent
+  // at particle p's last trial strain (3x3 in 2D, 6x6 in 3D) for consistent matrix-free J*v.
+  // Returns false if not implemented (matrix-free engine falls back cleanly to FD-JVP).
+  virtual bool   getTangent(int p, double *Dmat) const { (void)p; (void)Dmat; return false; }
+  // Full row-major nv x nv initial elastic tangent for O(P) d x d nodal block-Jacobi.
+  virtual bool   getInitialTangent(int p, double *D0) const { (void)p; (void)D0; return false; }
+  // True only when setTrialStrain/getTangent/getInitialTangent are safe for concurrent calls on distinct p.
+  virtual bool   threadSafe() const { return false; }
   // WP-253: called on the calling thread after every loop that ran the calls above on
   // several threads (Engine::advance with nThreads > 1 and matThreaded), so the host can fold
   // what it kept per particle (profiler walls, the first commit refuser). Default: nothing.
@@ -515,10 +532,12 @@ inline double imageCutoffMass(const Grid &g, Basis b, const FaceConditions &fc, 
 // grad W (nd); the per-component S'_{.,a} = S + s_a S_ghost (nd values) and
 // grad S'_{.,a} (nd x nd, component-major). For GIMP / linear, or with no `fix`
 // face in reach, W = S'_a = S. Returns true when any sign is -1.
+// WP-298: when wantSc is true (default), always appends oSc/odSc; when false,
+// appends them only when odd == true (eliminating interior odd-fold scratch).
 inline bool foldedSupport(const Grid &g, Basis b, const FaceConditions &fc, const double *x,
                           const double *lp, std::vector<long> &oNode, std::vector<double> &oW,
                           std::vector<double> &odW, std::vector<double> &oSc,
-                          std::vector<double> &odSc)
+                          std::vector<double> &odSc, bool wantSc = true)
 {
   const int nd = g.ndm;
   // per axis: own targets, unsigned and per-component 1D factors
@@ -567,17 +586,19 @@ inline bool foldedSupport(const Grid &g, Basis b, const FaceConditions &fc, cons
           for (int d = 0; d < nd; d++) if (d != e) gW *= w[d][kk[d]];
           odW.push_back(gW);
         }
-        for (int a = 0; a < nd; a++) {
-          double S = 1.0;
-          for (int d = 0; d < nd; d++) S *= sc[d][kk[d]][a];
-          oSc.push_back(S);
-        }
-        for (int a = 0; a < nd; a++)
-          for (int e = 0; e < nd; e++) {
-            double gS = dsc[e][kk[e]][a];
-            for (int d = 0; d < nd; d++) if (d != e) gS *= sc[d][kk[d]][a];
-            odSc.push_back(gS);
+        if (wantSc || odd) {
+          for (int a = 0; a < nd; a++) {
+            double S = 1.0;
+            for (int d = 0; d < nd; d++) S *= sc[d][kk[d]][a];
+            oSc.push_back(S);
           }
+          for (int a = 0; a < nd; a++)
+            for (int e = 0; e < nd; e++) {
+              double gS = dsc[e][kk[e]][a];
+              for (int d = 0; d < nd; d++) if (d != e) gS *= sc[d][kk[d]][a];
+              odSc.push_back(gS);
+            }
+        }
       }
   return odd;
 }
@@ -837,6 +858,11 @@ struct Particles {
 // --------------------------------------------------------------------------- //
 //  The engine                                                                  //
 // --------------------------------------------------------------------------- //
+
+// Forward declarations for LadrunoMPMMatrixFree.h (WP-298)
+struct MFConfig;
+struct MFStepInput;
+struct MFStats;
 
 // WP-232l route S (tests/mpm_twophase_interface.md §1 "Route S", §5 P11, §7a Q4, §7b): what the
 // host hands one mode-F u-p step (Engine::advanceUP, LadrunoMPMRouteS.h), and what it reads back.
@@ -1205,6 +1231,10 @@ class Engine {
   // -2 (a material refused at commit: the run must be aborted — W17).
   // WP-232l route S: the u-p step of a two-phase (or plate / traction) epoch in mode F
   int advanceUP(double dt, double lambda, MaterialPoints &mats, UPStep &u, std::string &err);
+  // Ladruno WP-298: matrix-free Newton-Krylov implicit MPM step
+  int advanceMatrixFree(double dt, double lambda, MaterialPoints &mats,
+                        const MFConfig &cfg, const MFStepInput &in,
+                        MFStats &stats, std::string &err);
 
   int advance(double dt, double lambda, MaterialPoints &mats, std::string &err)
   {
@@ -1817,5 +1847,6 @@ class Engine {
 #include "LadrunoMPMRouteS.h"     // WP-232l: Engine::advanceUP (route S)
 #include "LadrunoMPMThreads.h"    // WP-253: Engine::advanceThreaded (mode F, nThreads > 1)
 #include "LadrunoMPMContact.h"    // WP-232m: Engine::advanceContact (mode F, contact rows)
+#include "LadrunoMPMMatrixFree.h" // Ladruno WP-298: matrix-free Newton-Krylov implicit MPM (Engine::advanceMatrixFree)
 
 #endif

@@ -39,3 +39,23 @@ either side of the shear -> tension switch. Against the dual IFT, sens and C_alg
 <= 4.5e-16. The apex case (sigma_t >= c cot phi) ships exactly 1e-3 C_e. That is a Newton-rate
 floor in the tangent only, where the exact tangent is 0. It is kept, per WP-263's lesson
 that an exact tangent can break a solve.
+
+#### Follow-up (WP-285)
+
+The "apex collapse stays only for sigma_t >= c cot(phi)" of round 4 was the same bug one level
+down. The cutoff is p_cut = max(p_min - a, -sigma_t), so the collapse applied whenever p_cut is the
+FLOORED apex p_min - a: sigma_t >= a - p_min, and by default every deck with c cot phi <= p_min
+(every c = 0 deck, and the T5 deck c 0.02 / phi 27.47). The floored apex is not a point: the cone
+admits q <= M_c p_min / Theta there, and with psi > 0 the dilatancy lifts p back above p_cut
+(lambda_t < 0). The collapse never tested lambda_t, so sigma(eps) jumped by O(q_tr) at p_tr = p_cut
+(12.19 kPa at p0 0.5, q_tr 20) and the associated T5 Prandtl strip walled at s/B ~ 0.001. WP-285 G07
+deletes the collapse: every p_tr <= p_cut trial goes through `solve_tension_corner`, with the
+consistent tangent, plus the owner's 1e-3 C_e floor at the fully detached returns (modes 2 and 3,
+and mode 0 where the cap has collapsed to the apex, q_lim = 0, the stress-free c' = 0 point)
+in both apex cases (the 1e-3 C_e that this section kept is now that floor: the exact tangent at the
+floored apex is not 0 but the corner's, which in modes 2 and 3 annihilates the meridional plane).
+The round-4 gates did not see it: the continuity scan ran above the apex only, and kernel_check's
+apex block (exit 7) pinned sigma = p_cut I. Quirks `WP-285-hs-floored-apex-tension-skips-lambda-t`
+and `WP-285-hs-detached-tension-corner-tangent-is-singular`.
+The cap-on associated T5 wall (#1264) is a different mechanism (regime chattering, no jump); on
+WP-285 pin 14c6fa0cc it still walls, later (s/B 0.0028825, 45.25 kPa; comment on #1264).
