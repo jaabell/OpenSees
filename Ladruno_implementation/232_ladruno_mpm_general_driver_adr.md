@@ -1077,6 +1077,44 @@ which the driver refuses); its test arrives with the first admitted length consu
 >   mode F refuses `database` save (§5.2) and mode A refuses contact, so the restart pack is
 >   unchanged. Mode-F restart with contact is a follow-up.
 
+> **Amendment (232m, 2026-12-14): the contact step as built, and its known limits.** PR #1220.
+> The spec is `tests/mpm_contact_interface.md`, frozen at `9534c9769` and amended twice before
+> the code that uses each amendment. The engine is `LadrunoMPMContact.h`.
+>
+> - **As built, beyond the kickoff text.**
+>   - *The gap check is in v1* (spec Amendment 1, K5′, `44f6b5933`). The velocity criterion alone
+>     engaged pair nodes 0.6–1.5 h early in C5 and 2.3–3.0 h along C3's 45° line, so a pair node
+>     is corrected only if it approaches **and** the particle extents meet: with
+>     l_p = Σ|n_a|·lp_pa, d = min_B(x·n − l_p) − max_A(x·n + l_p) ≤ 0 at t_n, over the node's
+>     entries and its slaved ghosts' (reflected about the face). The second projection reuses the
+>     gap verdict and tests approach afresh. The kickoff limit "no gap check, about one cell
+>     early" no longer holds.
+>   - *Fixed components leave the normal* (Amendment 2, K4″, `60b8a0ef7`). On a `fix` symmetry
+>     plane the K4′ normal lay almost in the plane and v_rn ≈ 0, so the plane's nodes were never
+>     corrected (0.14 h overlap); the held components are now zeroed in both gradients first.
+>   - Mode A, route S and the WP-298 matrix-free driver all refuse a row at `mpm analyze`.
+> - **Gates.** C0, C1 (T10 bit for bit on Windows), C2, C4, C5, C6–C11 pass on their registered
+>   bands. Two rulings were made after a miss, before the reruns that used them:
+>   - *C3:* the registered clause "contact's restitution exceeds single-field's" **missed**
+>     (contact e 0.886 / 0.899 against single-field 0.944 / 0.929 at R/8, R/16). The diagnosis is
+>     that its premise was wrong. Frictionless elastic discs rebound with e < 1 because vibration
+>     stays trapped, and single-field MPM's shared field cushions the impact over about 2 h, so it
+>     is no reference for e. Replacement gates: separation without bonding, e converging
+>     (|e16 − e8| ≤ 0.5 |e8 − e4|), and an energy guard of ±0.05 set after the +2.7 % at R/16 was
+>     seen. They pass, and the miss stands as reported.
+>   - *C5, K-C5s:* the a/16 equilibrium (band 0.02, unchanged) is read once the run is
+>     quasi-static (|ΔP/Pt| < 0.002 over a 1000-step block and |v_cm,y| < 1e-3 m/s, cap
+>     3 × steps). The earlier P 0.938 was read while the cylinder still sank at 0.0136 m/s; settled,
+>     P is 0.989.
+> - **Known limits in v1.**
+>   - Restitution and the end energy grow with refinement under contact
+>     (E_end/E0 0.949 / 1.009 / 1.027 at R/4, R/8, R/16): #1224.
+>   - K6 / K6a stand: three contacting fields at a node, or two unjoined ones, refuse the step.
+>   - Explicit only; implicit contact is phase 8's seam. No restart with contact.
+>   - Cost: ×1.06–×1.22 per particle-step against the single-field path (C11, esmeralda).
+>   - The early-contact distance (R row, 3.03 h at R/4) was measured before K5′ and is superseded;
+>     it was not re-measured with the gap check.
+
 ## 9. The first slice and the phase order
 
 **Slice 1 — the fork and apeGmsh together, contract first.**

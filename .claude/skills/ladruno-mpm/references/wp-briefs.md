@@ -2262,6 +2262,27 @@ the oracle, or the fork's own FE contact on the same geometry, never MPM.
 
 The orchestrator checks the revision against this list, and the spec is then frozen.
 
+**Rulings after the freeze (orchestrator; each before the code or the rerun that uses it).** They
+supersede the decisions and gates above where they differ. The ADR's "Amendment (232m, 2026-12-14)"
+carries the as-built algorithm.
+
+- **K5′ (spec Amendment 1, `44f6b5933`), replacing K5:** the extent gap check is in v1. A pair node is
+  corrected only if it approaches and d = s_B − s_A ≤ 0 at t_n. The velocity criterion alone engaged
+  0.6–1.5 h early in C5. A 16th tally `nGapOpen`; `d` is the pair record's last column.
+- **K4″ (spec Amendment 2, `60b8a0ef7`):** the components a `fix` holds at the node are zeroed in
+  both gradients before the normal is formed.
+- **C3 (2026-12-04, `318832c94`): the registered clause "contact's restitution exceeds single-field's"
+  MISSED, and the miss is reported.** Contact e is 0.886 / 0.899 against single-field 0.944 / 0.929 at
+  R/8, R/16. Its premise was wrong: single-field MPM is no reference for e. Replacement gates, all
+  passing: separation without bonding at R/8 and R/16; e converging,
+  |e16 − e8| ≤ 0.5 |e8 − e4|; and an energy guard of ±0.05 at R/8 and R/16, set after the +2.7 % was
+  seen. The energy growth is #1224. Accepting the miss is the owner's call at the ready-flip.
+- **C5, K-C5s (2026-12-05, `0016efe94`):** the band is unchanged. It is read only once the run is
+  quasi-static: |ΔP/Pt| < 0.002 over a 1000-step block and the cylinder's |v_cm,y| < 1e-3 m/s, capped
+  at 3 × steps. An unsettled run fails. This was ruled after the unsettled P 0.938.
+- **C11 on esmeralda (owner, 2026-12-05):** a new esmeralda baseline from the pre-contact merge base.
+  esmeralda's build has no PARDISO, so its mode-A row runs on UmfPack (`LADRUNO_MPM_BENCH_SOLVER_A`).
+
 ## WP-244 — the footing box keeps the soil (fix #1112; not a §9 phase)
 
 Draft #1136, branch `wp/244-mpm-footing-track`. Pre-registered 2026-11-20, before any footing

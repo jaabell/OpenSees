@@ -46,13 +46,13 @@ C5 redesigned before any engine number.
 **Amendment 2 (K4″).** On a `fix xmin x` symmetry plane, the K4′ normal was almost horizontal
 and `v_rn ≈ 0`, so the plane's nodes were never corrected; the bodies overlapped there by 0.14 h.
 
-**Gate rulings of 2026-12-05** (frozen before the runs that use them):
-- **C3** (`318832c94`): the strict-xfail restitution test is replaced. Separation with no bonding
+**Gate rulings after a miss** (orchestrator's, each frozen before the rerun that uses it; recorded in the brief and the ADR's "Amendment (232m, 2026-12-14)"):
+- **C3** (2026-12-04, `318832c94`): the registered clause "contact's restitution exceeds single-field's" **missed** (contact e 0.886 / 0.899, single-field 0.944 / 0.929 at R/8, R/16); its premise was wrong (single-field MPM is no reference for e). The strict xfail is replaced by: Separation with no bonding
   (v_rel changes sign, no correction in the last 10 % of steps, the extents end apart); e converges,
   |e16 − e8| ≤ 0.5 |e8 − e4|; and an energy **guard** |E_end/E0 − 1| ≤ 0.05. Separation and the
   guard are gated at R/8 and R/16; R/4 is reported. The guard was set
   after the oracle's +2.7 % was seen, and is labelled so. The energy growth itself is #1224.
-- **C5, K-C5s** (`0016efe94`): after `steps`, the run continues in 1000-step blocks until
+- **C5, K-C5s** (2026-12-05, `0016efe94`): after `steps`, the run continues in 1000-step blocks until
   |ΔP/Pt| < 0.002 over a block **and** the cylinder's mass-weighted |v_cm,y| < 1e-3 m/s, capped at
   3 × steps; an unsettled run fails. The P 0.938 that had missed the band was a run read while the
   cylinder was still sinking at 0.0136 m/s.
@@ -64,16 +64,16 @@ and `v_rn ≈ 0`, so the plane's nodes were never corrected; the bodies overlapp
 | C0 | Oracle match, rel 1e-12: the 2×2 patch and two blocks closing on a 6×6 grid, μ 0 and 0.3 | Pass. 232m-V refilled the oracle for K5′ and K4″ |
 | C1 | Off is bit-identical: the MPM suite, T10's 24 single-phase cases bit for bit on Windows, 1/2/4/8 threads | MPM suite green in Zone-A 49217064916 (merge head `f7b45b4c5`; T10 within rel 1e-8 on GCC). Windows T10: **WINDOWS_T10** |
 | C2 | Two-disc impact, μ 0: momentum rel 1e-13 every step; label swap rel 1e-13 | Pass |
-| C3 | Separation without bonding; interpenetration ≤ 0.5 h; e converges; energy guard | Pass, 6/6 (esmeralda job 12519): e 0.775 / 0.886 / 0.899 at R/4, R/8, R/16 (\|e16 − e8\| 0.013 ≤ 0.056); E_end/E0 1.009 / 1.027 at R/8, R/16 (guard ±0.05; R/4's 0.949 is reported, not gated); last corrections at steps 2622 and 2684 of 3000 (R/16 clears the last 10 % by 16 steps) |
+| C3 | Registered: separation; interpenetration ≤ 0.5 h; contact e > single-field e. Replacement (after the miss): separation without bonding; e converges; energy guard | **Registered restitution clause: MISS** (above). Separation, interpenetration and the replacement gates pass, 6/6 (esmeralda job 12519): e 0.775 / 0.886 / 0.899 at R/4, R/8, R/16 (\|e16 − e8\| 0.013 ≤ 0.056); E_end/E0 1.009 / 1.027 at R/8, R/16 (guard ±0.05; R/4's 0.949 is reported, not gated); last corrections at steps 2622 and 2684 of 3000 (R/16 clears the last 10 % by 16 steps) |
 | C4 | Frictional slide on a deformable slab: μ 0.3 within 0.03 of 0.97678 m; μ 0.7 slide ≤ 0.01 m | Pass |
-| C5 | Hertz: a and p0 within 0.10 at a/16, converging from a/8; equilibrium within 0.02 of P, settled (K-C5s) | Pass (esmeralda job 12532, `2b845a566`). a/8: P 0.992, a 1.030, p0 0.957, settled at 9375. a/16: P **0.989**, a 1.010, p0 0.990, settled at 32 750 (cap 56 250). Bonded control, reported: P 2.30, a 1.41, p0 1.59 |
+| C5 | Hertz: a and p0 within 0.10 at a/16, converging from a/8; equilibrium within 0.02 of P, settled (K-C5s, ruled after the miss; band unchanged) | Pass (esmeralda job 12532, `2b845a566`; `LadrunoMPMContact.h` unchanged since, and the WP-298 merge adds only the matrix-free path). a/8: P 0.992, a 1.030, p0 0.957, settled at 9375. a/16: P **0.989**, a 1.010, p0 0.990, settled at 32 750 (cap 56 250). Bonded control, reported: P 2.30, a 1.41, p0 1.59 |
 | C6 | 3D cube on a free block, μ 0.3: momentum rel 1e-13, interpenetration ≤ 0.5 h, threads | Pass |
 | C7 | 1/2/4/8 threads bit-identical: C2, C4, C6, shuffled particles, `bspline3` C2 | Pass |
 | C8 | Refusals: mode A, route S, matrix-free, unknown body, self-pair, μ < 0, K6, both K6a cases | Pass. "Body has no particle" cannot be reached from the command set; it stays as a guard |
 | C9′ | The mode-A restart tests unchanged; a row is refused at mode A's (and matrix-free's) first `mpm analyze` | Pass |
-| C10 | Three mutants turn C0 red; MPM ZERO/SCALE not lowered | Pass (esmeralda job 12516, mutants built from `2b845a566`, C0 baseline 56/56): NOAPPROACH 16/56, NORMALFLIP 28/56, NOFRICTION 24/56; survivors are C0's oracle-only self-checks. Floors ratcheted to 0.28 / 0.49 / 0.42 |
+| C10 | Three mutants turn C0 red; MPM ZERO/SCALE not lowered | Pass (esmeralda job 12516, mutants built from `2b845a566`, C0 baseline 56/56): NOAPPROACH 16/56, NORMALFLIP 28/56, NOFRICTION 24/56; C0 has 28 engine-vs-oracle tests, so 12 (NOAPPROACH) and 4 (NOFRICTION) engine tests survive, and none for NORMALFLIP. No C0 case has a non-approaching node with the gap closed. Floors ratcheted to 0.28 / 0.49 / 0.42 |
 | C11 | `regress.py`: no row slower than max(10 %, 2 × spread); contact overhead per particle-step, reported | Pass (esmeralda job 16373, node14, one job; baseline `87ede8fac`, check `2b845a566`): +2.1 %, −1.5 %, +0.4 %, +0.8 %, A row −4.1 %. Overhead ×1.22 / ×1.20 (C4, 1 / 8 threads), ×1.11 / ×1.06 (C6) |
-| R | K5 distance, W against KE, FE Hertz reference | Measured before K5′, on `32b1d5cd3`: K5 3.03 h at R/4; W_cum/KE0 0.31 / 0.55 / 0.94 at R/4, R/8, R/16. FE reference in `c94085ddc` |
+| R | K5 distance, W against KE, FE Hertz reference | **Superseded, not re-measured with K5′.** Measured before the gap check, on `32b1d5cd3`: K5 3.03 h at R/4; W_cum/KE0 0.31 / 0.55 / 0.94 at R/4, R/8, R/16. FE reference in `c94085ddc` |
 
 **C11 moved to esmeralda** (owner, 2026-12-05). The committed `baseline_nmb.json` stays nmb's;
 the esmeralda baseline is new: `Ladruno_scripts/mpm_bench/esmeralda/baseline_esmeralda.json`.
