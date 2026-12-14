@@ -2303,3 +2303,122 @@ L3 r1 / r2). Prescribed nodes are always active ones: the gridvel loop walks `wa
 | F2 the existing gates on the fix | 232j L4 r1–r3 (`mpm_antilocking_warrant.py`), 232k S3 HS r1 / r2 (+ r3 reported), 232j L3 r1 (r2, r3 as recorded), 232f `footing_mildcone_r1..r3` (reported, as before). | Each gate unchanged, its band unchanged. Records ending before s = h/2 must be bit-identical. A record that changes is reported for the owner's acceptance, never re-banded. |
 | F3 #1107's MPM half | L4 r3 with the fix, to s = 0.2 m (s/h = 1.6); L4 r2 extended to s = 0.4 m (s/h = 1.6). | Reported: whether L4 r3 now reaches s = 0.2 m, its q_max against the [110.28, 134.78] band, the failed attempts and halvings, and where the failures cluster in s/h. |
 | F4 SANISAND S3 | The 232k SANISAND probe deck(s) at r1 / r2 with the fix. | Reported only, as in 232k. |
+
+## WP-301 — mode-F restart, with the `mpm contact` rows (232m follow-up; issue #1221)
+
+Kickoff 2026-12-14 (orchestrator, Opus 5.5, started by the 232m orchestrator on the owner's go).
+Branch `wp/301-mpm-modef-restart`, one draft PR. Base: `ladruno` @ `d5f9d0046`, the merge of #1220
+(232m). Scoping: #1221 comment 7431675709 (§1–4). The owner ruled D1–D5 on 2026-12-14
+(#1221 comment 7706298072), all as the scoping recommends, on the condition that the WP brings
+no new debt. **D1–D5 are not reopened.** A worker's objection to one goes in its report and to the
+owner, never into the code.
+
+**Done when:**
+- G1–G5 below pass on one build (all five targets, `ladrunoBuild` checked on the exe and the pyd);
+  a miss is reported with its diagnosis, never a widened band;
+- the paperwork is in the PR: ADR-232 "Amendment (WP-301, <date>)" to §5.2 (`:287`) and the §1
+  non-goal (`:103`); a restart section in `tests/mpm_interface.md` (the scoping's "§6"; the
+  file's §6 is the explicit step today, so the worker adds §6.9 "Restart" or a new numbered
+  section and says which); `tests/mpm_contact_interface.md` §9 marked superseded for mode F (the
+  mode-A refusal stays); the guide; an implementations fragment and a quirk fragment
+  ("mode-F materials live in the host, not in Domain elements: a mode-F save sends them itself");
+- the warrant package (fork checklist), including `regress.py` at the ready-flip;
+- Zone-A green on a dispatched run at the head, then the ready-flip review.
+
+**Facts checked at kickoff** (orchestrator, on `origin/ladruno` @ `d5f9d0046`; the scoping cited
+`8f3a83341` and several lines moved. Workers re-quote, never recall):
+
+- *The refusal.* `LadrunoMPMPattern::sendSelf` (`LadrunoMPMPattern.cpp:431-478`) returns −1 in
+  `MODE_EXPLICIT` (`:434-439`), and in mode A while `eles.empty() && eng.P.size() > 0` (`:440-445`,
+  the before-the-first-step refusal, which stays for mode A). `recvSelf` (`:480-512`) ends in
+  `closeOutput()` (`:511`, "the writer is not restored: re-issue `mpm output`"). The pattern's
+  header is `ID hdr(8)`, payload under a second dbTag `hostPayloadDbTag` (the FileDatastore clobber
+  quirk), then the time series.
+- *The pack.* `MPM_PACK_VERSION = 5` (`LadrunoMPMImplicit.cpp:1571`); `setPackVersion` (`:1573-1591`)
+  refuses <5 with two-phase and <4 with soil; `packState` (`:1594-1693`) upgrades with a WARNING
+  (`:1600-1615`) — D3's pattern; `unpackState` (`:1696-`) accepts 1–5. The comment at `:1658-1660`
+  ("Not reachable … mode F has no restart path") becomes reachable in this WP: fix it.
+- *Mode-F materials.* `std::vector<NDMaterial *> mats; // one owned copy per particle`
+  (`LadrunoMPMPattern.h:330`). Mode A carries them in elements: `LadrunoMPMPoint::sendSelf`
+  (`LadrunoMPMPoint.cpp:1506-1553`: classTag in `hdr(5)`, then `mat->sendSelf` at `:1547`) and
+  `recvSelf` (`:1555-`); after a restore `relinkElements` (`LadrunoMPMImplicit.cpp:629-`) rebuilds
+  `mats[p]`. D1 is this code without the element.
+- *Contact state* (`LadrunoMPMCore.h:984-1016`): rows `std::map<std::pair<int,int>,double> contact`
+  (`:986`); `ContactTally ctLast` (`:994`, `accepted = −1` when no contact step this epoch), `ctSteps`,
+  `ctJnCum, ctJtCum, ctWCum` (`:996`); `contactRecord` and the two dumps (`:998-999`, not packed,
+  restore as off by D2); `contactResetTallies` (`:1000-1008`); `contactQuery` the 16 values
+  (`:1010-1016`, index 15 `nGapOpen`). The mode-A refusal of a row (C9′) is at
+  `LadrunoMPMImplicit.cpp:471-473`, and WP-298's matrix-free driver refuses a row at
+  `LadrunoMPMPattern.cpp:1436-1439`; both stay.
+- *The lifecycle refusal.* `tests/test_ladruno_mpm_lifecycle.py:543-544`
+  (`database File mpm_db`; `expectError database-save { save 1 }`) — G5 turns it into an admission.
+- *Mode A's restart tests* (G4, unchanged): `test_ladruno_mpm_implicit_engine.py:184-205+`
+  (`restart_bar`, `restart_footing`: wipe/restore Python and Tcl, same-process Tcl, fresh-process
+  Python; their band is rel 1e-10, which stays theirs: G1's band for mode F is bit-identity);
+  `test_ladruno_mpm_antilocking_kinematics.py`, `test_ladruno_mpm_bspline_basis.py`,
+  `test_ladruno_mpm_soil_restart.py`, `test_ladruno_mpm_twophase_refusals.py`,
+  `test_ladruno_mpm_wp249_hardening.py` (re-find each restart test by name; the scoping's lines
+  are at `8f3a83341`), and the restart guard in `test_ladruno_mpm_contact_gates.py:41`.
+- *LadrunoJ2* has `sendSelf`/`recvSelf` (`SRC/material/nD/LadrunoJ2.cpp:526-575`), never exercised
+  by an MPM restart until G3.
+
+**Model and effort.**
+- **C++ and test worker 301-C: opus · high.** The mode-F branch of `sendSelf`/`recvSelf`, pack v6,
+  the rows and tallies, the mode-F relink of `mats`, D3's refusals and upgrades, the tests, the
+  paperwork drafts.
+- **No oracle worker.** Every gate is self-referential by design (continued vs uninterrupted) or a
+  refusal, so there is no independent reference to build. The gates' teeth come from G1's mutants.
+- **Ready-flip critic: fable · high, plus `/code-review high`.** The review of record.
+- **Runs:** the desktop for everything; esmeralda only if a G1 8-thread run cannot run here
+  (`--exclude=node1,node2,node12,node13`, `--mem=50G` with `--exclusive`). The orchestrator
+  launches every build and every long run.
+
+**The decisions (owner, 2026-12-14), as the worker implements them.**
+- **D1, materials.** Mode F's `sendSelf` sends, after the pattern's header and payload, one ID
+  header per particle (classTag, dbTag) and then `mats[p]->sendSelf`. Every material gets its own
+  dbTag from `theChannel.getDbTag()`, kept on the material (`setDbTag`) so a second save reuses it.
+  `recvSelf` builds each with `theBroker.getNewNDMaterial(classTag)`, sets its dbTag and calls
+  `recvSelf`, then puts it in `mats[p]` in particle order. A particle with no material (the
+  `elastic` path) sends a classTag of −1 and nothing else. The header grows (`hdr(7)` or a longer
+  ID) to say how many materials follow; an older header still reads as mode A.
+- **D2, pack v6.** `MPM_PACK_VERSION = 6` adds, after v5's fields: the row count, then
+  `[A B μ]` per row in map order; then all 16 values of `contactQuery`'s state (the `ctLast`
+  fields, `ctSteps`, the three cumulative sums), written so `mpm debug contact` after a restore
+  returns the uninterrupted run's 16 values bit for bit. `contactRecord` and the dumps are not
+  packed and restore as off and empty.
+- **D3, older packs.** v1–v5 restore as today, with no rows and `contactResetTallies()`. A v≤5 pack
+  whose `theMode` is F is refused as corrupt (loud, names the version and the mode). `mpm debug
+  packVersion <6` in mode F, or with a contact row, is upgraded to v6 with a WARNING at save, as at
+  `Implicit.cpp:1600-1615`.
+- **D4, output.** Unchanged: the writer is closed at restore and the deck re-issues `mpm output`.
+  Document it in the interface section and the guide for both modes. #1297 is out of scope.
+- **D5, when.** Mode F saves between `mpm analyze` calls once particles exist, including before
+  the first step. Mode A keeps its before-the-first-step refusal; the difference is documented,
+  not copied.
+
+**Pre-registered gates.** Fixed here, before any mode-F restart number. "Bit for bit" means every
+compared double is equal (`==`, or equal hex digests of the raw bytes), never a relative band.
+The compared state, in every G1–G3 run: every particle array the host exposes (positions,
+velocities, accelerations if kept, stress, strain, deformation gradient, volume, mass, body,
+pore pressures for two-phase), `mpm particleResponse` for every response the particle's material
+answers, the load factor and pseudo-time, the counters, and the 16 `mpm debug contact` values.
+The worker lists the observables in its Round-1 report; the orchestrator freezes the list.
+
+| Row | Gate |
+|---|---|
+| **G1 bit-identity** | N steps straight against N/2, save, `wipe`, restore, N/2 more: the compared state equal bit for bit after the N/2 continued steps (and at the restore point itself). Thread counts: serial, and 1/2/4/8 threads, each saved and restored at the same count; plus save at 1 thread and restore at 8. All three shapes of `implicit_engine.py`'s restart tests: wipe/restore in one Python process, same-process Tcl, fresh-process Python (and a second OpenSees.exe for Tcl). The deck is an elastic + DP two-body mode-F model on `gimp`, with gravity and a `wall`, ≥ 200 particles. |
+| G1m mutants (warrant) | Three mutants, behind a debug switch or a compile-time hook the worker proposes, each turn G1 red: (i) the restored materials are fresh copies (no `recvSelf`), (ii) the tallies are not unpacked, (iii) the rows are not unpacked. A mutant that leaves G1 green is a miss of the gate, not of the mutant. |
+| **G2 contact mid-slide** | 232m's C4 deck (`incline_slide_2d` + slab, μ 0.3, gimp), saved at a step where `nApproach > 0` and sliding pair nodes exist (stated in the test, checked from the tallies before the save), restored, run to the C4 end time: G1's identity, serial and at 8 threads, and the final `com_disp_x 1` equal to the uninterrupted run's. |
+| **G3 materials** | One mode-F restart per admitted material, G1's identity at serial and 4 threads: ElasticIsotropic, LadrunoJ2 (first MPM restart coverage), DruckerPrager, HS, SANISAND on `bspline2` (mid-stage-1, the class-wide flag re-asserted), and a route-S two-phase body (serial only, as route S runs). Each saves after its material has left the elastic range where the material has one (a yielded particle exists, from its response). |
+| **G4 packs** | Every mode-A restart test above passes unchanged (no edits to their files except G5's lifecycle line). A v6 mode-A pack with no rows equals a v5 pack's state plus empty rows and zero tallies (compare the restored states). A v5 pack restores with no rows and zero tallies. D3's refusal: a hand-made v5 pack with `theMode` F is refused, loudly. D3's upgrade: `mpm debug packVersion 5` in mode F, and in mode A with a row, writes v6 with the WARNING. |
+| **G5 refusals and admissions** | `test_ladruno_mpm_lifecycle.py`'s `database-save` refusal becomes an admission test (mode F saves, before and after the first step, D5). Mode A's before-the-first-step refusal still holds. C9′ holds: a row in mode A is refused at the first `mpm analyze`, and by the matrix-free driver. |
+| R reported, not gated | Save and restore wall time and the FileDatastore file count and bytes, at the C4 deck size and at one ~10⁵-particle mode-F deck. `regress.py` at the ready-flip (the step is untouched, so no row should move). |
+
+**Order.**
+1. Round 1, 301-C: the design note in the PR (where the per-particle headers go, the header layout,
+   the dbTag scheme, how `recvSelf` rebuilds `mats` and anything else the host derives from them,
+   the threaded path's state if any, the SANISAND/HS stage handling in mode F) and the observable
+   list. Quote the code for each claim. No engine numbers yet.
+2. The orchestrator's freeze of the design note and the observable list.
+3. The code and G1–G5; one build of all five targets, launched by the orchestrator.
+4. The paperwork, the warrant run on one build, `regress.py`, Zone-A, the ready-flip review.
