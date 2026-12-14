@@ -52,9 +52,133 @@
 
 
 #include <MapOfTaggedObjects.h>
+#include <VertexIter.h>       // Ladruno WP-260f2: optional LADRUNO_DUMP_GRAPH audit
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 #define START_EQN_NUM 0
 #define START_VERTEX_NUM 0
+
+namespace {
+
+// Ladruno WP-260f2 (R7-2 / R7-3 / R7-6 / R8-1): ADR-74-aligned dense graph
+// construction kill switch and audit hooks, read once at process init.
+struct LadrunoBulkGraphConfig {
+  bool        enabled;
+  bool        forceCollision;
+  std::string dumpPrefix;
+  LadrunoBulkGraphConfig() {
+    const char *e = std::getenv("LADRUNO_BULK_GRAPH");
+    enabled = !(e != nullptr && e[0] == '0' && e[1] == '\0');
+    const char *fc = std::getenv("LADRUNO_BULK_GRAPH_FORCE_COLLISION");
+    forceCollision = (fc != nullptr && fc[0] == '1' && fc[1] == '\0');
+    const char *dp = std::getenv("LADRUNO_DUMP_GRAPH");
+    if (dp != nullptr && dp[0] != '\0')
+      dumpPrefix = dp;
+  }
+};
+
+LadrunoBulkGraphConfig g_ladrunoBulkGraphCfg;
+
+struct LadrunoStencilDedup {
+  struct UniqueEntry {
+    std::size_t idOff;
+    int         len;
+    std::size_t selfOff;
+    int         selfCnt;
+  };
+  std::vector<UniqueEntry> unique;
+  std::vector<int>         idPool;
+  std::vector<int>         selfPool;
+  std::unordered_map<uint64_t, std::vector<int> > buckets;
+  bool forceCollision;
+
+  LadrunoStencilDedup(std::size_t reserveCount, bool forceCol)
+      : forceCollision(forceCol) {
+    buckets.reserve(reserveCount);
+    unique.reserve(reserveCount);
+  }
+
+  // Matches ONLY on full len + element-wise content compare (R7-3).
+  int findOrInsert(const ID &id, int len, int &newIdxOut) {
+    uint64_t h = 0x12345678ULL;
+    if (!forceCollision) {
+      h = 1469598103934665603ULL;
+      h ^= static_cast<uint64_t>(static_cast<uint32_t>(len));
+      h *= 1099511628211ULL;
+      for (int i = 0; i < len; ++i) {
+        h ^= static_cast<uint64_t>(static_cast<uint32_t>(id(i)));
+        h *= 1099511628211ULL;
+      }
+    }
+    std::vector<int> &b = buckets[h];
+    for (std::size_t bi = 0; bi < b.size(); ++bi) {
+      const int u = b[bi];
+      const UniqueEntry &e = unique[static_cast<std::size_t>(u)];
+      if (e.len != len)
+        continue;
+      const int *cand = &idPool[e.idOff];
+      bool same = true;
+      for (int k = 0; k < len; ++k) {
+        if (cand[k] != id(k)) {
+          same = false;
+          break;
+        }
+      }
+      if (same)
+        return u;
+    }
+    newIdxOut = static_cast<int>(unique.size());
+    UniqueEntry ue;
+    ue.idOff   = idPool.size();
+    ue.len     = len;
+    ue.selfOff = selfPool.size();
+    ue.selfCnt = 0;
+    for (int k = 0; k < len; ++k)
+      idPool.push_back(id(k));
+    unique.push_back(ue);
+    b.push_back(newIdxOut);
+    return -1;
+  }
+};
+
+void
+ladrunoDumpGraphAudit(Graph &g, const char *kind, long long selfPairsReplayed)
+{
+  if (g_ladrunoBulkGraphCfg.dumpPrefix.empty())
+    return;
+  std::string path = g_ladrunoBulkGraphCfg.dumpPrefix + "_" + kind + ".txt";
+  FILE *fp = std::fopen(path.c_str(), "wb");
+  if (fp == nullptr)
+    return;
+  std::fprintf(fp, "numVertex=%d numEdge=%d\n", g.getNumVertex(), g.getNumEdge());
+  VertexIter &vi = g.getVertices();
+  Vertex *v = nullptr;
+  while ((v = vi()) != nullptr) {
+    const ID &adj = v->getAdjacency();
+    std::fprintf(fp, "V %d ref=%d w=%.17g c=%d deg=%d adj(%d):",
+                 v->getTag(), v->getRef(), v->getWeight(),
+                 v->getColor(), v->getDegree(), adj.Size());
+    for (int k = 0; k < adj.Size(); ++k)
+      std::fprintf(fp, " %d", adj(k));
+    std::fprintf(fp, "\n");
+  }
+  std::fclose(fp);
+
+  std::string mpath = g_ladrunoBulkGraphCfg.dumpPrefix + "_" + kind + "_meta.txt";
+  FILE *mfp = std::fopen(mpath.c_str(), "wb");
+  if (mfp != nullptr) {
+    std::fprintf(mfp, "numVertex=%d numEdge=%d selfPairsReplayed=%lld\n",
+                 g.getNumVertex(), g.getNumEdge(), selfPairsReplayed);
+    std::fclose(mfp);
+  }
+}
+
+} // namespace
 
 //  AnalysisModel();
 //	constructor
@@ -292,69 +416,166 @@ Graph &
 AnalysisModel::getDOFGraph(void)
 {
   if (myDOFGraph == 0) {
-    int numVertex = this->getNumDOF_Groups();
+    // Ladruno WP-260f2 (R7-2 / R7-6 / R8-1): ADR-74-aligned dense ArrayOfTaggedObjects
+    // storage + Graph::addEdgeFast + general clique hash-dedup with exact self-pair
+    // replay so numEdge, vertex order, degree/weight/color, and adjacency are byte-identical
+    // to stock (kill switch: LADRUNO_BULK_GRAPH=0).
+    if (!g_ladrunoBulkGraphCfg.enabled) {
+      MapOfTaggedObjects *graphStorage = new MapOfTaggedObjects();
+      myDOFGraph = new Graph(*graphStorage);
 
-    //    myDOFGraph = new Graph(numVertex);
-    MapOfTaggedObjects *graphStorage = new MapOfTaggedObjects();
-    myDOFGraph = new Graph(*graphStorage);
+      DOF_Group *dofPtr = 0;
+      DOF_GrpIter &theDOFs = this->getDOFs();
+      while ((dofPtr = theDOFs()) != 0) {
+        const ID &id = dofPtr->getID();
+        int size = id.Size();
+        for (int i = 0; i < size; i++) {
+          int dofTag = id(i);
+          if (dofTag >= START_EQN_NUM) {
+            Vertex *vertexPtr = myDOFGraph->getVertexPtr(dofTag);
+            if (vertexPtr == 0) {
+              Vertex *newV = new Vertex(dofTag, dofTag);
+              if (newV == 0) {
+                opserr << "WARNING AnalysisModel::getDOFGraph - Not Enough Memory to create "
+                       << i + 1 << "th Vertex\n";
+                return *myDOFGraph;
+              }
+              if (myDOFGraph->addVertex(newV, false) == false) {
+                opserr << "WARNING AnalysisModel::getDOFGraph - error adding vertex\n";
+                return *myDOFGraph;
+              }
+            }
+          }
+        }
+      }
 
-    //
-    // create a vertex for each dof
-    //
-    
-    DOF_Group *dofPtr =0;
-    DOF_GrpIter &theDOFs = this->getDOFs();
-    while ((dofPtr = theDOFs()) != 0) {
-      const ID &id = dofPtr->getID();
-      int size = id.Size();
-      for (int i=0; i<size; i++) {
-	int dofTag = id(i);
-	if (dofTag >= START_EQN_NUM) {
-	  Vertex *vertexPtr = myDOFGraph->getVertexPtr(dofTag);
-	  if (vertexPtr == 0) {
-	    Vertex *vertexPtr = new Vertex(dofTag, dofTag);      
-	    if (vertexPtr == 0) {
-	      opserr << "WARNING AnalysisModel::getDOFGraph";
-	      opserr << " - Not Enough Memory to create " << i+1 << "th Vertex\n";
-	      return *myDOFGraph;
-	    }
-	    if (myDOFGraph->addVertex(vertexPtr, false) == false) {
-	      opserr << "WARNING AnalysisModel::getDOFGraph - error adding vertex\n";
-	      return *myDOFGraph;
-	    }
-	  }
-	}
+      FE_Element *elePtr = 0;
+      FE_EleIter &eleIter = this->getFEs();
+      myDOFGraph->startAddEdge();
+      while ((elePtr = eleIter()) != 0) {
+        const ID &id = elePtr->getID();
+        int size = id.Size();
+        for (int i = 0; i < size; i++) {
+          int eqn1 = id(i);
+          if (eqn1 >= START_EQN_NUM) {
+            for (int j = i + 1; j < size; j++) {
+              int eqn2 = id(j);
+              if (eqn2 >= START_EQN_NUM)
+                myDOFGraph->addEdgeFast(eqn1 - START_EQN_NUM + START_VERTEX_NUM,
+                                        eqn2 - START_EQN_NUM + START_VERTEX_NUM);
+            }
+          }
+        }
+      }
+      ladrunoDumpGraphAudit(*myDOFGraph, "dof", 0);
+      return *myDOFGraph;
+    }
+
+    // Pass 1: inspect DOF tag range to choose dense ArrayOfTaggedObjects vs Map fallback.
+    int minTag = 0, maxTag = -1, tagSeen = 0;
+    {
+      DOF_Group *dofPtr = 0;
+      DOF_GrpIter &theDOFs = this->getDOFs();
+      while ((dofPtr = theDOFs()) != 0) {
+        const ID &id = dofPtr->getID();
+        int size = id.Size();
+        for (int i = 0; i < size; i++) {
+          int dofTag = id(i);
+          if (dofTag >= START_EQN_NUM) {
+            if (tagSeen == 0) {
+              minTag = maxTag = dofTag;
+            } else {
+              if (dofTag < minTag) minTag = dofTag;
+              if (dofTag > maxTag) maxTag = dofTag;
+            }
+            tagSeen++;
+          }
+        }
       }
     }
-    
-    // now add the edges, by looping over the FE_elements, getting their
-    // IDs and adding edges between DOFs for equation numbers >= START_EQN_NUM
-    
-    FE_Element *elePtr =0;
+    const bool useDense = (tagSeen > 0 && minTag >= 0 &&
+                           static_cast<int64_t>(maxTag) < 4 * static_cast<int64_t>(tagSeen) + 1024);
+    if (useDense) {
+      ArrayOfTaggedObjects *graphStorage = new ArrayOfTaggedObjects(maxTag + 1);
+      myDOFGraph = new Graph(*graphStorage);
+    } else {
+      MapOfTaggedObjects *graphStorage = new MapOfTaggedObjects();
+      myDOFGraph = new Graph(*graphStorage);
+    }
+
+    // Create a vertex for each free DOF (identical tags, refs, weights, colors).
+    {
+      DOF_Group *dofPtr = 0;
+      DOF_GrpIter &theDOFs = this->getDOFs();
+      while ((dofPtr = theDOFs()) != 0) {
+        const ID &id = dofPtr->getID();
+        int size = id.Size();
+        for (int i = 0; i < size; i++) {
+          int dofTag = id(i);
+          if (dofTag >= START_EQN_NUM) {
+            Vertex *vertexPtr = myDOFGraph->getVertexPtr(dofTag);
+            if (vertexPtr == 0) {
+              Vertex *newV = new Vertex(dofTag, dofTag);
+              if (newV == 0) {
+                opserr << "WARNING AnalysisModel::getDOFGraph";
+                opserr << " - Not Enough Memory to create " << i + 1 << "th Vertex\n";
+                return *myDOFGraph;
+              }
+              if (myDOFGraph->addVertex(newV, false) == false) {
+                opserr << "WARNING AnalysisModel::getDOFGraph - error adding vertex\n";
+                return *myDOFGraph;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Add edges via Graph::addEdgeFast with general stencil hash-consing (R7-3)
+    // and exact self-pair replay for repeated equations under Transformation (R8-1).
+    FE_Element *elePtr = 0;
     FE_EleIter &eleIter = this->getFEs();
-    int cnt = 0;
-    
-	myDOFGraph->startAddEdge();
-    while((elePtr = eleIter()) != 0) {
+    myDOFGraph->startAddEdge();
+
+    LadrunoStencilDedup dedup(static_cast<std::size_t>(numFE_Ele > 32 ? numFE_Ele / 2 : 32),
+                              g_ladrunoBulkGraphCfg.forceCollision);
+    long long selfPairsReplayed = 0;
+
+    while ((elePtr = eleIter()) != 0) {
       const ID &id = elePtr->getID();
-      cnt++;
       int size = id.Size();
-      for (int i=0; i<size; i++) {
-	int eqn1 = id(i);
-	
-	// if eqnNum of DOF is a valid eqn number add an edge
-	// to all other DOFs with valid eqn numbers.
-	if (eqn1 >=START_EQN_NUM) {
-	  for (int j=i+1; j<size; j++) {
-	    int eqn2 = id(j);
-	    if (eqn2 >=START_EQN_NUM)
-	      myDOFGraph->addEdgeFast(eqn1-START_EQN_NUM+START_VERTEX_NUM,
-				  eqn2-START_EQN_NUM+START_VERTEX_NUM);
-	  }
-	}
+      int newIdx = -1;
+      int existing = dedup.findOrInsert(id, size, newIdx);
+      if (existing >= 0) {
+        const LadrunoStencilDedup::UniqueEntry &ue =
+            dedup.unique[static_cast<std::size_t>(existing)];
+        for (int s = 0; s < ue.selfCnt; ++s) {
+          const int v = dedup.selfPool[ue.selfOff + static_cast<std::size_t>(s)];
+          myDOFGraph->addEdgeFast(v, v);
+          selfPairsReplayed++;
+        }
+      } else {
+        for (int i = 0; i < size; i++) {
+          int eqn1 = id(i);
+          if (eqn1 >= START_EQN_NUM) {
+            const int v1 = eqn1 - START_EQN_NUM + START_VERTEX_NUM;
+            for (int j = i + 1; j < size; j++) {
+              int eqn2 = id(j);
+              if (eqn2 >= START_EQN_NUM) {
+                const int v2 = eqn2 - START_EQN_NUM + START_VERTEX_NUM;
+                myDOFGraph->addEdgeFast(v1, v2);
+                if (v1 == v2) {
+                  dedup.selfPool.push_back(v1);
+                  dedup.unique[static_cast<std::size_t>(newIdx)].selfCnt++;
+                }
+              }
+            }
+          }
+        }
       }
     }
-  }    
+    ladrunoDumpGraphAudit(*myDOFGraph, "dof", selfPairsReplayed);
+  }
 
   return *myDOFGraph;
 }
@@ -367,62 +588,149 @@ AnalysisModel::getDOFGroupGraph(void)
     int numVertex = this->getNumDOF_Groups();
 
     if (numVertex == 0) {
-	opserr << "WARNING AnalysisMode::getGroupGraph";
-	opserr << "  - 0 vertices, has the Domain been populated?\n";
-	exit(-1);
-    }	
-
-    //    myGroupGraph = new Graph(numVertex);
-    MapOfTaggedObjects *graphStorage = new MapOfTaggedObjects();
-    myGroupGraph = new Graph(*graphStorage);
-
-    if (numVertex == 0) {
-	opserr << "WARNING AnalysisMode::getGroupGraph";
-	opserr << "  - out of memory\n";
-	exit(-1);
-    }	
-	
-    DOF_Group *dofPtr;
-
-    // now create the vertices with a reference equal to the DOF_Group number.
-    // and a tag which ranges from 0 through numVertex-1
-
-    DOF_GrpIter &dofIter2 = this->getDOFs();
-    int count = START_VERTEX_NUM;
-    while ((dofPtr = dofIter2()) != 0) {
-	int DOF_GroupTag = dofPtr->getTag();
-	int DOF_GroupNodeTag = dofPtr->getNodeTag();
-	int numDOF = dofPtr->getNumFreeDOF();
-	Vertex *vertexPtr = new Vertex(DOF_GroupTag, DOF_GroupNodeTag, 0, numDOF);
-
-	if (vertexPtr == 0) {
-	    opserr << "WARNING DOF_GroupGraph::DOF_GroupGraph";
-	    opserr << " - Not Enough Memory to create ";
-	    opserr << count << "th Vertex\n";
-	    return *myGroupGraph;
-	}
-	
-	myGroupGraph->addVertex(vertexPtr);
+      opserr << "WARNING AnalysisMode::getGroupGraph";
+      opserr << "  - 0 vertices, has the Domain been populated?\n";
+      exit(-1);
     }
 
-    // now add the edges, by looping over the Elements, getting their
-    // IDs and adding edges between DOFs for equation numbers >= START_EQN_NUM
-    
+    // Ladruno WP-260f2 (R7-2 / R7-6 / R8-1): kill switch falls back to stock verbatim.
+    if (!g_ladrunoBulkGraphCfg.enabled) {
+      MapOfTaggedObjects *graphStorage = new MapOfTaggedObjects();
+      myGroupGraph = new Graph(*graphStorage);
+
+      DOF_Group *dofPtr;
+      DOF_GrpIter &dofIter2 = this->getDOFs();
+      int count = START_VERTEX_NUM;
+      while ((dofPtr = dofIter2()) != 0) {
+        int DOF_GroupTag = dofPtr->getTag();
+        int DOF_GroupNodeTag = dofPtr->getNodeTag();
+        int numDOF = dofPtr->getNumFreeDOF();
+        Vertex *vertexPtr = new Vertex(DOF_GroupTag, DOF_GroupNodeTag, 0, numDOF);
+        if (vertexPtr == 0) {
+          opserr << "WARNING DOF_GroupGraph::DOF_GroupGraph";
+          opserr << " - Not Enough Memory to create ";
+          opserr << count << "th Vertex\n";
+          return *myGroupGraph;
+        }
+        myGroupGraph->addVertex(vertexPtr);
+      }
+
+      FE_Element *elePtr;
+      FE_EleIter &eleIter = this->getFEs();
+      while ((elePtr = eleIter()) != 0) {
+        const ID &id = elePtr->getDOFtags();
+        int size = id.Size();
+        for (int i = 0; i < size; i++) {
+          int dof1 = id(i);
+          for (int j = 0; j < size; j++)
+            if (i != j) {
+              int dof2 = id(j);
+              myGroupGraph->addEdge(dof1, dof2);
+            }
+        }
+      }
+      ladrunoDumpGraphAudit(*myGroupGraph, "group", 0);
+      return *myGroupGraph;
+    }
+
+    // Pass 1: inspect DOF_Group tag range to host on ADR-74 ArrayOfTaggedObjects
+    // (O(1) getVertexPtr for serial RCM BFS reads + ascending tag iteration).
+    int minTag = 0, maxTag = -1, tagSeen = 0;
+    {
+      DOF_Group *dofPtr;
+      DOF_GrpIter &dofIter1 = this->getDOFs();
+      while ((dofPtr = dofIter1()) != 0) {
+        int t = dofPtr->getTag();
+        if (tagSeen == 0) {
+          minTag = maxTag = t;
+        } else {
+          if (t < minTag) minTag = t;
+          if (t > maxTag) maxTag = t;
+        }
+        tagSeen++;
+      }
+    }
+    const bool useDense = (tagSeen > 0 && minTag >= 0 &&
+                           static_cast<int64_t>(maxTag) < 4 * static_cast<int64_t>(tagSeen) + 1024);
+    if (useDense) {
+      ArrayOfTaggedObjects *graphStorage = new ArrayOfTaggedObjects(maxTag + 1);
+      myGroupGraph = new Graph(*graphStorage);
+    } else {
+      MapOfTaggedObjects *graphStorage = new MapOfTaggedObjects();
+      myGroupGraph = new Graph(*graphStorage);
+    }
+
+    // Create vertices (identical tag, ref, weight, color).
+    {
+      DOF_Group *dofPtr;
+      DOF_GrpIter &dofIter2 = this->getDOFs();
+      int count = START_VERTEX_NUM;
+      while ((dofPtr = dofIter2()) != 0) {
+        int DOF_GroupTag = dofPtr->getTag();
+        int DOF_GroupNodeTag = dofPtr->getNodeTag();
+        int numDOF = dofPtr->getNumFreeDOF();
+        Vertex *vertexPtr = new Vertex(DOF_GroupTag, DOF_GroupNodeTag, 0, numDOF);
+        if (vertexPtr == 0) {
+          opserr << "WARNING DOF_GroupGraph::DOF_GroupGraph";
+          opserr << " - Not Enough Memory to create ";
+          opserr << count << "th Vertex\n";
+          return *myGroupGraph;
+        }
+        myGroupGraph->addVertex(vertexPtr);
+      }
+    }
+
+    // Add edges via Graph::addEdgeFast (after startAddEdge on dense ascending storage)
+    // with general stencil hash-consing (R7-3) and exact R8-1 self-pair replay.
+    if (useDense)
+      myGroupGraph->startAddEdge();
+
+    auto addGroupEdge = [&](int u, int v) {
+      if (useDense && u >= 0 && u <= maxTag && v >= 0 && v <= maxTag)
+        myGroupGraph->addEdgeFast(u, v);
+      else
+        myGroupGraph->addEdge(u, v);
+    };
+
     FE_Element *elePtr;
     FE_EleIter &eleIter = this->getFEs();
+    LadrunoStencilDedup dedup(static_cast<std::size_t>(numFE_Ele > 32 ? numFE_Ele / 2 : 32),
+                              g_ladrunoBulkGraphCfg.forceCollision);
+    long long selfPairsReplayed = 0;
 
-    while((elePtr = eleIter()) != 0) {
-	const ID &id = elePtr->getDOFtags();
-	int size = id.Size();
-	for (int i=0; i<size; i++) {
-	    int dof1 = id(i);
-	    for (int j=0; j<size; j++) 
-		if (i != j) {
-		    int dof2 = id(j);
-		    myGroupGraph->addEdge(dof1,dof2);
-		}
-	}
+    while ((elePtr = eleIter()) != 0) {
+      const ID &id = elePtr->getDOFtags();
+      int size = id.Size();
+      int newIdx = -1;
+      int existing = dedup.findOrInsert(id, size, newIdx);
+      if (existing >= 0) {
+        const LadrunoStencilDedup::UniqueEntry &ue =
+            dedup.unique[static_cast<std::size_t>(existing)];
+        for (int s = 0; s < ue.selfCnt; ++s) {
+          const int v = dedup.selfPool[ue.selfOff + static_cast<std::size_t>(s)];
+          addGroupEdge(v, v);
+          selfPairsReplayed++;
+        }
+      } else {
+        for (int i = 0; i < size; i++) {
+          int dof1 = id(i);
+          for (int j = i + 1; j < size; j++) {
+            int dof2 = id(j);
+            if (dof1 == dof2) {
+              // Stock runs both (i,j) and (j,i) when i != j, incrementing numEdge twice (R8-1).
+              addGroupEdge(dof1, dof1);
+              addGroupEdge(dof1, dof1);
+              dedup.selfPool.push_back(dof1);
+              dedup.selfPool.push_back(dof1);
+              dedup.unique[static_cast<std::size_t>(newIdx)].selfCnt += 2;
+            } else {
+              addGroupEdge(dof1, dof2);
+            }
+          }
+        }
+      }
     }
+    ladrunoDumpGraphAudit(*myGroupGraph, "group", selfPairsReplayed);
   }
 
   return *myGroupGraph;
