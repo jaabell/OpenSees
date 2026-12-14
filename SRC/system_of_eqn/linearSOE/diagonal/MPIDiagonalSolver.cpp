@@ -106,8 +106,6 @@ MPIDiagonalSolver::solve(void)
   int* myNeighbors = theSOE->myNeighbors;
   int* myNeighborsSizes = theSOE->myNeighborsSizes;
   int maxNeighbors = theSOE->maxNeighbors;
-  int* tmpnumShared = new int[1];
-  *tmpnumShared = numShared;
 
   if (notSet) {
     for (int i=0; i<maxNeighbors; i++) {
@@ -134,6 +132,7 @@ MPIDiagonalSolver::solve(void)
 
 	 //	 int* data = new int[2*myNeighborsSizes[i]];
 	 int* data = new int[myNeighborsSizes[i]];
+	 delete [] theSOE->myActualNeighborsBsToSend[i];
 	 theSOE->myActualNeighborsBsToSend[i]= new double[myNeighborsSizes[i]];
 	 intersectionsAB(myDOFs, (theSOE->myActualNeighborsSharedDOFs).find(i)->second, size, myNeighborsSizes[i], A, maxSharedA, B, maxSharedB,data,i);
        }
@@ -153,6 +152,8 @@ MPIDiagonalSolver::solve(void)
       notSet = false;
       theSOE->isAfactored = true;
     }
+    delete [] theRequests;
+    delete [] theStatuses;
     return 0;
   }
   else {
