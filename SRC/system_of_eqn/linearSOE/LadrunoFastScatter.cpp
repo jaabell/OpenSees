@@ -28,7 +28,7 @@
 // Ladruno WP-260f2 (Contract #4, ADR-260 §4.5): LadrunoFastScatter.
 
 #include <LadrunoFastScatter.h>
-#include <LadrunoProfiler.h>
+#include <profiler/ProfilerMacros.h>
 #include <LadrunoThreads.h>
 #include <LinearSOE.h>
 #include <AnalysisModel.h>
