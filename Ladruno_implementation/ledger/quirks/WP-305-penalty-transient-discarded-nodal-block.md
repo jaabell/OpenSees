@@ -1,7 +1,7 @@
 ---
 wp: WP-305
 title: "Penalty/Lagrange transient on a sparse system: DISCARDED from addA, from the nodal mass block of a diaphragm master"
-pr: "#PRNUM"
+pr: "#1317"
 date: 2026-12-15
 status: "fixed-by WP-305"
 ---
