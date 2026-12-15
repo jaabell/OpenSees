@@ -248,7 +248,12 @@ FAMILIES = {
                           "RSTFRESH": ["test_ladruno_mpm_modef_restart.py"],
                           "RSTNOTALLY": ["test_ladruno_mpm_modef_restart.py"],
                           "RSTNOROWS": ["test_ladruno_mpm_modef_restart.py"],
-                          # WP-303 (G-MUT): drops the restored matrix-free solver record (#1299)
+                          # WP-303 (G-MUT): drops the restored matrix-free solver record (#1299).
+                          # Measured 2026-12-15 by hand (#1300) on the mutant built from 8a47bf65f:
+                          # 14/18 of the file red (G-SCATTER deselected), every G-MF restore test
+                          # among them, on assertions; the 4 survivors are G-MF's reference check
+                          # at 1 and 4 threads, G-X (b) and G-OLD (a), which restore no
+                          # matrix-free pack. Floor just under: 0.77.
                           "RSTNOMF": ["test_ladruno_mpm_modea_mf_restart.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
         # (232l_mpm_two_phase.md, T11), re-measured 14/14 on the WP-265 tree (9487ef843,
@@ -262,7 +267,7 @@ FAMILIES = {
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
                       "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42,
                       "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17,
-                      "RSTNOMF": 0.01},   # WP-303: provisional at one kill until measured
+                      "RSTNOMF": 0.77},   # WP-303: 14/18 measured, see paths_by_mode
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended

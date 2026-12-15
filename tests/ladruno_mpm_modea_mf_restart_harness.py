@@ -142,8 +142,13 @@ def gmf(ops, td, threads=1):
             "probe": _lst(ops.mpm("debug", "restoreProbe")),
             "equals_saved": mf_obs(ops) == saved_obs,
         }
-        _steps(ops, GMF_N - GMF_K)
-        out[role] = mf_obs(ops)
+        # a restore on the wrong solver (the #1299 bug, mutant RSTNOMF) refuses to step: recorded,
+        # so the gate fails on its assertions, not on a fixture error
+        try:
+            _steps(ops, GMF_N - GMF_K)
+            out[role] = mf_obs(ops)
+        except Exception as exc:
+            out[role] = {"continuation failed": str(exc)}
     ops.wipe()
     ops.ladrunoThreads(1)
     return out
