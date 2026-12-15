@@ -1,6 +1,7 @@
 ---
 wp: WP-304
 title: "modalDamping on a sparse system leaves the modal C term out of the Newton tangent"
+pr: "#1311"
 date: 2026-12-15
 status: "documented (warned since WP-304)"
 ---
