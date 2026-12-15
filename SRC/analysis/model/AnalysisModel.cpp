@@ -146,6 +146,50 @@ struct LadrunoStencilDedup {
   }
 };
 
+// Ladruno WP-305: couple every DOF_Group's own equations in the DOF graph.
+//
+// Stock getDOFGraph() adds edges from FE_Element IDs only, but the transient
+// integrators also assemble each DOF_Group's full ndf x ndf block
+// (TransientIntegrator::formTangent -> addA(dofPtr->getTangent(), dofPtr->getID()),
+// i.e. nodal mass and Rayleigh alphaM*M). A node that no FE couples across all of
+// its free DOFs then has no pattern slot for the off-diagonal entries of that
+// block. The common case is a rigidDiaphragm master under `constraints Penalty`
+// (or Lagrange): its `fix 0 0 1 1 1 0` DOFs stay equations, tied only to a
+// single-DOF PenaltySP_FE, while the PenaltyMP_FE couples DOFs 1, 2 and 6 alone.
+// Every sparse SOE then drops the (1,3), (2,4), ... entries — PARDISO and UmfPack
+// report it as "DISCARDED" once per SOE; SparseGen, MUMPS etc. drop it silently.
+// With a diagonal `mass` the dropped values are exact zeros, so the answer is not
+// changed; a node mass with off-diagonal terms would be silently truncated.
+//
+// Added AFTER the FE edges so the FE-driven adjacency is built exactly as before;
+// for a node an element already couples completely, every addEdgeFast below finds
+// the edge present (Vertex::addEdge returns 1) and the graph is unchanged. Self
+// pairs are skipped (a DOF_Group ID never needs one, and addEdgeFast would count
+// it in numEdge). Called from BOTH getDOFGraph paths so the LADRUNO_BULK_GRAPH
+// kill switch stays byte-identical to the bulk path.
+static void
+ladrunoAddDOFGroupCliques(AnalysisModel &model, Graph &g)
+{
+  DOF_Group *dofPtr = 0;
+  DOF_GrpIter &theDOFs = model.getDOFs();
+  while ((dofPtr = theDOFs()) != 0) {
+    const ID &id = dofPtr->getID();
+    const int size = id.Size();
+    for (int i = 0; i < size; i++) {
+      const int eqn1 = id(i);
+      if (eqn1 < START_EQN_NUM)
+        continue;
+      const int v1 = eqn1 - START_EQN_NUM + START_VERTEX_NUM;
+      for (int j = i + 1; j < size; j++) {
+        const int eqn2 = id(j);
+        if (eqn2 < START_EQN_NUM || eqn2 == eqn1)
+          continue;
+        g.addEdgeFast(v1, eqn2 - START_EQN_NUM + START_VERTEX_NUM);
+      }
+    }
+  }
+}
+
 void
 ladrunoDumpGraphAudit(Graph &g, const char *kind, long long selfPairsReplayed)
 {
@@ -467,6 +511,7 @@ AnalysisModel::getDOFGraph(void)
           }
         }
       }
+      ladrunoAddDOFGroupCliques(*this, *myDOFGraph);   // Ladruno WP-305
       ladrunoDumpGraphAudit(*myDOFGraph, "dof", 0);
       return *myDOFGraph;
     }
@@ -574,6 +619,7 @@ AnalysisModel::getDOFGraph(void)
         }
       }
     }
+    ladrunoAddDOFGroupCliques(*this, *myDOFGraph);   // Ladruno WP-305
     ladrunoDumpGraphAudit(*myDOFGraph, "dof", selfPairsReplayed);
   }
 
