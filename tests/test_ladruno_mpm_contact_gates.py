@@ -38,7 +38,8 @@ C5 are 232m-V's and live in their own files. No band here was set after a run.
   case (two contact fields with no row between them). The "contact row (A, B): body b has no
   particle" refusal at `mpm analyze` cannot be reached through the command set in v1: a row needs
   a particle of each body when it is given, mode F only ever adds particles, `mpm reset` restores
-  the same particles, and `database restore` builds a new host with no rows. It stays as a guard.
+  the same particles, and `database restore` brings back the rows with the very particles they
+  were given with (WP-301: a mode-F pack v6 carries both). It stays as a guard.
 * **C9'.** The `mpm contact`-in-mode-A refusal at the first `mpm analyze` is
   test_ladruno_mpm_contact_engine.py::test_mode_a_refuses_a_row; the mode-A restart tests run
   unchanged (test_ladruno_mpm_soil_restart.py and the lifecycle / contracts files).

@@ -33,7 +33,7 @@ thread_local Matrix DruckerPragerPlaneStrain::tangent(3,3);
 
 //null constructor
 DruckerPragerPlaneStrain::DruckerPragerPlaneStrain() : 
-DruckerPrager( )
+DruckerPrager(ND_TAG_DruckerPragerPlaneStrain)   // Ladruno WP-301: was DruckerPrager(), class tag 0 after a broker restore
 {  
 }
 

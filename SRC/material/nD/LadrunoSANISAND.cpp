@@ -2918,6 +2918,32 @@ LadrunoSANISAND::getCopy(const char *type)
 // LEDGER_quirks, WP-151. WP-152 changed the layout (the tension-cutoff options
 // and the committed separation state), so the tag is now 152.
 static const double kLadrunoSanWireTag = 272.1;   // 152.1: + tcP0Max and 4 census columns (review); 272.1: + LWIRE_DUAL (WP-272)
+// Ladruno WP-301: the extension Vector's own layout tag (LWX_TAG, LadrunoSANISAND.h).
+// The LWIRE block above is left as WP-272/278 wrote it, so older databases restore.
+static const double kLadrunoSanWireExtTag = 301.1;
+
+// Ladruno WP-301 round 4: the extension's fingerprint of its main record -- the committed
+// strain and stress the base record carries, and a 32-bit FNV-1a of the LWIRE block's bytes
+// (held exactly in a double). Computed from the members AFTER the base recvSelf restored
+// them on the receiving side, so the two ends hash the same values.
+void
+LadrunoSANISAND::ladrunoWireFingerprint(const Vector &lwire, double fp[13]) const
+{
+    for (int i = 0; i < 6; i++) {
+        fp[i]     = mEpsilon(i);
+        fp[6 + i] = mSigma(i);
+    }
+    unsigned int h = 2166136261u;
+    for (int k = 0; k < lwire.Size(); k++) {
+        const double v = lwire(k);
+        const unsigned char *b = reinterpret_cast<const unsigned char *>(&v);
+        for (size_t j = 0; j < sizeof(double); j++) {
+            h ^= b[j];
+            h *= 16777619u;
+        }
+    }
+    fp[12] = (double)h;
+}
 
 int
 LadrunoSANISAND::sendSelf(int commitTag, Channel &theChannel)
@@ -3039,6 +3065,49 @@ LadrunoSANISAND::sendSelf(int commitTag, Channel &theChannel)
     res = theChannel.sendVector(this->getDbTag(), commitTag, ladrunoData);
     if (res < 0) {
         opserr << "WARNING: LadrunoSANISAND::sendSelf - failed to send Ladruno constants"
+               << " to channel" << endln;
+        return -1;
+    }
+
+    // Ladruno WP-301: the extension Vector (layout LWX_*). mCe crosses verbatim: the
+    // base recvSelf REBUILDS it as GetStiffness(mK, mG) (ManzariDafalias.cpp:916), but
+    // in a live run the two are not that pair -- commitState() moves mK, mG to the
+    // COMMITTED stress (ManzariDafalias.cpp:615) and leaves mCe as the last
+    // integrate() wrote it: BackwardEuler_CPPM's GetStiffness at the step's START
+    // stress (:2764-2765) or its converged sub-step's nCe (:3066). mCe is what
+    // getInitialTangent() hands out (mode F's criticalTimeStep) and what the next
+    // integrate()'s loading-reversal test reads. The two cumulative censuses cross for
+    // the WP-127 reason. The dual's RECORD does not (mCepDual, mLadrunoDualRec, Valid,
+    // Capped: WP-279 transient, ~1.1 kB a point): a received point never holds an owed
+    // record. But the flags that the NEXT update's census reads do cross (LWX_DFLAGS):
+    // an owed record or an unread eager pass is retired AT the restore (census [9] /
+    // [11], what ladrunoDualBeginUpdate would count one update later), and the two
+    // read flags (the adaptive strategy's eager decision) are restored verbatim.
+    // Round 4: it ends with a fingerprint of the main record (LWX_FP), so recvSelf can
+    // tell a stale extension (another save's) from this one.
+    static Vector ladrunoExt(LWX_SIZE);                                       // Ladruno WP-301
+    ladrunoExt(LWX_TAG) = kLadrunoSanWireExtTag;
+    for (int i = 0; i < 6; i++)
+        for (int j = 0; j < 6; j++)
+            ladrunoExt(LWX_CE + 6 * i + j) = mCe(i, j);
+    ladrunoExt(LWX_COMMIT + 0) = mLadrunoCommits;
+    ladrunoExt(LWX_COMMIT + 1) = mLadrunoCommitReseats;
+    ladrunoExt(LWX_COMMIT + 2) = mLadrunoCommitDAlphaIn;
+    for (int i = 0; i < LDUAL_STATS_N; i++)
+        ladrunoExt(LWX_DSTATS + i) = mLadrunoDualStats[i];
+    ladrunoExt(LWX_DFLAGS + 0) = (double)mLadrunoDualPending;
+    ladrunoExt(LWX_DFLAGS + 1) = mLadrunoDualEagerUnread ? 1.0 : 0.0;
+    ladrunoExt(LWX_DFLAGS + 2) = mLadrunoDualReadSinceUpdate ? 1.0 : 0.0;
+    ladrunoExt(LWX_DFLAGS + 3) = mLadrunoDualReadThisStep ? 1.0 : 0.0;
+    {
+        double fp[13];
+        this->ladrunoWireFingerprint(ladrunoData, fp);
+        for (int i = 0; i < 13; i++)
+            ladrunoExt(LWX_FP + i) = fp[i];
+    }
+    res = theChannel.sendVector(this->getDbTag(), commitTag, ladrunoExt);
+    if (res < 0) {
+        opserr << "WARNING: LadrunoSANISAND::sendSelf - failed to send the WP-301 extension"
                << " to channel" << endln;
         return -1;
     }
@@ -3233,6 +3302,54 @@ LadrunoSANISAND::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker &
         mLadrunoSas.opt.tcPsep = mLadrunoSas.opt.tcPcontact = mLadrunoSas.opt.tcP0Max = 0.0;
         mLadrunoSas.sep = mLadrunoSas.sep_n = false;
         mLadrunoSas.stats[LSAS_SEP_ACTIVE] = 0.0;                             // re-review LOW-5
+    }
+
+    // Ladruno WP-301: the extension Vector, if the record has one. Only a DATASTORE
+    // can hold a pre-WP-301 record; a stream channel (an MP transfer) is the same
+    // build at both ends, whose sendSelf always sends it. A pre-WP-301 database has no
+    // record of this size: FileDatastore prints "FileDatastore::recvVector() - failed"
+    // for it (vanilla; it also creates an empty .VECs.<LWX_SIZE>.<commitTag> file), the
+    // read returns < 0 and the point keeps the pre-WP-301 behaviour (mCe from the base
+    // recvSelf's GetStiffness(mK, mG), the censuses as restored before). Not a refusal.
+    // Round 4: an extension whose fingerprint (LWX_FP) does not match the record just
+    // restored is another save's (a stale file) and is ignored the same way.
+    // Assigned LAST, after every call above that could touch these members.
+    {
+        static Vector ladrunoExt(LWX_SIZE);                                   // Ladruno WP-301
+        ladrunoExt.Zero();
+        const int rx = theChannel.recvVector(this->getDbTag(), commitTag, ladrunoExt);
+        bool match = (rx >= 0 && ladrunoExt(LWX_TAG) == kLadrunoSanWireExtTag);
+        if (match) {
+            double fp[13];
+            this->ladrunoWireFingerprint(ladrunoData, fp);
+            for (int i = 0; i < 13 && match; i++)
+                match = (ladrunoExt(LWX_FP + i) == fp[i]);
+        }
+        if (match) {
+            for (int i = 0; i < 6; i++)
+                for (int j = 0; j < 6; j++)
+                    mCe(i, j) = ladrunoExt(LWX_CE + 6 * i + j);
+            mLadrunoCommits        = ladrunoExt(LWX_COMMIT + 0);
+            mLadrunoCommitReseats  = ladrunoExt(LWX_COMMIT + 1);
+            mLadrunoCommitDAlphaIn = ladrunoExt(LWX_COMMIT + 2);
+            for (int i = 0; i < LDUAL_STATS_N; i++)
+                mLadrunoDualStats[i] = ladrunoExt(LWX_DSTATS + i);
+            // The sender's owed record / unread eager pass is not carried: the restore
+            // retires it, counted as ladrunoDualDrop / ladrunoDualBeginUpdate count it.
+            if (ladrunoExt(LWX_DFLAGS + 0) != 0.0)
+                mLadrunoDualStats[9] += 1.0;
+            if (ladrunoExt(LWX_DFLAGS + 1) != 0.0)
+                mLadrunoDualStats[11] += 1.0;
+            mLadrunoDualPending = 0;
+            mLadrunoDualEagerUnread = false;
+            mLadrunoDualReadSinceUpdate = (ladrunoExt(LWX_DFLAGS + 2) != 0.0);
+            mLadrunoDualReadThisStep    = (ladrunoExt(LWX_DFLAGS + 3) != 0.0);
+        } else if (!theChannel.isDatastore()) {
+            opserr << "WARNING: LadrunoSANISAND::recvSelf - the WP-301 extension did not arrive,"
+                   << " or does not match its record, on a stream channel (the sender is another"
+                   << " build)" << endln;
+            return -1;
+        }
     }
 
     return 0;

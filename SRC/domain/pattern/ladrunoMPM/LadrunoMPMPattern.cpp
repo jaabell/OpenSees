@@ -73,6 +73,10 @@ static_assert(ladruno_mpm::MUT_IDENT == LADRUNO_MUT_IDENT, "MPM mutation code ID
 static_assert(ladruno_mpm::MUT_C_NOAPPROACH == LADRUNO_MUT_NOAPPROACH, "MPM mutation code NOAPPROACH drifted");
 static_assert(ladruno_mpm::MUT_C_NORMALFLIP == LADRUNO_MUT_NORMALFLIP, "MPM mutation code NORMALFLIP drifted");
 static_assert(ladruno_mpm::MUT_C_NOFRICTION == LADRUNO_MUT_NOFRICTION, "MPM mutation code NOFRICTION drifted");
+// WP-301 (G1m): the restart mutants
+static_assert(ladruno_mpm::MUT_R_FRESH == LADRUNO_MUT_RSTFRESH, "MPM mutation code RSTFRESH drifted");
+static_assert(ladruno_mpm::MUT_R_NOTALLY == LADRUNO_MUT_RSTNOTALLY, "MPM mutation code RSTNOTALLY drifted");
+static_assert(ladruno_mpm::MUT_R_NOROWS == LADRUNO_MUT_RSTNOROWS, "MPM mutation code RSTNOROWS drifted");
 
 // ---------------------------------------------------------------------------
 //  The material seam: one owned NDMaterial copy per particle
@@ -365,6 +369,51 @@ LadrunoMPMPattern::detachParameters(void)
     if (p != 0 && p == r.param) p->clean();
   }
   paramRefs.clear();
+  paramsToRebind.clear();      // already cleaned when a restore set them aside
+}
+
+// WP-301 round 5: a restore without `wipe` replaces the particle materials but keeps the host.
+// Only the Parameters that point into the materials are cleaned; they are set aside with their
+// argv and registered again with the restored materials (rebindParameters). The soil-stage
+// registrations point at the host and stay as they are.
+void
+LadrunoMPMPattern::detachMaterialParameters(void)
+{
+  std::vector<ParamRef> keep;
+  for (ParamRef &r : paramRefs) {
+    if (r.host) { keep.push_back(r); continue; }
+    if (r.domain == 0) continue;
+    Parameter *p = r.domain->getParameter(r.tag);
+    if (p != 0 && p == r.param) {
+      p->clean();
+      paramsToRebind.push_back(r);
+    }
+  }
+  paramRefs.swap(keep);
+}
+
+void
+LadrunoMPMPattern::rebindParameters(void)
+{
+  std::vector<int> lost;
+  for (const ParamRef &r : paramsToRebind) {
+    Parameter *p = r.domain != 0 ? r.domain->getParameter(r.tag) : 0;
+    if (p == 0 || p != r.param) continue;          // removed by the user meanwhile
+    std::vector<const char *> argv;
+    for (const std::string &s : r.args) argv.push_back(s.c_str());
+    int res = -1;
+    for (NDMaterial *m : mats)
+      if (m != 0 && m->setParameter(argv.data(), (int)argv.size(), *p) >= 0) res = 0;
+    if (res >= 0) paramRefs.push_back(r);
+    else lost.push_back(r.tag);
+  }
+  paramsToRebind.clear();
+  if (!lost.empty()) {
+    opserr << "WARNING LadrunoMPMPattern " << this->getTag() << " -- after the restore no particle"
+              " material answers parameter";
+    for (int t : lost) opserr << " " << t;
+    opserr << ": `remove parameter <t>` and issue it again\n";
+  }
 }
 
 void
@@ -425,28 +474,40 @@ LadrunoMPMPattern::getLoadFactor(void)
   return lambda;
 }
 
-// Database save / restore: refused in mode F (slice 1, ADR 232 §5.2); admitted
-// in mode A (WP-232f, interface §6) between `mpm analyze` calls, once the first
-// mode-A step has made the particle elements (they carry the materials).
+// Database save / restore (WP-232f, interface §6; WP-301, interface §6.9). Mode A between
+// `mpm analyze` calls, once the first mode-A step has made the particle elements (they carry
+// the materials). Mode F between `mpm analyze` calls once particles exist, before the first step
+// too (D5): its materials live in the host, not in Domain elements, so the host sends them
+// itself (D1). The layout:
+//   ID(8) hdr under this->getDbTag(): tag, isConstant, payload size, hostPayloadDbTag, series
+//         class and dbTag, 232, N = the number of materials that follow (0 in mode A and in every
+//         header written before WP-301, which therefore reads as mode A);
+//   Vector payload (packState) under hostPayloadDbTag (LEGACY quirk "FileDatastore silently
+//         CLOBBERS": a second dbTag, so no payload size can meet the 8-entry header);
+//   mode F, N > 0: ID(2N) [classTag_p, dbTag_p] in particle order, also under hostPayloadDbTag --
+//         an ID, so it is filed apart from the payload Vector (FileDatastore names its files by
+//         type and size, `.IDs.` vs `.Vects.`) -- then each mats[p]->sendSelf on the material's
+//         own dbTag, drawn once and kept with setDbTag so a second save reuses it. A null mats[p]
+//         sends classTag -1 and nothing else;
+//   the time series on its own kept dbTag.
 int
 LadrunoMPMPattern::sendSelf(int commitTag, Channel &theChannel)
 {
-  if (theMode == MODE_EXPLICIT) {
-    opserr << "ERROR LadrunoMPMPattern " << this->getTag()
-           << " -- database save is refused in mode F (ADR 232 §5.2): the explicit engine has no"
-              " restart path; mode A (`mpm mode implicit|quasiStatic`) has one.\n";
-    return -1;
-  }
-  if (eles.empty() && eng.P.size() > 0) {
+  const bool modeF = (theMode == MODE_EXPLICIT);
+  if (!modeF && eles.empty() && eng.P.size() > 0) {
     opserr << "ERROR LadrunoMPMPattern " << this->getTag()
            << " -- database save in mode A needs the particle elements: save after the first"
-              " `mpm analyze` step (interface §6).\n";
+              " `mpm analyze` step (interface §6). Mode F saves before its first step too.\n";
+    return -1;
+  }
+  const int N = modeF ? eng.P.size() : 0;
+  if (modeF && (int)mats.size() != N) {
+    opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- internal: " << (int)mats.size()
+           << " particle materials for " << N << " particles; database save refused\n";
     return -1;
   }
   Vector payload;
   packState(payload);
-  // FileDatastore files by (type, size, dbTag, commitTag): the payload goes under
-  // a second dbTag (LEGACY quirk "FileDatastore silently CLOBBERS").
   if (hostPayloadDbTag == 0) hostPayloadDbTag = theChannel.getDbTag();
   int seriesClass = -1, seriesDb = 0;
   if (series != 0) {
@@ -465,11 +526,39 @@ LadrunoMPMPattern::sendSelf(int commitTag, Channel &theChannel)
   hdr(4) = seriesClass;
   hdr(5) = seriesDb;
   hdr(6) = 232;
-  hdr(7) = 0;
+  hdr(7) = N;                          // WP-301 (D1): the materials that follow (0: mode A)
   if (theChannel.sendID(this->getDbTag(), commitTag, hdr) < 0 ||
       theChannel.sendVector(hostPayloadDbTag, commitTag, payload) < 0) {
     opserr << "ERROR LadrunoMPMPattern::sendSelf -- the channel failed\n";
     return -1;
+  }
+  if (N > 0) {                         // WP-301 (D1): mode F's particle materials
+    ID mh(2 * N);
+    for (int p = 0; p < N; p++) {
+      NDMaterial *m = mats[p];
+      if (m == 0) {
+        mh(2 * p) = -1;
+        mh(2 * p + 1) = 0;
+        continue;
+      }
+      int db = m->getDbTag();
+      if (db == 0) {
+        db = theChannel.getDbTag();
+        if (db != 0) m->setDbTag(db);
+      }
+      mh(2 * p) = m->getClassTag();
+      mh(2 * p + 1) = db;
+    }
+    if (theChannel.sendID(hostPayloadDbTag, commitTag, mh) < 0) {
+      opserr << "ERROR LadrunoMPMPattern::sendSelf -- the channel failed (the material headers)\n";
+      return -1;
+    }
+    for (int p = 0; p < N; p++)
+      if (mats[p] != 0 && mats[p]->sendSelf(commitTag, theChannel) < 0) {
+        opserr << "ERROR LadrunoMPMPattern::sendSelf -- the material of particle id "
+               << std::to_string((long long)eng.P.id[p]).c_str() << " failed to send itself\n";
+        return -1;
+      }
   }
   if (series != 0 && series->sendSelf(commitTag, theChannel) < 0) {
     opserr << "ERROR LadrunoMPMPattern::sendSelf -- the time series failed to send itself\n";
@@ -478,22 +567,150 @@ LadrunoMPMPattern::sendSelf(int commitTag, Channel &theChannel)
   return 0;
 }
 
+// WP-301 (Round-1 Q1): a restore without `wipe` reaches the live host (Domain::recvSelf's
+// unchanged-geometry branch calls recvSelf on the patterns it holds), and unpackState
+// re-assigns `mats`: the materials this host owns (mode F, or mode A before its first step) are
+// deleted first, and the Parameters that hold them are cleaned (detachParameters), as the
+// destructor does. Materials owned by particle elements are the elements' (mode A).
+int
+LadrunoMPMPattern::releaseOwnMaterials(void)
+{
+  int own = 0;
+  for (size_t p = 0; p < mats.size(); p++)
+    if (mats[p] != 0 && (p >= matOwnedByEle.size() || !matOwnedByEle[p])) own++;
+  if (own == 0) {
+    // WP-301 (round 4): a failed restore's partial block holds only nulls: clear it, so the
+    // size guards (analyze, materialsComplete) refuse instead of dereferencing a null.
+    bool allOwn = true;
+    for (size_t p = 0; p < matOwnedByEle.size(); p++)
+      if (matOwnedByEle[p]) allOwn = false;
+    if (allOwn) { mats.clear(); matOwnedByEle.clear(); }
+    return 0;
+  }
+  detachMaterialParameters();          // WP-301 round 5: the stage registrations stay (host-bound)
+  for (size_t p = 0; p < mats.size(); p++)
+    if (p >= matOwnedByEle.size() || !matOwnedByEle[p]) delete mats[p];
+  mats.clear();
+  matOwnedByEle.clear();
+  return own;
+}
+
+// WP-301 (round 4): mode F holds one material per particle; anything else (a failed restore
+// released them) refuses the material-reading queries.
+bool
+LadrunoMPMPattern::materialsComplete(void) const
+{
+  if (theMode != MODE_EXPLICIT) return true;
+  if ((int)mats.size() != eng.P.size()) return false;
+  for (size_t p = 0; p < mats.size(); p++)
+    if (mats[p] == 0) return false;
+  return true;
+}
+
+// WP-301 round 5: a restore that fails BEFORE it writes anything leaves the host as it was; one
+// that fails after (unpackState overwrites the particles before it reaches the contact rows, a
+// material may fail to arrive) marks the host restore-refused: `mpm analyze`, `mpm reset` and
+// `criticalTimeStep` then refuse, until a restore succeeds.
 int
 LadrunoMPMPattern::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
+{
+  bool began = false;
+  const int res = recvSelfBody(commitTag, theChannel, theBroker, began);
+  if (res == 0)
+    restoreRefusedFlag = false;
+  else if (began) {
+    restoreRefusedFlag = true;
+    paramsToRebind.clear();       // cleaned already; the host is not usable until a restore succeeds
+    opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- the restore failed after it began"
+              " to overwrite the host: mpm analyze, reset and criticalTimeStep refuse until a"
+              " restore succeeds\n";
+  }
+  return res;
+}
+
+int
+LadrunoMPMPattern::recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBroker &theBroker,
+                                bool &began)
 {
   static ID hdr(8);
   if (theChannel.recvID(this->getDbTag(), commitTag, hdr) < 0 || hdr(6) != 232) {
     opserr << "ERROR LadrunoMPMPattern::recvSelf -- failed to receive the header\n";
     return -1;
   }
-  this->setTag(hdr(0));
-  isConstant = hdr(1);
-  hostPayloadDbTag = hdr(3);
+  // WP-301 round 5: the payload is received and its version and mode checked BEFORE anything
+  // of the live host is touched (a restore without `wipe` that is refused here changes nothing)
   Vector payload(hdr(2));
-  if (theChannel.recvVector(hostPayloadDbTag, commitTag, payload) < 0 || unpackState(payload) < 0) {
+  if (theChannel.recvVector(hdr(3), commitTag, payload) < 0 || peekPack(payload) < 0) {
     opserr << "ERROR LadrunoMPMPattern::recvSelf -- the particle state could not be restored\n";
     return -1;
   }
+  began = true;
+  restoreReleased = releaseOwnMaterials();   // WP-301 (Q1): a restore without `wipe`
+  restoreCount++;                            // WP-301 (round 4): restoreProbe
+  this->setTag(hdr(0));
+  isConstant = hdr(1);
+  hostPayloadDbTag = hdr(3);
+  if (unpackState(payload) < 0) {
+    opserr << "ERROR LadrunoMPMPattern::recvSelf -- the particle state could not be restored\n";
+    return -1;
+  }
+  // WP-301 (D1): the material block. hdr(7) is 0 for mode A and for every older header, so
+  // the count must agree with the mode the payload names and with its particle count.
+  const int nMat = hdr(7);
+  const bool modeF = (theMode == MODE_EXPLICIT);
+  if (nMat != (modeF ? eng.P.size() : 0)) {
+    opserr << "ERROR LadrunoMPMPattern::recvSelf -- corrupt restart record: the header announces "
+           << nMat << " particle materials, the pack is mode " << (modeF ? "F" : "A") << " with "
+           << eng.P.size() << " particles\n";
+    return -1;
+  }
+  if (nMat > 0) {
+    ID mh(2 * nMat);
+    // WP-301 (round 4): every failure from here on releases the partial block, so `mats` is
+    // empty and mpm analyze / criticalTimeStep refuse (size guard, materialsComplete) instead
+    // of dereferencing a null. The headers' recv failed before any material existed.
+    if (theChannel.recvID(hostPayloadDbTag, commitTag, mh) < 0) {
+      opserr << "ERROR LadrunoMPMPattern::recvSelf -- failed to receive the material headers\n";
+      return -1;
+    }
+    mats.assign(nMat, (NDMaterial *)0);
+    matOwnedByEle.clear();             // the host owns them (the destructor deletes them)
+    for (int p = 0; p < nMat; p++) {
+      const int ct = mh(2 * p);
+      if (ct == -1) {                  // WP-301 (round 4): mode F holds a material per particle
+        opserr << "ERROR LadrunoMPMPattern::recvSelf -- corrupt restart record: particle id "
+               << std::to_string((long long)eng.P.id[p]).c_str() << " has no material\n";
+        releaseOwnMaterials();
+        return -1;
+      }
+      NDMaterial *m = theBroker.getNewNDMaterial(ct);
+      if (m == 0) {
+        opserr << "ERROR LadrunoMPMPattern::recvSelf -- the broker has no NDMaterial " << ct << "\n";
+        releaseOwnMaterials();
+        return -1;
+      }
+      m->setDbTag(mh(2 * p + 1));
+      if (m->recvSelf(commitTag, theChannel, theBroker) < 0) {
+        delete m;
+        opserr << "ERROR LadrunoMPMPattern::recvSelf -- the material of particle id "
+               << std::to_string((long long)eng.P.id[p]).c_str() << " failed to receive itself\n";
+        releaseOwnMaterials();
+        return -1;
+      }
+      if (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_R_FRESH) m->revertToStart();   // WP-301 G1m (i)
+      mats[p] = m;
+    }
+    // Round-1 Q1: ManzariDafalias::recvSelf sets SANISAND's class-wide stage flag from its own
+    // record (ManzariDafalias.cpp:884), after unpackState re-asserted it: assert it again, last,
+    // as mode A's order does (its elements are received before the load patterns).
+    if (sanisandStage != 0) LadrunoSANISAND::ladrunoRestoreStageFlag(sanisandStage);
+  }
+  rebindParameters();     // WP-301 round 5: the Parameters that held the replaced materials
+  // a restore without `wipe`: the live host's caches of the last step are not the restored ones
+  pencilDt = -1.0;
+  pencilAge = 0;
+  pencilCell.clear();
+  lastGridP.clear();
   if (hdr(4) >= 0) {
     TimeSeries *ts = theBroker.getNewTimeSeries(hdr(4));
     if (ts == 0) {
@@ -508,7 +725,7 @@ LadrunoMPMPattern::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker
     }
     this->setTimeSeries(ts);
   }
-  closeOutput();          // the writer is not restored: re-issue `mpm output`
+  closeOutput();          // the writer is not restored: re-issue `mpm output` (D4, both modes)
   return 0;
 }
 
@@ -545,7 +762,7 @@ LadrunoMPMPattern::setParameter(const char **argv, int argc, Parameter &param)
   int stageTag = 0;
   if (soilStageRequest(argv, argc, stageTag)) {
     // the user's Parameter lives in the Domain: recorded, so detachParameters can clean it
-    paramRefs.push_back(ParamRef{this->getDomain(), param.getTag(), &param});
+    paramRefs.push_back(ParamRef{this->getDomain(), param.getTag(), &param, true, {}});
     return param.addObject(stageRegId(stageTag, false), this);
   }
   // WP-282 (G04): LadrunoHS's runtime initial-stress tokens (K0y/K0z, initStress11..13) are refused
@@ -566,8 +783,11 @@ LadrunoMPMPattern::setParameter(const char **argv, int argc, Parameter &param)
   int res = -1;
   for (NDMaterial *m : mats)
     if (m->setParameter(argv, argc, param) >= 0) res = 0;
-  if (res >= 0)
-    paramRefs.push_back(ParamRef{this->getDomain(), param.getTag(), &param});
+  if (res >= 0) {
+    std::vector<std::string> args;                 // WP-301 round 5: kept for rebindParameters
+    for (int i = 0; i < argc; i++) args.push_back(argv[i] != 0 ? argv[i] : "");
+    paramRefs.push_back(ParamRef{this->getDomain(), param.getTag(), &param, false, args});
+  }
   if (res < 0)
     opserr << "WARNING LadrunoMPMPattern " << this->getTag()
            << " -- no particle material answers parameter '" << (argc > 0 ? argv[0] : "") << "'\n";

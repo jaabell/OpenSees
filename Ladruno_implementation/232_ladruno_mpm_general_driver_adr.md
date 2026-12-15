@@ -103,6 +103,11 @@ first-class front and back end in apeGmsh. FE and MPM in one model is a later ph
 - **Database restart of particle state.** Refused while particles exist; it arrives with the restart
   test in phase 1.
 
+  > **Amendment (WP-301, 2026-12-14) to this non-goal.** No longer a non-goal in either mode. Mode A
+  > restarts since 232f (interface `tests/mpm_implicit_interface.md` §6); mode F restarts since
+  > WP-301 (#1221, PR #1298), with the `mpm contact` rows and tallies in the pack: see §5.2's
+  > amendment and `tests/mpm_interface.md` §6.9.
+
 ---
 
 ## 2. The field — twelve codes, and the licence map
@@ -286,6 +291,22 @@ At the end of `mpm analyze`: `Domain::flushRecorders()` (it lives in `analyze()`
 
 **v1 refuses:** a Domain with free FE DOFs, a non-admitted material, database save or restore
 while particles exist, and `mpm` in OpenSeesSP / OpenSeesMP.
+
+> **Amendment (WP-301, 2026-12-14) — mode F saves and restores.** The database refusal is lifted in
+> mode F (#1221, PR #1298; design `301_mpm_modef_restart_design.md`, rulings in the WP-301 brief).
+> Mode F's particle materials live in the host (`mats`), not in Domain elements, so the host's
+> `sendSelf` sends them itself after its payload: `hdr(7)` = N, an `ID(2N)` of (classTag, dbTag)
+> under the payload's dbTag, then each material on its own kept dbTag (D1). The pack is version 6
+> in both modes: + the contact rows, the 15 tallies of `mpm debug contact` and the anti-locking
+> flags and counts (D2, Round-1 Q3). A pack below 6 restores with no rows and zero tallies; a pack
+> below 6 naming mode F is refused as corrupt, and a request for an older version from a mode-F
+> host or one with a row writes 6 with a WARNING (D3). The particle writer is not restored in
+> either mode: re-issue `mpm output` (D4). Mode F saves before its first step too; mode A still
+> refuses that, its materials being in the elements made at the first step (D5). SANISAND's
+> class-wide stage flag is re-asserted after the materials are received, because
+> `ManzariDafalias::recvSelf` overwrites it. Not packed: the last step's contact dumps and route
+> S's grid pressure (outputs of one step), and Parameters (`parameter … loadPattern <tag> …` is
+> re-issued after a restore, as for any OpenSees object). OpenSeesSP / MP stay refused.
 
 ### 5.3 Implicit and quasi-static mode — particle-as-element (A)
 
@@ -1343,6 +1364,11 @@ ADR-88).
   at 2/4/8 threads, including shuffled orders. The WP-107 ManzariDafalias worker segfault was
   `opserr` → `PythonStream` → CPython from a thread with no Python thread state (fixed in
   `PythonStream.h`). Absorbs WP-239 (#1129). Results: `258_thread_safe_soil_materials.md`.
+- **2026-12-14** — WP-301 (#1221, PR #1298; not a §9 phase). Mode F's database restart, with the
+  contact rows and tallies: pack v6, the host sends its particle materials, D3's refusal and
+  upgrade, a save before the first step. Amendments at §1 and §5.2; spec `tests/mpm_interface.md`
+  §6.9; gates `tests/test_ladruno_mpm_modef_restart.py`; mutants `RSTFRESH`, `RSTNOTALLY`,
+  `RSTNOROWS` (MPM codes 7-9).
 
 ---
 
