@@ -301,23 +301,35 @@ AcceleratedNewton::getTest(void)
 int
 AcceleratedNewton::sendSelf(int cTag, Channel &theChannel)
 {
-  static ID data(2);
+  // Ladruno WP-260a: serialize factor-reuse presence and options so
+  // OpenSeesSP DomainDecompositionAnalysis subdomains run the same
+  // LadrunoFactorReuse path instead of deadlocking MPI_Allreduce.
+  ID data(3);
   data(0) = tangent;
   if (theAccelerator != 0)
     data(1) = theAccelerator->getClassTag();
   else
     data(1) = -1;
+  data(2) = (theReuse != 0) ? 1 : 0;
 
   int res = theChannel.sendID(0, cTag, data);
   if (res < 0) {
-    opserr << "AcceleratedNewton::recvSelf() - failed to send data\n";
+    opserr << "AcceleratedNewton::sendSelf() - failed to send data\n";
     return -1;
   }
 
   if (theAccelerator != 0) {  
     res = theAccelerator->sendSelf(cTag, theChannel);
     if (res < 0) {
-      opserr << "AcceleratedNewton::recvSelf() - accelerator to send\n";
+      opserr << "AcceleratedNewton::sendSelf() - accelerator failed to send\n";
+      return -1;
+    }
+  }
+
+  if (theReuse != 0) {
+    res = LadrunoFactorReuse::sendOptions(cTag, theChannel, theReuse->options());
+    if (res < 0) {
+      opserr << "AcceleratedNewton::sendSelf() - factor reuse options failed to send\n";
       return -1;
     }
   }
@@ -329,7 +341,7 @@ int
 AcceleratedNewton::recvSelf(int cTag, Channel &theChannel, 
 			    FEM_ObjectBroker &theBroker)
 {
-  static ID data(2);
+  ID data(3);
   int res = theChannel.recvID(0, cTag, data);
 
   if (res < 0) {
@@ -337,7 +349,9 @@ AcceleratedNewton::recvSelf(int cTag, Channel &theChannel,
     return -1;
   }
 
-  tangent = data(0) = tangent;
+  // Ladruno WP-260a: fix vanilla bug `tangent = data(0) = tangent;` which
+  // overwrote the received tangent code with the uninitialized local member.
+  tangent = data(0);
 
   if (data(1) != -1) {
 
@@ -357,6 +371,20 @@ AcceleratedNewton::recvSelf(int cTag, Channel &theChannel,
 	return -1;
       }
     }
+  }
+
+  // Ladruno WP-260a: deserialize factor reuse options (or clear if off).
+  if (data(2) != 0) {
+    LadrunoFactorReuseOptions opts;
+    res = LadrunoFactorReuse::recvOptions(cTag, theChannel, opts);
+    if (res < 0) {
+      opserr << "AcceleratedNewton::recvSelf() - factor reuse options failed to recvSelf\n";
+      return -1;
+    }
+    this->setFactorReuse(opts);
+  } else {
+    LadrunoFactorReuseOptions off;
+    this->setFactorReuse(off);
   }
 
   return 0;

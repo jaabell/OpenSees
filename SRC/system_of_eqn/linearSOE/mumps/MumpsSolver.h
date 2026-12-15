@@ -44,6 +44,7 @@
 
 // What: "@(#) Mumps.h, revA"
 
+#include <vector>   // Ladruno WP-260a: persistent 1-based irn1/jcn1
 #include <LinearSOESolver.h>
 extern "C" {
 #include <dmumps_c.h>
@@ -75,6 +76,10 @@ class MumpsSolver : public LinearSOESolver
 
   DMUMPS_STRUC_C id;
   MumpsSOE *theMumpsSOE;
+  // Ladruno WP-260a (R13-2 Option B): persistent 1-based copies of
+  // theMumpsSOE->rowA/colA, refreshed only in initializeMumps() after setSize().
+  std::vector<int> irn1;
+  std::vector<int> jcn1;
   bool init;
   int icntl14;
   int icntl7;

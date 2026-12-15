@@ -211,17 +211,25 @@ MumpsParallelSolver::initializeMumps()
     int *colA = theMumpsSOE->colA;
     int *rowA = theMumpsSOE->rowA;
     
-    // increment row and col A values by 1 for mumps fortran indexing
-    for (int i = 0; i < nnz; i++) {
-      rowA[i]++;
-      colA[i]++;
+    // Ladruno WP-260a (R13-2 Option B): build persistent 1-based copies of
+    // rowA/colA once per setSize(). rowA/colA remain permanently 0-based.
+    if (nnz > 0) {
+      irn1.resize(static_cast<size_t>(nnz));
+      jcn1.resize(static_cast<size_t>(nnz));
+      for (int i = 0; i < nnz; i++) {
+        irn1[i] = rowA[i] + 1;
+        jcn1[i] = colA[i] + 1;
+      }
+    } else {
+      std::vector<int>().swap(irn1);
+      std::vector<int>().swap(jcn1);
     }
     
     // analyze the matrix
     id.n = theMumpsSOE->size;
     id.nz_loc = theMumpsSOE->nnz;
-    id.irn_loc = theMumpsSOE->rowA;
-    id.jcn_loc = theMumpsSOE->colA;
+    id.irn_loc = irn1.empty() ? 0 : irn1.data();
+    id.jcn_loc = jcn1.empty() ? 0 : jcn1.data();
     id.a_loc = theMumpsSOE->A;
     
     // Call the MUMPS package to analyze the system
@@ -230,12 +238,6 @@ MumpsParallelSolver::initializeMumps()
     dmumps_c(&id);
     if (printStats != 0)
       tAnalysis = MPI_Wtime() - tA0;
-    
-    // decrement row and col A values by 1 to return to C++ indexing
-    for (int i = 0; i < nnz; i++) {
-      rowA[i]--;
-      colA[i]--;
-    }
     
     int info = id.infog[0];
     int info2   = id.infog[1];
@@ -286,8 +288,6 @@ MumpsParallelSolver::solveAfterInitialization(void)
 {
   int n = theMumpsSOE->size;
   int nnz = theMumpsSOE->nnz;
-  int *rowA = theMumpsSOE->rowA;
-  int *colA = theMumpsSOE->colA;
   double *A = theMumpsSOE->A;
   double *X = theMumpsSOE->X;
   double *B = theMumpsSOE->B;
@@ -306,12 +306,6 @@ MumpsParallelSolver::solveAfterInitialization(void)
   if (cntl7 != 0.0)
     id.CNTL(7) = cntl7;
 
-  // increment row and col A values by 1 for mumps fortran indexing
-  for (int i=0; i<nnz; i++) {
-    rowA[i]++;
-    colA[i]++;
-  }
-  
   if (rank == 0) {
     id.n   = n; 
     for (int i=0; i<n; i++) {
@@ -320,10 +314,11 @@ MumpsParallelSolver::solveAfterInitialization(void)
     id.rhs = X;
   } 
 
-  // factor the matrix
+  // Ladruno WP-260a (R13-2 Option B): pass persistent 1-based irn1/jcn1 built
+  // once in initializeMumps() -- zero per-solve index shifting on JOB=2/3/5.
   id.nz_loc  = nnz; 
-  id.irn_loc = rowA;
-  id.jcn_loc = colA;
+  id.irn_loc = irn1.empty() ? 0 : irn1.data();
+  id.jcn_loc = jcn1.empty() ? 0 : jcn1.data();
   id.a_loc   = A; 
 
   if (theMumpsSOE->factored == false) {
@@ -342,13 +337,17 @@ MumpsParallelSolver::solveAfterInitialization(void)
       id.job = 5;
       dmumps_c(&id);
     }
-    theMumpsSOE->factored = true;
+    // Ladruno WP-260a (R14-4 amended, ported from OpenSees/OpenSees@5e16c31cd8):
+    // only a successful factorization may be reused by a later job 3.
+    theMumpsSOE->factored = (id.infog[0] >= 0);
 
     // Ladruno ADR-75 P2b: `-stats`. BLR's entire justification is FACTOR
     // MEMORY, which is otherwise completely invisible from OpenSees -- with no
     // way to tell whether compression did anything on a given model. MUMPS
     // convention: a NEGATIVE INFOG entry means -value * 10^6.
-    if (printStats != 0) {
+    // Ladruno WP-260a: guard on id.infog[0] >= 0 (global across ranks,
+    // collective-safe) so a failed JOB=2 does not print garbage stats.
+    if (printStats != 0 && id.infog[0] >= 0) {
       // WP-190: collective max over ranks; outside the rank-0 guard.
       double tmax[3] = { tAnalysis, tFactor, tSolveSum };
       MPI_Allreduce(MPI_IN_PLACE, tmax, 3, MPI_DOUBLE, MPI_MAX, theComm);
@@ -442,12 +441,6 @@ MumpsParallelSolver::solveAfterInitialization(void)
       opserr << " mumps returned infog[0] and infog[1] error codes: " << info << " and " << info2;
     }
     return info;
-  }
-
-  // decrement row and col A values by 1 to return to C++ indexing
-  for (int i=0; i<nnz; i++) {
-    rowA[i]--;
-    colA[i]--;
   }
 
   return 0;
@@ -573,6 +566,9 @@ MumpsParallelSolver::setPrecision(int single, int refine)
   precision = 1;
   refineSteps = refine;
   needsSetSize = true;
+  // Ladruno WP-260a: mixed path keeps its own SMUMPS buffers; release DMUMPS 1-based copies.
+  std::vector<int>().swap(irn1);
+  std::vector<int>().swap(jcn1);
   if (theMumpsSOE != 0)
     theMumpsSOE->factored = false;
   return 0;

@@ -42,6 +42,8 @@
 #include <LoadControl.h>
 #include <LinearSOE.h>
 #include <ConvergenceTest.h>
+#include <Channel.h>   // Ladruno WP-260a
+#include <ID.h>        // Ladruno WP-260a
 #include <Vector.h>
 #include <OPS_Globals.h>
 #include <OPS_Stream.h>
@@ -817,4 +819,58 @@ LadrunoFactorReuse::solveCurrentStep(AcceleratedNewton &a)
   // not reached
   this->invalidate();
   return -3;
+}
+
+// Ladruno WP-260a: serialize/deserialize LadrunoFactorReuseOptions for
+// AcceleratedNewton::sendSelf/recvSelf (OpenSeesSP DomainDecompositionAnalysis).
+int
+LadrunoFactorReuse::sendOptions(int commitTag, Channel &theChannel,
+                                const LadrunoFactorReuseOptions &o)
+{
+  ID idata(9);
+  idata(0) = o.maxSteps;
+  idata(1) = o.maxIter;
+  idata(2) = o.report;
+  idata(3) = o.sawFactor ? 1 : 0;
+  idata(4) = o.sawOther ? 1 : 0;
+  idata(5) = o.cost ? 1 : 0;
+  idata(6) = o.costWarmup;
+  idata(7) = o.costProbe;
+  idata(8) = o.sawCostTuning ? 1 : 0;
+  if (theChannel.sendID(0, commitTag, idata) < 0)
+    return -1;
+
+  Vector ddata(2);
+  ddata(0) = o.maxRate;
+  ddata(1) = o.costSafety;
+  if (theChannel.sendVector(0, commitTag, ddata) < 0)
+    return -1;
+
+  return 0;
+}
+
+int
+LadrunoFactorReuse::recvOptions(int commitTag, Channel &theChannel,
+                                LadrunoFactorReuseOptions &o)
+{
+  ID idata(9);
+  if (theChannel.recvID(0, commitTag, idata) < 0)
+    return -1;
+
+  Vector ddata(2);
+  if (theChannel.recvVector(0, commitTag, ddata) < 0)
+    return -1;
+
+  o.maxSteps      = idata(0);
+  o.maxIter       = idata(1);
+  o.report        = idata(2);
+  o.sawFactor     = (idata(3) != 0);
+  o.sawOther      = (idata(4) != 0);
+  o.cost          = (idata(5) != 0);
+  o.costWarmup    = idata(6);
+  o.costProbe     = idata(7);
+  o.sawCostTuning = (idata(8) != 0);
+  o.maxRate       = ddata(0);
+  o.costSafety    = ddata(1);
+  return 0;
 }
