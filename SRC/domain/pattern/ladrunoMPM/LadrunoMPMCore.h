@@ -88,6 +88,8 @@ const int    MUT_C_NOFRICTION = 6;
 const int    MUT_R_FRESH = 7;
 const int    MUT_R_NOTALLY = 8;
 const int    MUT_R_NOROWS = 9;
+// WP-303 (G-MUT): 10 drops a restored matrix-free solver record (flag and MFConfig), the #1299 bug.
+const int    MUT_R_NOMF = 10;
 const double MUT_SCALE_FACTOR = 1.5;
 
 // WP-232i (tests/mpm_bspline_interface.md B4): node-centred uniform B-splines,

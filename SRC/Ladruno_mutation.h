@@ -142,6 +142,9 @@
 #define LADRUNO_MUT_RSTFRESH   7
 #define LADRUNO_MUT_RSTNOTALLY 8
 #define LADRUNO_MUT_RSTNOROWS  9
+// WP-303 (G-MUT): family MPM only -- RSTNOMF drops the restored matrix-free solver record (the
+// flag and MFConfig) after a clean restore, so the run resumes on the assembled solver (#1299).
+#define LADRUNO_MUT_RSTNOMF    10
 
 // ---- per-family selector --------------------------------------------------
 // Set by the build system, e.g. -DLADRUNO_MUTATE_CONTINUUM=1. Anything not
@@ -178,6 +181,7 @@
 // never assembled, the P5a pressure projection skipped), so the two-phase oracles go red.
 // WP-232m (C10): NOAPPROACH / NORMALFLIP / NOFRICTION (4-6) sabotage the contact step.
 // WP-301 (G1m): RSTFRESH / RSTNOTALLY / RSTNOROWS (7-9) sabotage the mode-F database restore.
+// WP-303 (G-MUT): RSTNOMF (10) drops the restored matrix-free solver record.
 #ifndef LADRUNO_MUTATE_MPM
 #  define LADRUNO_MUTATE_MPM LADRUNO_MUT_NONE
 #endif
