@@ -1572,13 +1572,18 @@ void getParticles(Unpacker &u, ladruno_mpm::Particles &P)
 // row count) and the anti-locking path flags and counts, and mode F's own restart (its materials
 // travel in the host's sendSelf, LadrunoMPMPattern.cpp). A pack below 6 restores with no rows,
 // zero tallies and no anti-locking record; a pack below 6 that names mode F is refused as corrupt
-// (no build before WP-301 could write one).
-const int MPM_PACK_VERSION = 6;
+// (no build before WP-301 could write one). WP-303 (#1299): 7, + WP-298's matrix-free solver: the
+// `useMatrixFree` flag, every MFConfig field and the matrix-free counters; a matrix-free host also
+// sends its particle materials after the payload, as mode F does (LadrunoMPMPattern::sendSelf). A
+// pack below 7 restores on the assembled (direct) solver with the default MFConfig, and a mode-A
+// one says so with a WARNING (no build before WP-303 could save a matrix-free run: it has no
+// particle elements, and sendSelf refused a mode-A save without them).
+const int MPM_PACK_VERSION = 7;
 
 int
 LadrunoMPMPattern::setPackVersion(int v)
 {
-  if (v != 1 && v != 2 && v != 3 && v != 4 && v != 5 && v != MPM_PACK_VERSION) return -1;   // WP-249: + 1; WP-301: + 5
+  if (v < 1 || v > MPM_PACK_VERSION) return -1;   // WP-249: + 1; WP-301: + 5; WP-303: + 6
   if (v < 5 && anyTwoPhase()) {                     // WP-232l (P13)
     opserr << "WARNING mpm debug packVersion " << v << " -- refused with two-phase particles: the"
               " restart pack needs version 5 (the pore pressures)\n";
@@ -1623,6 +1628,13 @@ LadrunoMPMPattern::packState(Vector &out)
     opserr << "WARNING mpm restart pack -- version " << ver << " was requested, but "
            << (theMode == MODE_EXPLICIT ? "mode F" : "a contact row") << " needs version 6"
               " (mode F's restart, the contact rows and tallies): writing version "
+           << MPM_PACK_VERSION << "\n";
+    ver = MPM_PACK_VERSION;
+  }
+  // WP-303 (#1299): a matrix-free host's solver record exists only from version 7 on
+  if (ver < 7 && useMatrixFree) {
+    opserr << "WARNING mpm restart pack -- version " << ver << " was requested, but the matrix-free"
+              " solver needs version 7 (its flag and configuration): writing version "
            << MPM_PACK_VERSION << "\n";
     ver = MPM_PACK_VERSION;
   }
@@ -1717,6 +1729,21 @@ LadrunoMPMPattern::packState(Vector &out)
     k.putv(eng.alFlag);
     k.put((double)eng.alAveraged); k.put((double)eng.alFallback);
   }
+  if (ver >= 7) {                                   // WP-303 (#1299): WP-298's solver record
+    const ladruno_mpm::MFConfig &c = mfCfg;
+    k.put(useMatrixFree ? 1 : 0);
+    k.put(c.quasiStatic ? 1 : 0); k.put(c.newmarkGamma); k.put(c.newmarkBeta);
+    k.put(c.newmarkExplicit ? 1 : 0); k.put(c.rayAlphaM); k.put(c.ghostGamma); k.put(c.massCutoff);
+    k.put(c.tol); k.put(c.absTol); k.put(c.maxNewton); k.put(c.gmresRestart); k.put(c.maxRestarts);
+    k.put(c.linTol); k.put(c.useExactTangent ? 1 : 0); k.put(c.useBlockJacobi ? 1 : 0);
+    k.put(c.useOpenMP ? 1 : 0); k.put(c.runTaylorTest ? 1 : 0);
+    // the epoch's counters (`mpm info mf*`, `gridNodes`), so a restored run reports what the
+    // uninterrupted one does
+    k.put((double)mfNewtonTotal); k.put((double)mfKrylovTotal); k.put((double)mfResEvalsTotal);
+    k.put((double)mfMatVecsTotal); k.put((double)mfFdFallbackTotal); k.put((double)mfNonMonotoneTotal);
+    k.put((double)mfWallP2GUs); k.put((double)mfWallResUs); k.put((double)mfWallMatVecUs);
+    k.put((double)mfLastActiveNodes);
+  }
   out.resize((int)k.d.size());
   for (int i = 0; i < (int)k.d.size(); i++) out(i) = k.d[i];
   return 0;
@@ -1731,7 +1758,7 @@ LadrunoMPMPattern::peekPack(const Vector &in) const
 {
   if (in.Size() < 30) return -1;
   const int ver = (int)in(0);
-  if (ver != MPM_PACK_VERSION && ver != 5 && ver != 4 && ver != 3 && ver != 2 && ver != 1) return -1;
+  if (ver < 1 || ver > MPM_PACK_VERSION) return -1;                  // WP-303: + 6
   if (ver < 6 && (int)in(29) == (int)MODE_EXPLICIT) {        // WP-301 (D3)
     opserr << "ERROR mpm restart pack -- version " << ver << " names mode F (explicit), but no build"
               " before version 6 could write a mode-F pack: refused as corrupt\n";
@@ -1747,7 +1774,7 @@ LadrunoMPMPattern::unpackState(const Vector &in)
   const int ver = (int)u.get();
   // WP-232j (J13): 2 restores as off. WP-249 (#1103 item 2): 1 (ladruno-v20261116) restores with
   // no body force -- its layout is version 2's without it (elements: hdr(8) 0 reads as ndm)
-  if (ver != MPM_PACK_VERSION && ver != 5 && ver != 4 && ver != 3 && ver != 2 && ver != 1) return -1;
+  if (ver < 1 || ver > MPM_PACK_VERSION) return -1;                  // WP-303: + 6
   int ndm = (int)u.get();
   double x0[3], h;
   int n[3];
@@ -1922,6 +1949,41 @@ LadrunoMPMPattern::unpackState(const Vector &in)
     u.getv(eng.alFlag);
     eng.alAveraged = (long)u.get();
     eng.alFallback = (long)u.get();
+  }
+  // WP-303 (#1299): a pack below 7 has no solver record: the assembled (direct) solver and the
+  // default MFConfig, set for every version so a restore without `wipe` never keeps the live
+  // host's. Mode A says so (the ruling on #1299: never silently).
+  useMatrixFree = false;
+  mfCfg = ladruno_mpm::MFConfig();
+  mfNewtonTotal = mfKrylovTotal = mfResEvalsTotal = 0;
+  mfMatVecsTotal = mfFdFallbackTotal = mfNonMonotoneTotal = 0;
+  mfWallP2GUs = mfWallResUs = mfWallMatVecUs = 0;
+  mfLastActiveNodes = 0;
+  if (ver >= 7) {
+    ladruno_mpm::MFConfig c;
+    const bool on = u.get() != 0.0;
+    c.quasiStatic = u.get() != 0.0; c.newmarkGamma = u.get(); c.newmarkBeta = u.get();
+    c.newmarkExplicit = u.get() != 0.0; c.rayAlphaM = u.get(); c.ghostGamma = u.get();
+    c.massCutoff = u.get();
+    c.tol = u.get(); c.absTol = u.get(); c.maxNewton = (int)u.get(); c.gmresRestart = (int)u.get();
+    c.maxRestarts = (int)u.get();
+    c.linTol = u.get(); c.useExactTangent = u.get() != 0.0; c.useBlockJacobi = u.get() != 0.0;
+    c.useOpenMP = u.get() != 0.0; c.runTaylorTest = u.get() != 0.0;
+    mfNewtonTotal = (long)u.get(); mfKrylovTotal = (long)u.get(); mfResEvalsTotal = (long)u.get();
+    mfMatVecsTotal = (long)u.get(); mfFdFallbackTotal = (long)u.get(); mfNonMonotoneTotal = (long)u.get();
+    mfWallP2GUs = (long)u.get(); mfWallResUs = (long)u.get(); mfWallMatVecUs = (long)u.get();
+    mfLastActiveNodes = (int)u.get();
+    if (on && theMode == MODE_EXPLICIT) {
+      opserr << "ERROR mpm restart pack -- the matrix-free solver is set in mode F (explicit), which"
+                " no build can write: refused as corrupt\n";
+      return -1;
+    }
+    useMatrixFree = on;
+    mfCfg = c;
+  } else if (theMode != MODE_EXPLICIT) {
+    opserr << "WARNING mpm restart pack -- version " << ver << " carries no solver record (pack"
+              " version 7, WP-303): mode A restores on the assembled (direct) solver with the"
+              " default matrix-free configuration\n";
   }
   if (u.bad) return -1;
   for (int f = 0; f < 6; f++) if (plateTag[f] != 0) liveTags.insert(plateTag[f]);

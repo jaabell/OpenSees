@@ -295,7 +295,7 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
 - **The record** (`LadrunoMPMPattern::sendSelf`). `ID(8)` under the host's dbTag: tag,
   isConstant, payload size, payload dbTag, series class tag and dbTag, 232, and N = the number of
   particle materials that follow (0 in mode A and in every header before WP-301). The payload
-  Vector (pack version 6) under its own dbTag. Mode F, N > 0: an `ID(2N)` of (classTag, dbTag)
+  Vector (pack version 7) under its own dbTag. Mode F, or a matrix-free mode-A host (WP-303), N > 0: an `ID(2N)` of (classTag, dbTag)
   per particle in particle order, under the payload's dbTag (an `ID`, filed apart from the
   Vector), then each material's own `sendSelf` on its dbTag, drawn once and kept (a second save
   reuses it); a particle with no material sends classTag −1. Then the series.
@@ -330,6 +330,17 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   with no rows, the reset tallies (`[0, −1, 0, …]`) and no anti-locking record; a pack below 6
   that names mode F is refused (no earlier build could write one). `mpm debug packVersion 1…5`
   from a mode-F host, or from any host with a row, writes 6 with a WARNING (D3).
+- **Pack version 7** (both modes; WP-303, #1299) = version 6 + WP-298's matrix-free solver: the
+  `useMatrixFree` flag, every `MFConfig` field (`mpm debug matrixFreeConfig` returns them in the
+  packed order) and the epoch's matrix-free counters (`mpm info mf*`, and `gridNodes` in
+  matrix-free mode). A matrix-free mode-A host never creates particle elements, so it holds its
+  materials as mode F does: it sends them after the payload (N = its particle count; `recvSelf`
+  expects N in mode F or when the restored pack is matrix-free, 0 otherwise) and saves before its
+  first step too. A pack below 7 restores on the assembled (direct) solver with the default
+  `MFConfig` and, in mode A, prints `WARNING mpm restart pack -- version <v> carries no solver
+  record` (no build before WP-303 could save a matrix-free run: `sendSelf` refused a mode-A save
+  without particle elements). `mpm debug packVersion 1…6` from a matrix-free host writes 7 with a
+  WARNING. A v7 pack that sets the matrix-free flag in mode F is refused as corrupt.
 - **Not restored** (both modes): the particle writer (re-issue `mpm output`, D4); the last step's
   contact dumps (`debug contact nodes|grid`, empty after a restore; `record` is off); route S's
   grid pressure (`info gridPressure`, rebuilt by the next step); the per-step caches (the

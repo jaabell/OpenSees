@@ -77,6 +77,7 @@ static_assert(ladruno_mpm::MUT_C_NOFRICTION == LADRUNO_MUT_NOFRICTION, "MPM muta
 static_assert(ladruno_mpm::MUT_R_FRESH == LADRUNO_MUT_RSTFRESH, "MPM mutation code RSTFRESH drifted");
 static_assert(ladruno_mpm::MUT_R_NOTALLY == LADRUNO_MUT_RSTNOTALLY, "MPM mutation code RSTNOTALLY drifted");
 static_assert(ladruno_mpm::MUT_R_NOROWS == LADRUNO_MUT_RSTNOROWS, "MPM mutation code RSTNOROWS drifted");
+static_assert(ladruno_mpm::MUT_R_NOMF == LADRUNO_MUT_RSTNOMF, "MPM mutation code RSTNOMF drifted");   // WP-303
 
 // ---------------------------------------------------------------------------
 //  The material seam: one owned NDMaterial copy per particle
@@ -490,10 +491,18 @@ LadrunoMPMPattern::getLoadFactor(void)
 //         own dbTag, drawn once and kept with setDbTag so a second save reuses it. A null mats[p]
 //         sends classTag -1 and nothing else;
 //   the time series on its own kept dbTag.
+// WP-303 (#1299): a matrix-free mode-A host (WP-298) never creates particle elements, so its
+// materials live in the host as mode F's do: it sends them the same way (hostSendsMaterials), and
+// saves before its first step too. Pack version 7 carries its solver flag and configuration.
 int
 LadrunoMPMPattern::sendSelf(int commitTag, Channel &theChannel)
 {
-  const bool modeF = (theMode == MODE_EXPLICIT);
+  const bool modeF = hostSendsMaterials();          // WP-303: mode F or a matrix-free mode A
+  if (useMatrixFree && !eles.empty()) {
+    opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- internal: a matrix-free host"
+              " holds particle elements; database save refused\n";
+    return -1;
+  }
   if (!modeF && eles.empty() && eng.P.size() > 0) {
     opserr << "ERROR LadrunoMPMPattern " << this->getTag()
            << " -- database save in mode A needs the particle elements: save after the first"
@@ -600,7 +609,7 @@ LadrunoMPMPattern::releaseOwnMaterials(void)
 bool
 LadrunoMPMPattern::materialsComplete(void) const
 {
-  if (theMode != MODE_EXPLICIT) return true;
+  if (!hostSendsMaterials()) return true;           // WP-303: a matrix-free host holds them too
   if ((int)mats.size() != eng.P.size()) return false;
   for (size_t p = 0; p < mats.size(); p++)
     if (mats[p] == 0) return false;
@@ -657,11 +666,12 @@ LadrunoMPMPattern::recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBr
   // WP-301 (D1): the material block. hdr(7) is 0 for mode A and for every older header, so
   // the count must agree with the mode the payload names and with its particle count.
   const int nMat = hdr(7);
-  const bool modeF = (theMode == MODE_EXPLICIT);
+  const bool modeF = hostSendsMaterials();          // WP-303: mode F or a matrix-free mode A
   if (nMat != (modeF ? eng.P.size() : 0)) {
     opserr << "ERROR LadrunoMPMPattern::recvSelf -- corrupt restart record: the header announces "
-           << nMat << " particle materials, the pack is mode " << (modeF ? "F" : "A") << " with "
-           << eng.P.size() << " particles\n";
+           << nMat << " particle materials, the pack is mode "
+           << (theMode == MODE_EXPLICIT ? "F" : (useMatrixFree ? "A (matrix-free)" : "A"))
+           << " with " << eng.P.size() << " particles\n";
     return -1;
   }
   if (nMat > 0) {
@@ -704,6 +714,12 @@ LadrunoMPMPattern::recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBr
     // record (ManzariDafalias.cpp:884), after unpackState re-asserted it: assert it again, last,
     // as mode A's order does (its elements are received before the load patterns).
     if (sanisandStage != 0) LadrunoSANISAND::ladrunoRestoreStageFlag(sanisandStage);
+  }
+  // WP-303 (G-MUT): RSTNOMF drops the restored solver record after a clean restore -- the
+  // #1299 bug: the run resumes on the assembled solver with the default configuration
+  if (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_R_NOMF) {
+    useMatrixFree = false;
+    mfCfg = ladruno_mpm::MFConfig();
   }
   rebindParameters();     // WP-301 round 5: the Parameters that held the replaced materials
   // a restore without `wipe`: the live host's caches of the last step are not the restored ones

@@ -308,6 +308,13 @@ while particles exist, and `mpm` in OpenSeesSP / OpenSeesMP.
 > S's grid pressure (outputs of one step), and Parameters (`parameter … loadPattern <tag> …` is
 > re-issued after a restore, as for any OpenSees object). OpenSeesSP / MP stay refused.
 
+> **Amendment (WP-303, 2026-12-15) — the matrix-free solver restarts.** WP-298's matrix-free
+> mode-A driver never creates particle elements, so its materials live in the host and a save was
+> refused; once allowed, a restore would have resumed on the assembled solver (#1299). The pack is
+> version 7 in both modes: + `useMatrixFree`, every `MFConfig` field and the matrix-free counters,
+> and a matrix-free host sends its materials after the payload as mode F does (D1). A pack below 7
+> restores on the assembled solver with a WARNING (the owner's ruling on #1299: never silently).
+
 ### 5.3 Implicit and quasi-static mode — particle-as-element (A)
 
 Each particle is an element (`LadrunoMPMPoint`, provisional name) with one integration point, one

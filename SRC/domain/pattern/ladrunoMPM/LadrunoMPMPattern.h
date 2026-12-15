@@ -212,6 +212,11 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int    setMatrixFreeSolver(bool on, const ladruno_mpm::MFConfig &cfg, std::string &err);
   bool   matrixFreeSolver(void) const { return useMatrixFree; }
   const ladruno_mpm::MFConfig &matrixFreeConfig(void) const { return mfCfg; }
+  // Ladruno WP-303 (#1299): who holds the particle materials across a save. Mode F and a
+  // matrix-free mode-A host (which never creates particle elements) keep them in `mats`, so the
+  // host's sendSelf sends them after its payload (WP-301 D1); an assembled mode-A host's
+  // materials travel in its particle elements.
+  bool   hostSendsMaterials(void) const { return theMode == MODE_EXPLICIT || useMatrixFree; }
   int    analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnalysisRefs &A);
   // `mpm analyze` in mode A (interface §3): nSteps of dt through the user's analysis
   int    analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalysisRefs &A);

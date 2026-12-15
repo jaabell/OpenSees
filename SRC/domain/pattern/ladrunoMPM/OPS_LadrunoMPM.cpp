@@ -730,6 +730,19 @@ int cmdDebug(LadrunoMPMPattern *h)
   if (what == "injectRefusal") { h->injectCommitRefusal(); return 0; }   // W17 test hook
   if (what == "staleRefusal") { h->injectStaleRefusal(); return 0; }     // W17 test hook
   if (what == "aborted") return outInt(h->isAborted() ? 1 : 0);
+  if (what == "matrixFreeConfig") {                                    // WP-303 (#1299): G-MF reads it
+    // [useMatrixFree, quasiStatic, newmarkGamma, newmarkBeta, newmarkExplicit, rayAlphaM,
+    //  ghostGamma, massCutoff, tol, absTol, maxNewton, gmresRestart, maxRestarts, linTol,
+    //  useExactTangent, useBlockJacobi, useOpenMP, runTaylorTest] -- the packed order (v7)
+    const ladruno_mpm::MFConfig &c = h->matrixFreeConfig();
+    std::vector<double> out = {
+        h->matrixFreeSolver() ? 1.0 : 0.0, c.quasiStatic ? 1.0 : 0.0, c.newmarkGamma, c.newmarkBeta,
+        c.newmarkExplicit ? 1.0 : 0.0, c.rayAlphaM, c.ghostGamma, c.massCutoff, c.tol, c.absTol,
+        (double)c.maxNewton, (double)c.gmresRestart, (double)c.maxRestarts, c.linTol,
+        c.useExactTangent ? 1.0 : 0.0, c.useBlockJacobi ? 1.0 : 0.0, c.useOpenMP ? 1.0 : 0.0,
+        c.runTaylorTest ? 1.0 : 0.0};
+    return outDoubles(out);
+  }
   if (what == "restoreProbe") {                                        // WP-301 (round 4) test hook
     int v[2] = {h->restoreCalls(), h->restoreReleasedLast()};
     int two = 2;
@@ -777,7 +790,7 @@ int cmdDebug(LadrunoMPMPattern *h)
   }
   if (what == "packVersion") {                                         // WP-232j (L8)
     int v;
-    if (!readInt(v) || h->setPackVersion(v) < 0) return fail("debug packVersion 1|2|3|4|5|6");   // WP-301: + 6
+    if (!readInt(v) || h->setPackVersion(v) < 0) return fail("debug packVersion 1|2|3|4|5|6|7");   // WP-301: + 6; WP-303: + 7
     return 0;
   }
   if (what == "affineCheck") {                                         // WP-232j (L1)
