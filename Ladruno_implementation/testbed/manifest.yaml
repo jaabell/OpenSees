@@ -2519,10 +2519,11 @@ features:
     zone_b: []
     core_files:
       - SRC/classTags.h
-      - SRC/element/aem/LadrunoAEMInterface2D.h
-      - SRC/element/aem/LadrunoAEMInterface2D.cpp
-      - SRC/element/aem/CMakeLists.txt
-      - SRC/interpreter/OpenSeesElementCommands.cpp
+      - SRC/element/ladrunoAEM/LadrunoAEMInterface2D.h
+      - SRC/element/ladrunoAEM/LadrunoAEMInterface2D.cpp
+      - SRC/element/ladrunoAEM/LadrunoAEMKernel2D.h
+      - SRC/element/ladrunoAEM/OPS_LadrunoAEMInterface2D.cpp
+      - SRC/element/CMakeLists.txt
       - SRC/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp
     dispatch: {tcl: true, functionMap: true}
     status: active
@@ -2547,10 +2548,11 @@ features:
     zone_b: []
     core_files:
       - SRC/classTags.h
-      - SRC/element/aem/LadrunoAEMInterface3D.h
-      - SRC/element/aem/LadrunoAEMInterface3D.cpp
-      - SRC/element/aem/CMakeLists.txt
-      - SRC/interpreter/OpenSeesElementCommands.cpp
+      - SRC/element/ladrunoAEM/LadrunoAEMInterface3D.h
+      - SRC/element/ladrunoAEM/LadrunoAEMInterface3D.cpp
+      - SRC/element/ladrunoAEM/LadrunoAEMKernel3D.h
+      - SRC/element/ladrunoAEM/OPS_LadrunoAEMInterface3D.cpp
+      - SRC/element/CMakeLists.txt
       - SRC/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp
     dispatch: {tcl: true, functionMap: true}
     status: active
@@ -2576,10 +2578,13 @@ features:
     zone_b: []
     core_files:
       - SRC/classTags.h
-      - SRC/domain/pattern/LadrunoAEMPattern.h
-      - SRC/domain/pattern/LadrunoAEMPattern.cpp
+      - SRC/domain/pattern/ladrunoAEM/LadrunoAEMPattern.h
+      - SRC/domain/pattern/ladrunoAEM/LadrunoAEMPattern.cpp
+      - SRC/domain/pattern/ladrunoAEM/LadrunoAEMIO.h
+      - SRC/domain/pattern/ladrunoAEM/LadrunoAEMIO.cpp
+      - SRC/domain/pattern/ladrunoAEM/OPS_LadrunoAEM.cpp
+      - SRC/domain/aem/LadrunoAEMContact2DKernel.h
       - SRC/domain/pattern/CMakeLists.txt
-      - SRC/interpreter/OpenSeesCommands.cpp
       - SRC/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp
     dispatch: {tcl: true, functionMap: true}
     status: active
@@ -2604,10 +2609,13 @@ features:
     zone_b: []
     core_files:
       - SRC/classTags.h
-      - SRC/domain/pattern/LadrunoAEMPattern3D.h
-      - SRC/domain/pattern/LadrunoAEMPattern3D.cpp
+      - SRC/domain/pattern/ladrunoAEM/LadrunoAEMPattern3D.h
+      - SRC/domain/pattern/ladrunoAEM/LadrunoAEMPattern3D.cpp
+      - SRC/domain/pattern/ladrunoAEM/LadrunoAEMIO.h
+      - SRC/domain/pattern/ladrunoAEM/LadrunoAEMIO.cpp
+      - SRC/domain/pattern/ladrunoAEM/OPS_LadrunoAEM.cpp
+      - SRC/domain/aem/LadrunoAEMContact3DKernel.h
       - SRC/domain/pattern/CMakeLists.txt
-      - SRC/interpreter/OpenSeesCommands.cpp
       - SRC/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp
     dispatch: {tcl: true, functionMap: true}
     status: active
