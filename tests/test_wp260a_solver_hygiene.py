@@ -247,13 +247,15 @@ ops.node(1, 0.0)
 ops.node(2, 1.0)
 ops.node(3, 2.0)
 ops.fix(1, 1)
-# Node 2 connected to fixed node 1 with k=1e6, and node 2->3 with k=1e6;
-# add a tiny ground spring k=1e-9 on node 3 -> pivot ratio ~1e-15 < 1e-13
-# (mtype=11 iparm[9]=13), forcing PARDISO to perturb 1 pivot.
+# Two coupled DOFs (nodes 2 & 3) joined by k=1e6, each grounded with k=1e-9:
+# K = [[1e6 + 1e-9, -1e6], [-1e6, 1e6 + 1e-9]]. Both rows are O(1e6) so
+# MPS scaling cannot rescue the second pivot (~2e-9 / 1e6 = 2e-15 < 1e-13),
+# guaranteeing PARDISO perturbs 1 pivot (iparm[13] = 1).
 ops.uniaxialMaterial("Elastic", 1, 1.0e6)
 ops.uniaxialMaterial("Elastic", 2, 1.0e-9)
-ops.element("zeroLength", 1, 1, 2, "-mat", 1, "-dir", 1)
-ops.element("zeroLength", 2, 2, 3, "-mat", 2, "-dir", 1)
+ops.element("zeroLength", 1, 2, 3, "-mat", 1, "-dir", 1)
+ops.element("zeroLength", 2, 1, 2, "-mat", 2, "-dir", 1)
+ops.element("zeroLength", 3, 1, 3, "-mat", 2, "-dir", 1)
 ops.timeSeries("Linear", 1)
 ops.pattern("Plain", 1, 1)
 ops.load(2, 1.0)
@@ -436,7 +438,7 @@ wipe
     )
     comb = p.stdout + p.stderr
     assert p.returncode == 0, comb
-    m = re.search(r"RECOVER_RES ok_fail=(-?\d+) ok_good=(-?\d+) u3=([0-9.eE+-]+)", comb)
+    m = re.search(r"RECOVER_RES ok_fail=(-?\d+) ok_good=(-?\d+) u3=\s*([0-9.eE+-]+)", comb)
     assert m is not None, comb
     ok_fail, ok_good, u3 = int(m.group(1)), int(m.group(2)), float(m.group(3))
     assert ok_fail < 0, f"expected failed solve on singular matrix, got {ok_fail}\n{comb}"
@@ -465,12 +467,13 @@ def test_opensp_krylov_reuse_and_tangent_r14_3(tmp_path):
     def run_sp(algo_line: str, name: str, extra_env: dict[str, str] | None = None,
                yielding: bool = False):
         mat_line = (
-            "uniaxialMaterial Steel01 1 5.0 1000.0 0.02" if yielding
+            "uniaxialMaterial Steel02 1 5.0 1000.0 0.25 10 0.925 0.15" if yielding
             else "uniaxialMaterial ElasticPP 1 1000.0 0.005"
         )
-        load_val = "8.0" if yielding else "1.0"
-        d_lam = "0.25" if yielding else "0.5"
-        nsteps = 4 if yielding else 6
+        area_expr = "[expr {1.0 + 0.15 * $i}]" if yielding else "1.0"
+        load_val = "10.0" if yielding else "1.0"
+        d_lam = "0.2" if yielding else "0.5"
+        nsteps = 5 if yielding else 6
         deck = tmp_path / f"sp_{name}.tcl"
         deck.write_text(f"""
 model basic -ndm 2 -ndf 2
@@ -483,14 +486,14 @@ for {{set i 2}} {{$i <= 11}} {{incr i}} {{
 }}
 {mat_line}
 for {{set i 1}} {{$i <= 10}} {{incr i}} {{
-    element truss $i $i [expr {{$i + 1}}] 1.0 1
+    element truss $i $i [expr {{$i + 1}}] {area_expr} 1
 }}
 timeSeries Linear 1
 pattern Plain 1 1 {{ load 11 {load_val} 0.0 }}
 constraints Plain
 numberer Plain
 system Mumps
-test NormDispIncr 1.0e-9 40
+test NormDispIncr 1.0e-10 80
 {algo_line}
 integrator LoadControl {d_lam}
 analysis Static
@@ -536,17 +539,23 @@ wipe
         f"rank 1 vote did not force form=1 (theReuse did not arrive on subdomain?):\n{log_v1}"
     )
 
-    # (c) tangent = data(0) received on subdomain: -initial vs -current on yielding truss
-    u_cur, it_cur, _ = run_sp("algorithm KrylovNewton -current -maxDim 1", "cur_yield", yielding=True)
-    u_ini, it_ini, _ = run_sp("algorithm KrylovNewton -initial -maxDim 1", "ini_yield", yielding=True)
+    # (c) tangent = data(0) received on subdomain: -increment initial vs -increment current
+    # (note: KrylovNewton sets AcceleratedNewton::tangent via `-increment <type>`).
+    u_cur, it_cur, _ = run_sp(
+        "algorithm KrylovNewton -increment current -iterate current -maxDim 1",
+        "cur_yield", yielding=True,
+    )
+    u_ini, it_ini, _ = run_sp(
+        "algorithm KrylovNewton -increment initial -iterate initial -maxDim 1",
+        "ini_yield", yielding=True,
+    )
     assert abs(u_cur - u_ini) / max(abs(u_cur), 1e-12) < 1e-8
-    # On yielding Steel01 (b=0.02), -initial requires strictly more iterations on yielded steps
-    # than -current; before the tangent = data(0) fix, rank 1 kept CURRENT_TANGENT so
-    # -initial used mixed tangents across ranks. Verify sum(it_ini) > sum(it_cur) AND
-    # exact match against serial -initial iteration counts.
-    assert sum(it_ini) > sum(it_cur), f"expected -initial iters {it_ini} > -current {it_cur}"
+    # On tapered yielding Steel02 (b=0.02), -increment initial requires strictly more
+    # iterations than -increment current; before the tangent = data(0) fix, rank 1
+    # kept CURRENT_TANGENT so -increment initial used mixed tangents across ranks.
+    assert sum(it_ini) > sum(it_cur), f"expected -increment initial iters {it_ini} > -current {it_cur}"
 
-    # Reference serial -initial iteration counts in Python
+    # Reference serial -increment initial iteration counts in Python
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 2)
     for i in range(1, 12):
@@ -554,25 +563,25 @@ wipe
     ops.fix(1, 1, 1)
     for i in range(2, 12):
         ops.fix(i, 0, 1)
-    ops.uniaxialMaterial("Steel01", 1, 5.0, 1000.0, 0.02)
+    ops.uniaxialMaterial("Steel02", 1, 5.0, 1000.0, 0.25, 10.0, 0.925, 0.15)
     for i in range(1, 11):
-        ops.element("truss", i, i, i + 1, 1.0, 1)
+        ops.element("truss", i, i, i + 1, 1.0 + 0.15 * i, 1)
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
-    ops.load(11, 8.0, 0.0)
+    ops.load(11, 10.0, 0.0)
     ops.constraints("Plain")
     ops.numberer("Plain")
     ops.system("UmfPack")
-    ops.test("NormDispIncr", 1.0e-9, 40)
-    ops.algorithm("KrylovNewton", "-initial", "-maxDim", 1)
-    ops.integrator("LoadControl", 0.25)
+    ops.test("NormDispIncr", 1.0e-10, 80)
+    ops.algorithm("KrylovNewton", "-increment", "initial", "-iterate", "initial", "-maxDim", 1)
+    ops.integrator("LoadControl", 0.2)
     ops.analysis("Static")
     it_ser = []
-    for _ in range(4):
+    for _ in range(5):
         assert ops.analyze(1) == 0
         it_ser.append(ops.testIter())
     ops.wipe()
-    assert it_ini == it_ser, f"OpenSeesSP -initial iters {it_ini} != serial -initial {it_ser}"
+    assert it_ini == it_ser, f"OpenSeesSP -increment initial iters {it_ini} != serial {it_ser}"
 
 
 # ---------------------------------------------------------------------------
@@ -581,46 +590,36 @@ wipe
 
 def test_profiler_scopes_threaded_assembly(tmp_path):
     """R13-1: Coarse profiler scopes fe.tan.compute / fe.tan.scatter and
-    fe.res.compute / fe.res.scatter appear under LADRUNO_THREADS=2."""
+    fe.res.compute / fe.res.scatter appear under ladrunoThreads(2) on
+    thread-safe FE_Elements (Mode-A implicit MPM LadrunoMPMPoint)."""
     h5 = tmp_path / "threaded_prof.h5"
     script = f"""
 import opensees as ops
 ops.wipe()
+ops.ladrunoThreads(2)
 ops.model("basic", "-ndm", 3, "-ndf", 3)
-ops.nDMaterial("LadrunoJ2", 1, 166666.7, 76923.1, "-iso", "voce", 250.0, 0.0, 0.0, 2000.0)
-nx = 2
-def nid(i, j, k): return 1 + i + (nx + 1) * (j + (nx + 1) * k)
-for k in range(nx + 1):
-    for j in range(nx + 1):
-        for i in range(nx + 1):
-            ops.node(nid(i, j, k), float(i), float(j), float(k))
-            if k == 0:
-                ops.fix(nid(i, j, k), 1, 1, 1)
-t = 1
-for k in range(nx):
-    for j in range(nx):
-        for i in range(nx):
-            ops.element("LadrunoBrick", t,
-                nid(i,j,k), nid(i+1,j,k), nid(i+1,j+1,k), nid(i,j+1,k),
-                nid(i,j,k+1), nid(i+1,j,k+1), nid(i+1,j+1,k+1), nid(i,j+1,k+1), 1)
-            t += 1
-ops.timeSeries("Linear", 1)
-ops.pattern("Plain", 1, 1)
-ops.load(nid(nx, nx, nx), 1.0, 0.0, -1.0)
-ops.constraints("Plain")
+ops.nDMaterial("ElasticIsotropic", 1, 1.0e7, 0.3)
+ops.mpm("grid", 1, "-origin", 0.0, 0.0, 0.0, "-h", 0.5, "-cells", 2, 2, 2, "-basis", "bspline2")
+ops.mpm("body", 1, "box", 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, "-ppc", 2, "-mat", 1, "-rho", 1900.0)
+ops.mpm("fix", "zmin", "xyz")
+ops.mpm("gravity", 0.0, 0.0, -9.81)
+ops.mpm("massCutoff", 1.0e-6)
+ops.mpm("mode", "implicit")
+ops.constraints("Transformation")
 ops.numberer("RCM")
 ops.system("UmfPack")
-ops.test("NormDispIncr", 1.0e-8, 10)
+ops.test("NormUnbalance", 1.0e-2, 10)
 ops.algorithm("Newton")
-ops.integrator("LoadControl", 1.0)
-ops.analysis("Static")
+ops.integrator("Newmark", 0.5, 0.25)
+ops.analysis("Transient")
 ops.profiler("start")
-assert ops.analyze(1) == 0
+assert ops.mpm("analyze", 1, 0.01) == 0
 ops.profiler("stop")
 ops.profiler("report", {str(h5)!r}, "-run", "t2")
 ops.profiler("reset")
+ops.ladrunoThreads(1)
 """
-    _run_py_child(script, extra_env={"LADRUNO_THREADS": "2"})
+    _run_py_child(script, extra_env={"OMP_NUM_THREADS": "2"})
     raw = h5.read_bytes()
     assert raw[:4] == b"\x89HDF"
     for name in (b"fe.tan.compute", b"fe.tan.scatter", b"fe.res.compute", b"fe.res.scatter"):
