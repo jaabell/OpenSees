@@ -59,6 +59,8 @@ class PARDISOGenLinSolver : public LinearSOESolver
     // guard does NOT cover an ill-conditioned matrix without perturbed pivots
     // (iparm[13] == 0, e.g. 3C); -refine 0 trades linear-solve accuracy for
     // triangular-solve time and relies on the outer Newton test to absorb it.
+    // The perturbed-pivot guard applies to the direct solve path (phase 33)
+    // only, not to the `-krylov` phase-23 CGS path.
     void setRefine(int steps);
 
     // Ladruno WP-132 (TIMs F22): `system Pardiso -deterministic` /

@@ -558,6 +558,12 @@ MumpsParallelSolver::setPrecision(int single, int refine)
 #endif
     precision = 0;
     refineSteps = 0;
+    // Ladruno WP-260a (R15-1): hold the invariant "irn1/jcn1 are valid
+    // whenever needsSetSize is false" by construction so initializeMumps()
+    // rebuilds them (and re-analyses DMUMPS) after a switch back to double.
+    needsSetSize = true;
+    if (theMumpsSOE != 0)
+      theMumpsSOE->factored = false;
     return 0;
   }
 #ifdef _LADRUNO_SMUMPS
