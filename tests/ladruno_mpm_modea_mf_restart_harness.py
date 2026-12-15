@@ -58,6 +58,17 @@ def _system():
 # --------------------------------------------------------------------------- #
 #  G-MF                                                                        #
 # --------------------------------------------------------------------------- #
+STRAY = 232901
+
+
+def stray_node(ops):
+    """WP-301's idiom (test_ladruno_mpm_modef_restart.py): a fixed node far from the grid stamps a
+    Domain change, so a restore without `wipe` reaches the LIVE host (Domain::recvSelf's
+    unchanged-geometry branch) instead of rebuilding it (critic finding 3 on #1305)."""
+    ops.node(STRAY, 1.0e3, 1.0e3)
+    ops.fix(STRAY, 1, 1)
+
+
 def mf_footing(ops, assembled=False):
     """WP-298's 2D non-associated DruckerPrager footing (test_ladruno_mpm_matrixfree.py), driven
     by the matrix-free solver: plastic history in the particle materials, a moving gridvel and its
@@ -111,10 +122,15 @@ def gmf(ops, td, threads=1):
     """G-MF, at `threads` (ladrunoThreads, a process setting the pack does not carry: the
     uninterrupted run and every restored one run at the same count). Returns {role: observables at N} plus each restore's config and probe right after
     the restore. Roles: ref (0 -> N), wipe (save at K, wipe + restore, K -> N), inplace (save at
-    K, restore in place at once), after (save at K, m more steps, restore in place, K -> N)."""
+    K, restore in place at once), after (save at K, m more steps, restore in place, K -> N): these
+    three rebuild the Domain (a host-only Domain never stamps a change: restoreProbe [1, 0]).
+    live: `after` with a stray fixed node, so the restore reaches the live matrix-free host and
+    releases its own materials (restoreProbe [1, P])."""
     out = {"saved_config": None, "after_restore": {}, "threads": int(ops.ladrunoThreads(threads))}
-    for role in ("ref", "wipe", "inplace", "after"):
+    for role in ("ref", "wipe", "inplace", "after", "live"):
         mf_footing(ops)
+        if role == "live":
+            stray_node(ops)
         if role == "ref":
             _steps(ops, GMF_N)
             out["ref"] = mf_obs(ops)
@@ -133,7 +149,7 @@ def gmf(ops, td, threads=1):
             ops.database("File", db)
             ops.restore(GMF_K)
         else:
-            if role == "after":
+            if role in ("after", "live"):
                 _steps(ops, GMF_M)
             ops.restore(GMF_K)
         out["after_restore"][role] = {
@@ -338,7 +354,50 @@ def existing(ops, td):
     return out
 
 
-GATES = {"gmf": gmf, "gold": gold, "existing": existing, "gx": gx}
+def gf(ops, td):
+    """G-F (critic finding 1 on #1305): a mode-F host with `mpm solver matrixFree` set (dormant:
+    mode F never runs it) saves, restores after `wipe` with the flag and config, and continues bit
+    for bit against the uninterrupted explicit run."""
+    def build():
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        ops.nDMaterial("ElasticIsotropic", 1, 1.0e3, 0.3)
+        ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", 0.5, "-cells", 6, 4, "-basis", "gimp")
+        ops.mpm("body", 1, "box", 0.0, 0.0, 1.0, 1.0, "-ppc", 2, "-mat", 1, "-rho", 1.0)
+        ops.mpm("fix", "ymin", "xy")
+        ops.mpm("gravity", 0.0, -1.0)
+        ops.mpm("mode", "explicit")
+        ops.mpm(*MF_SOLVER)
+
+    def obs():
+        return {f: _hex(ops.mpm("particleData", f)) for f in ("x", "v", "sig", "F")}
+
+    out = {}
+    build()
+    ops.mpm("analyze", 10, 1.0e-3)
+    out["ref"] = obs()
+    build()
+    out["mode"] = int(ops.mpm("info", "mode"))
+    ops.mpm("analyze", 5, 1.0e-3)
+    cfg = _lst(ops.mpm("debug", "matrixFreeConfig"))
+    db = str(Path(td) / "gf")
+    ops.database("File", db)
+    ops.save(5)
+    try:
+        _restore(ops, db, 5)
+        out["restored"] = True
+        out["mfConfig"] = _lst(ops.mpm("debug", "matrixFreeConfig"))
+        out["config"] = cfg
+        ops.mpm("analyze", 5, 1.0e-3)
+        out["got"] = obs()
+    except Exception as exc:
+        out["restored"] = False
+        out["error"] = str(exc)
+    ops.wipe()
+    return out
+
+
+GATES = {"gmf": gmf, "gold": gold, "existing": existing, "gx": gx, "gf": gf}
 
 
 def main(argv):

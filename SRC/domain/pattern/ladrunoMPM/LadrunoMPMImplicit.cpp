@@ -1978,11 +1978,9 @@ LadrunoMPMPattern::unpackState(const Vector &in)
     mfMatVecsTotal = (long)u.get(); mfFdFallbackTotal = (long)u.get(); mfNonMonotoneTotal = (long)u.get();
     mfWallP2GUs = (long)u.get(); mfWallResUs = (long)u.get(); mfWallMatVecUs = (long)u.get();
     mfLastActiveNodes = (int)u.get();
-    if (on && theMode == MODE_EXPLICIT) {
-      opserr << "ERROR mpm restart pack -- the matrix-free solver is set in mode F (explicit), which"
-                " no build can write: refused as corrupt\n";
-      return -1;
-    }
+    // the flag is restored in mode F too: `mpm solver matrixFree` (or `mode implicit -matrixFree`
+    // then `mode explicit`) leaves it set and dormant on a mode-F host, which saves it (review of
+    // #1305, finding 1). Its materials travel in the host's record either way.
     useMatrixFree = on;
     mfCfg = c;
   } else if (theMode != MODE_EXPLICIT) {

@@ -340,7 +340,10 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   `MFConfig` and, in mode A, prints `WARNING mpm restart pack -- version <v> carries no solver
   record` (no build before WP-303 could save a matrix-free run: `sendSelf` refused a mode-A save
   without particle elements). `mpm debug packVersion 1…6` from a matrix-free host writes 7 with a
-  WARNING. A v7 pack that sets the matrix-free flag in mode F is refused as corrupt. A restore in
+  WARNING. The flag is restored in mode F too, where it is dormant (`mpm solver matrixFree` sets
+  it whatever the mode). Not restored: the user's analysis, as for any restore; a matrix-free run
+  without `-newmark` reads gamma and beta from the user's `integrator Newmark` at every step, so
+  re-issue it after a `wipe` + restore or the run continues on the defaults 0.5 / 0.25. A restore in
   place from a pack of the other solver always takes Domain's rebuild branch (an assembled step
   re-seeds its elements, a matrix-free-only Domain never stamps a change), so the particle
   elements go or come back with the Domain; no live-host path switches solvers (WP-303 G-X).

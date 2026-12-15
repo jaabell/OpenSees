@@ -253,7 +253,8 @@ FAMILIES = {
                           # 14/18 of the file red (G-SCATTER deselected), every G-MF restore test
                           # among them, on assertions; the 4 survivors are G-MF's reference check
                           # at 1 and 4 threads, G-X (b) and G-OLD (a), which restore no
-                          # matrix-free pack. Floor just under: 0.77.
+                          # matrix-free pack. Below 4 cores the t4 arms skip (8/11 = 0.727), so
+                          # the floor sits just under that: 0.72.
                           "RSTNOMF": ["test_ladruno_mpm_modea_mf_restart.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
         # (232l_mpm_two_phase.md, T11), re-measured 14/14 on the WP-265 tree (9487ef843,
@@ -267,7 +268,7 @@ FAMILIES = {
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
                       "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42,
                       "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17,
-                      "RSTNOMF": 0.77},   # WP-303: 14/18 measured, see paths_by_mode
+                      "RSTNOMF": 0.72},   # WP-303: measured, see paths_by_mode
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended

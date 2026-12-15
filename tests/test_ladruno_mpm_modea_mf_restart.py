@@ -88,7 +88,10 @@ def test_gmf_reference_is_matrix_free(gmf):
     assert ref["info acceptedSteps"] == M.GMF_N
 
 
-@pytest.mark.parametrize("role", ["wipe", "inplace", "after"])
+ROLES = ["wipe", "inplace", "after", "live"]
+
+
+@pytest.mark.parametrize("role", ROLES)
 def test_gmf_restore_continues_bit_for_bit(gmf, role):
     """G-MF: every observable at N -- particle fields, material state, the condForce, the time,
     the matrix-free counters and the config -- equals the uninterrupted run's, bit for bit."""
@@ -96,7 +99,7 @@ def test_gmf_restore_continues_bit_for_bit(gmf, role):
         assert gmf[role][key] == val, (role, key)
 
 
-@pytest.mark.parametrize("role", ["wipe", "inplace", "after"])
+@pytest.mark.parametrize("role", ROLES)
 def test_gmf_restore_reports_matrix_free_and_its_config(gmf, role):
     """G-MF: right after the restore, before any step, the matrix-free solver is active and the
     MFConfig is the saved one element for element (not only the results); the restored state is
@@ -105,6 +108,29 @@ def test_gmf_restore_reports_matrix_free_and_its_config(gmf, role):
     assert r["matrixFree"] == 1, r
     assert r["mfConfig"] == gmf["saved_config"], r
     assert r["equals_saved"], r
+
+
+def test_gmf_live_arm_reaches_the_live_host(gmf):
+    """G-MF `live` (critic finding 3): the restore reached the live matrix-free host and released
+    its own materials ([1, P]); the other in-place arms rebuild the Domain ([1, 0])."""
+    probe = gmf["after_restore"]["live"]["probe"]
+    assert probe[0] == 1.0 and probe[1] > 0, probe
+    for role in ("inplace", "after"):
+        assert gmf["after_restore"][role]["probe"] == [1.0, 0.0], role
+
+
+@pytest.fixture(scope="module")
+def gf(tmp_path_factory):
+    return M.gf(_ops(), str(tmp_path_factory.mktemp("gf")))
+
+
+def test_gf_mode_f_host_with_dormant_matrix_free_flag_restores(gf):
+    """G-F (critic finding 1): a mode-F host with the matrix-free flag set (dormant) saves and
+    restores, keeps the flag and config, and continues bit for bit."""
+    assert gf["mode"] == 0
+    assert gf["restored"], gf.get("error")
+    assert gf["mfConfig"] == gf["config"] and gf["mfConfig"][0] == 1.0
+    assert gf["got"] == gf["ref"]
 
 
 def test_gx_a_assembled_host_restored_from_matrix_free_pack(gx):
@@ -180,7 +206,7 @@ def _child(tmp, env_extra):
     os.environ.update(env_extra)
     try:
         rc, out = run_python_script(script, cwd=str(tmp), timeout=1800, merge_stderr=True,
-                                    argv=(str(tmp), "gmf", "gold", "existing", "gx"))
+                                    argv=(str(tmp), "gmf", "gold", "existing", "gx", "gf"))
     finally:
         for k, v in saved.items():
             if v is None:
@@ -223,7 +249,7 @@ def test_gscatter_fast_scatter_and_bulk_graph_change_no_bit(tmp_path):
         for name, res in r["existing"].items():
             for role in ("wipe", "nowipe"):
                 assert res[role] == res["ref"], (name, role)
-        for role in ("wipe", "inplace", "after"):
+        for role in ROLES:
             assert r["gmf"][role] == r["gmf"]["ref"], role
         for arm in ("a", "b"):
             assert r["gx"][arm]["got"] == r["gx"][arm]["ref"], arm
