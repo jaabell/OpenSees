@@ -15,7 +15,12 @@ mode F. Anything that asks "mode A?" to decide where materials live is wrong for
 
 **Rule.** Ask `hostSendsMaterials()` (mode F **or** `useMatrixFree`), never `theMode`, for material
 ownership. A Domain that holds only the host never stamps a change, so a restore without `wipe`
-there goes through `Domain::clearAll` (a fresh host), not the live host.
+there goes through `Domain::clearAll` (a fresh host), not the live host. The same holds across
+solvers: an assembled host's step re-seeds its elements (a Domain change) and a matrix-free-only
+Domain never stamps one, so a restore in place from a pack of the other solver ALWAYS rebuilds the
+Domain (`restoreProbe` [1, 0]; WP-303 G-X): elements vanish or come back with it. A live-host
+restore across solvers is unreachable -- do not add a live-host solver-switch path expecting it to
+run.
 
 **Second trap, the fast scatter.** WP-260f2's scatter plan engages only on an SOE that implements
 `locateEntry` (PARDISO). A restore gate run on UmfPack proves nothing about it: run it on
