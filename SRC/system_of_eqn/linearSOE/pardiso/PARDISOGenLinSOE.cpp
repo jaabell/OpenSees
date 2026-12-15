@@ -33,7 +33,8 @@
 #include <VertexIter.h>
 #include <math.h>
 #include <stdlib.h>
-#include <new>            // Ladruno ADR-75 P1d: std::nothrow (see setSize)
+#include <algorithm>      // Ladruno WP-260f2 (R7-B2): std::sort in doSetSize
+#include <new>            // Ladruno ADR-75 P1d: std::nothrow (see doSetSize)
 
 #include <Channel.h>
 #include <FEM_ObjectBroker.h>
@@ -105,7 +106,7 @@ PARDISOGenLinSOE::getMatType(void) const
 }
 
 int
-PARDISOGenLinSOE::setSize(Graph &theGraph)
+PARDISOGenLinSOE::doSetSize(Graph &theGraph)
 {
 
 	int result = 0;
@@ -273,17 +274,14 @@ PARDISOGenLinSOE::setSize(Graph &theGraph)
 			const ID &theAdjacency = theVertex->getAdjacency();
 			int idSize = theAdjacency.Size();
 
-			// now we have to place the entries in the ID into order in colA
-			// (PARDISO requires ASCENDING column indices within each row —
-			//  Vertex adjacency is not guaranteed sorted, hence the insertion).
+			// Ladruno WP-260f2 (R7-B2, shipped-by-260f2 from 260a): append all
+			// kept entries then std::sort the row slice instead of O(nnz * deg)
+			// insertion shifting. Identical ascending CSR, verified by dc.s.verify.
 			for (int i = 0; i < idSize; i++) {
 
 				int row = theAdjacency(i);
 
 				// Ladruno ADR-75 P1d: upper triangle only when half-storing.
-				// The diagonal already sits at startLoc and is smaller than
-				// every entry kept here, so the insertion below can never
-				// displace it and the row stays ascending.
 				if (matType != 0 && row <= vertexTag)
 					continue;
 
@@ -295,24 +293,9 @@ PARDISOGenLinSOE::setSize(Graph &theGraph)
 					return -1;
 				}
 
-				bool foundPlace = false;
-				// find a place in colA for current col
-				for (int j = startLoc; j < lastLoc; j++)
-					if (colA[j] > row + 1) {
-						// move the entries already there one further on
-						// and place col in current location
-						for (int k = lastLoc; k > j; k--)
-
-							colA[k] = colA[k - 1];
-						colA[j] = row + 1;
-						foundPlace = true;
-						j = lastLoc;
-					}
-				if (foundPlace == false) // put in at the end
-					colA[lastLoc] = row + 1;
-
-				lastLoc++;
+				colA[lastLoc++] = row + 1;
 			}
+			std::sort(colA + startLoc, colA + lastLoc);
 			rowStartA[a + 1] = lastLoc + 1;
 			startLoc = lastLoc;
 		}
@@ -420,6 +403,155 @@ ops_pardiso_findCol(const int *colA, int lo, int hi, int col1)
 }
 
 
+void
+PARDISOGenLinSOE::checkHalfStoreSymmetry(const Matrix &m, int idSize)
+{
+	if (matType != 0 && symGuard.latched == 0 &&
+	    (asymBudget > 0 || symGuard.strict) &&
+	    idSize == m.noRows() && idSize == m.noCols()) {
+		if (symGuard.check(m, idSize, asymPass)) {
+			opserr << "WARNING PARDISOGenLinSOE: an assembled element matrix is "
+			          "UNSYMMETRIC (max deviation " << symGuard.worstDev
+			       << " vs scale " << symGuard.scale
+			       << ") at TANGENT ASSEMBLY " << asymPass
+			       << " of this pattern, but `system Pardiso -matrixType "
+			       << matType << "` stores only the upper triangle.\n"
+			          "     Assembly " << asymPass << " is where to look: if it is "
+			          "not the first few, the tangent turned unsymmetric DURING the "
+			          "run (yield, contact closing) — correlate it with your load "
+			          "step.\n";
+			if (symGuard.strict)
+				opserr << "     -strictSymmetry is set: every further solve with "
+				          "this system is REFUSED (analyze/eigen return non-zero).\n";
+			else
+				opserr << "     The lower half is being DISCARDED, so this run "
+				          "solves the REFLECTED system and may converge to a WRONG "
+				          "answer.\n";
+			opserr << "     Use the default `system Pardiso` (-matrixType 0) for "
+			          "contact, non-associated flow, follower loads, corotational "
+			          "transforms or LadrunoUP. Reported once; query it with "
+			          "`ladrunoSymmetryGuard`.\n";
+		}
+	}
+}
+
+void
+PARDISOGenLinSOE::reportMissingEntry(void)
+{
+	if (missWarned == 0) {
+		missWarned = 1;
+		opserr << "WARNING PARDISOGenLinSOE::addA() - an element matrix entry has "
+		          "NO slot in the CSR pattern, so its stiffness is being "
+		          "DISCARDED.\n"
+		          "     The assembled system is not the tangent this model "
+		          "defines and the answer may be silently wrong. This indicates "
+		          "the sparsity pattern\n"
+		          "     and the assembly disagree (a setSize/graph bug, not a "
+		          "modelling error). Reported once.\n";
+	}
+}
+
+// Ladruno WP-260f2 (Contract #4): locate 0-based offset into A[] for (row, col).
+// Returns >= 0 when present, -1 when skipped (out-of-range or half-stored lower
+// triangle), or -2 when an in-range entry has no CSR slot (triggers missWarned).
+int32_t
+PARDISOGenLinSOE::locateEntry(int row, int col) const
+{
+	if (row < 0 || row >= size || col < 0 || col >= size)
+		return -1;
+	if (matType != 0 && col < row)
+		return -1;
+	const int startRowLoc = rowStartA[row] - 1;
+	const int endRowLoc   = rowStartA[row + 1] - 1;
+	const int k = ops_pardiso_findCol(colA, startRowLoc, endRowLoc, col + 1);
+	return (k >= 0) ? static_cast<int32_t>(k) : -2;
+}
+
+// Ladruno WP-260f2 (Contract #4, R7-5): mapped scatter matching addA() in exact
+// (i, j) loop order, exact floating-point arithmetic for every fact, and exact
+// symGuard sampling and missWarned semantics.
+// `map` is indexed row-major in element coordinates: map[i * nr + j] holds the
+// return value of locateEntry(id(i), id(j)). `mColMajor` is column-major
+// (matching OpenSees Matrix::data), so entry (i, j) is mColMajor[j * nr + i].
+int
+PARDISOGenLinSOE::addAMapped(const double *mColMajor, int nr,
+                             const int32_t *map, double fact)
+{
+	if (fact == 0.0 || nr <= 0)
+		return 0;
+	if (mColMajor == 0 || map == 0)
+		return -1;
+
+	OPS_PROFILE_SCOPE_DEEP("soe.addA");
+
+	if (matType != 0 && symGuard.latched == 0 &&
+	    (asymBudget > 0 || symGuard.strict)) {
+		Matrix mWrap(const_cast<double *>(mColMajor), nr, nr);
+		this->checkHalfStoreSymmetry(mWrap, nr);
+	}
+
+	int missing = 0;
+	if (fact == 1.0) {
+		for (int i = 0; i < nr; i++) {
+			const int32_t *mpr = map + static_cast<size_t>(i) * nr;
+			const double  *mc  = mColMajor + i;
+			for (int j = 0; j < nr; j++) {
+				const int32_t k = mpr[j];
+				if (k >= 0)
+					A[k] += mc[static_cast<size_t>(j) * nr];
+				else if (k == -2)
+					missing = 1;
+			}
+		}
+	}
+	else {
+		for (int i = 0; i < nr; i++) {
+			const int32_t *mpr = map + static_cast<size_t>(i) * nr;
+			const double  *mc  = mColMajor + i;
+			for (int j = 0; j < nr; j++) {
+				const int32_t k = mpr[j];
+				if (k >= 0)
+					A[k] += fact * mc[static_cast<size_t>(j) * nr];
+				else if (k == -2)
+					missing = 1;
+			}
+		}
+	}
+
+	if (missing == 1)
+		this->reportMissingEntry();
+
+	return 0;
+}
+
+// Ladruno WP-260f2 (R7-B3b): expose exact CSR structure + values via printA -sparse -ret.
+int
+PARDISOGenLinSOE::getSparseA(std::vector<int> &rowIndices,
+                             std::vector<int> &colIndices,
+                             std::vector<double> &values,
+                             int baseIndex)
+{
+	rowIndices.clear();
+	colIndices.clear();
+	values.clear();
+	if (size <= 0 || nnz <= 0 || rowStartA == 0 || colA == 0 || A == 0)
+		return 0;
+	rowIndices.reserve(static_cast<size_t>(nnz));
+	colIndices.reserve(static_cast<size_t>(nnz));
+	values.reserve(static_cast<size_t>(nnz));
+	for (int r = 0; r < size; r++) {
+		const int rs = rowStartA[r] - 1;
+		const int re = rowStartA[r + 1] - 1;
+		for (int k = rs; k < re; k++) {
+			rowIndices.push_back(r + baseIndex);
+			colIndices.push_back((colA[k] - 1) + baseIndex);
+			values.push_back(A[k]);
+		}
+	}
+	return 0;
+}
+
+
 int
 PARDISOGenLinSOE::addA(const Matrix &m, const ID &id, double fact)
 {
@@ -450,75 +582,7 @@ PARDISOGenLinSOE::addA(const Matrix &m, const ID &id, double fact)
 	// a duplicated loop nest (MumpsSOE duplicates; there is no reason to).
 	const bool halfStore = (matType != 0);
 
-	// Ladruno ADR-75 P1d (adversarial review): DETECT the asymmetry we are about
-	// to discard. Half-storage on a genuinely unsymmetric tangent produces a
-	// converged, plausible, WRONG answer with the upper triangle reflected —
-	// the single worst failure mode in this feature, and previously only
-	// documented, not caught. The check is nearly free: the lower-triangle
-	// entries are visited anyway (to be skipped), and m(j,i) is the mirror
-	// already in cache. Reported ONCE per SOE, not per element.
-	// BUDGETED (in assembly passes — see setSize/zeroA), and fused into a single
-	// lower-triangle pass. This is a diagnostic, not physics: on a correctly
-	// symmetric model `symGuard.latched` never latches, so without a budget the check
-	// would tax the assembly loop of a PERFORMANCE feature for the entire
-	// analysis.
-	//
-	// SAMPLING (Ladruno TIMs item 2 — this used to be a flat LIMITATION): the
-	// guard originally sampled ONLY the first few tangent assemblies, so a
-	// tangent that turns unsymmetric LATER — contact closing at step 50, a
-	// non-associated flow rule after first yield (ManzariDafalias measures 4-6%
-	// asymmetry once it yields) — sailed straight past it. The budget now
-	// RE-ARMS every ASYM_RESAMPLE_PERIOD assemblies (zeroA), so the guard
-	// samples startup AND periodically: late-onset asymmetry is caught within at
-	// most ASYM_RESAMPLE_PERIOD tangent assemblies of appearing.
-	//
-	// The ADR-75 performance contract still holds — the check must never tax a
-	// symmetric model's whole run. Steady-state duty cycle is
-	// ASYM_CHECK_BUDGET/ASYM_RESAMPLE_PERIOD = 3/64 ≈ 4.7% of the mirror-compare
-	// cost, and that compare is itself the cheap part of addA (idSize^2/2
-	// in-cache subtractions against an idSize^2 binary-searched scatter, no
-	// allocation, no extra traversal). ~5% of an already-negligible check is
-	// noise, and 96.9% of assemblies pay literally nothing (one modulo in
-	// zeroA, once per assembly, not per element).
-	//
-	// Still not a proof: it is a sampler, so an asymmetry that appears and
-	// vanishes entirely inside one sleep window is missable, and `-matrixType 2`
-	// still requires the author to know their tangent is symmetric. `symGuard.latched`
-	// remains a once-per-SOE latch — after the first report the guard stops
-	// re-arming for good.
-	//
-	// Ladruno WP-221: `-strictSymmetry` drops the budget (every assembly is
-	// checked, so the guard is a proof over the whole run rather than a
-	// sampler) and the latch then makes solve() refuse, see below. The state is
-	// what `ladrunoSymmetryGuard` returns, so a caller no longer has to scrape
-	// this warning off stderr.
-	if (halfStore && symGuard.latched == 0 &&
-	    (asymBudget > 0 || symGuard.strict) &&
-	    idSize == m.noRows() && idSize == m.noCols()) {
-		if (symGuard.check(m, idSize, asymPass)) {
-			opserr << "WARNING PARDISOGenLinSOE: an assembled element matrix is "
-			          "UNSYMMETRIC (max deviation " << symGuard.worstDev
-			       << " vs scale " << symGuard.scale
-			       << ") at TANGENT ASSEMBLY " << asymPass
-			       << " of this pattern, but `system Pardiso -matrixType "
-			       << matType << "` stores only the upper triangle.\n"
-			          "     Assembly " << asymPass << " is where to look: if it is "
-			          "not the first few, the tangent turned unsymmetric DURING the "
-			          "run (yield, contact closing) — correlate it with your load "
-			          "step.\n";
-			if (symGuard.strict)
-				opserr << "     -strictSymmetry is set: every further solve with "
-				          "this system is REFUSED (analyze/eigen return non-zero).\n";
-			else
-				opserr << "     The lower half is being DISCARDED, so this run "
-				          "solves the REFLECTED system and may converge to a WRONG "
-				          "answer.\n";
-			opserr << "     Use the default `system Pardiso` (-matrixType 0) for "
-			          "contact, non-associated flow, follower loads, corotational "
-			          "transforms or LadrunoUP. Reported once; query it with "
-			          "`ladrunoSymmetryGuard`.\n";
-		}
-	}
+	this->checkHalfStoreSymmetry(m, idSize);
 
 	// Ladruno ADR-75 P1f: a lookup that finds NO home for an element entry means
 	// the sparsity pattern is missing a coefficient the assembly needs, i.e. the
@@ -577,17 +641,8 @@ PARDISOGenLinSOE::addA(const Matrix &m, const ID &id, double fact)
 
 	// Ladruno ADR-75 P1f: reported ONCE per SOE — a pattern defect is structural,
 	// so repeating it per element would bury the run in output.
-	if (missing == 1 && missWarned == 0) {
-		missWarned = 1;
-		opserr << "WARNING PARDISOGenLinSOE::addA() - an element matrix entry has "
-		          "NO slot in the CSR pattern, so its stiffness is being "
-		          "DISCARDED.\n"
-		          "     The assembled system is not the tangent this model "
-		          "defines and the answer may be silently wrong. This indicates "
-		          "the sparsity pattern\n"
-		          "     and the assembly disagree (a setSize/graph bug, not a "
-		          "modelling error). Reported once.\n";
-	}
+	if (missing == 1)
+		this->reportMissingEntry();
 
 	return 0;
 }

@@ -47,6 +47,7 @@
 #include <Element.h>                  // Ladruno P3: getClassTag() on the assembled element
 #include <profiler/ProfilerMacros.h>  // Ladruno P3: deep per-element-type timing
 #include <LadrunoThreadedAssembly.h>   // Ladruno WP-192: threaded tangent loop
+#include <LadrunoFastScatter.h>        // Ladruno WP-260f2: Contract #4 mapped scatter
 
 TransientIntegrator::TransientIntegrator(int clasTag)
 :IncrementalIntegrator(clasTag)
@@ -126,6 +127,34 @@ TransientIntegrator::formTangent(int statFlag)
       if (ladrunoThreadedFELoop(theModel, theLinSOE, this, LADRUNO_FE_TANGENT, -2,
                                 "TransientIntegrator::formTangent() - failed to addA:ele;", ladrunoRes))
         return (ladrunoRes != 0) ? ladrunoRes : result;
+    }
+
+    // Ladruno WP-260f2 (Contract #4): mapped serial scatter when supported and enabled.
+    if (const LadrunoFastScatterPlan *scatterPlan = ladrunoGetFastScatterPlan(theModel, theLinSOE)) {
+      const std::size_t nFE = scatterPlan->fes.size();
+      for (std::size_t idx = 0; idx < nFE; ++idx) {
+	FE_Element *elePtr = scatterPlan->fes[idx];
+	const Matrix *eleTangent;
+	{
+	    OPS_PROFILE_FE_ELEM_SCOPE(_ops_elemTan, elePtr);   // Ladruno P3
+	    eleTangent = &(elePtr->getTangent(this));
+	}
+	int mapNr = 0;
+	const int32_t *map = scatterPlan->mapFor(idx, mapNr);
+	int addRes = 0;
+	if (map != 0 && mapNr > 0 &&
+	    eleTangent->noRows() == mapNr && eleTangent->noCols() == mapNr) {
+	    const double *mPtr = &const_cast<Matrix *>(eleTangent)->operator()(0, 0);
+	    addRes = theLinSOE->addAMapped(mPtr, mapNr, map, 1.0);
+	} else {
+	    addRes = theLinSOE->addA(*eleTangent, elePtr->getID());
+	}
+	if (addRes < 0) {
+	    opserr << "TransientIntegrator::formTangent() - failed to addA:ele\n";
+	    result = -2;
+	}
+      }
+      return result;
     }
 
     FE_EleIter &theEles2 = theModel->getFEs();

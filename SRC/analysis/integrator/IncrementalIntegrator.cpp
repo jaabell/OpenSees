@@ -44,6 +44,7 @@
 #include <profiler/ProfilerMacros.h>  // Ladruno P3: deep per-element-type timing
 #include <LadrunoEnergyChannels.h>    // Ladruno ADR-69 P2: modal-damping energy channel
 #include <LadrunoThreadedAssembly.h>   // Ladruno WP-192: threaded tangent / residual loops
+#include <LadrunoFastScatter.h>        // Ladruno WP-260f2: Contract #4 mapped scatter
 
 IncrementalIntegrator::IncrementalIntegrator(int clasTag)
 :Integrator(clasTag),
@@ -114,6 +115,35 @@ IncrementalIntegrator::formTangent(int statFlag)
     if (ladrunoThreadedFELoop(theAnalysisModel, theSOE, this, LADRUNO_FE_TANGENT, -3,
                               "WARNING IncrementalIntegrator::formTangent -", result))
         return result;
+
+    // Ladruno WP-260f2 (Contract #4): mapped serial scatter when supported and enabled.
+    if (const LadrunoFastScatterPlan *scatterPlan = ladrunoGetFastScatterPlan(theAnalysisModel, theSOE)) {
+      const std::size_t nFE = scatterPlan->fes.size();
+      for (std::size_t idx = 0; idx < nFE; ++idx) {
+	FE_Element *elePtr = scatterPlan->fes[idx];
+	const Matrix *eleTangent;
+	{
+	    OPS_PROFILE_FE_ELEM_SCOPE(_ops_elemTan, elePtr);   // Ladruno P3
+	    eleTangent = &(elePtr->getTangent(this));
+	}
+	int mapNr = 0;
+	const int32_t *map = scatterPlan->mapFor(idx, mapNr);
+	int addRes = 0;
+	if (map != 0 && mapNr > 0 &&
+	    eleTangent->noRows() == mapNr && eleTangent->noCols() == mapNr) {
+	    const double *mPtr = &const_cast<Matrix *>(eleTangent)->operator()(0, 0);
+	    addRes = theSOE->addAMapped(mPtr, mapNr, map, 1.0);
+	} else {
+	    addRes = theSOE->addA(*eleTangent, elePtr->getID());
+	}
+	if (addRes < 0) {
+	    opserr << "WARNING IncrementalIntegrator::formTangent -";
+	    opserr << " failed in addA for ID " << elePtr->getID();
+	    result = -3;
+	}
+      }
+      return result;
+    }
 
     // loop through the FE_Elements adding their contributions to the tangent
     FE_Element *elePtr;

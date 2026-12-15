@@ -76,6 +76,7 @@ GLOBS = [
     "SRC/system_of_eqn/eigenSOE/LadrunoFeastInnerSolve.*",
     "SRC/system_of_eqn/eigenSOE/LadrunoDistBlockZKernel.*",
     "SRC/system_of_eqn/ladrunoCMS/*.cpp", "SRC/system_of_eqn/ladrunoCMS/*.h",
+    "SRC/system_of_eqn/linearSOE/LadrunoFastScatter.*",  # WP-260f2: Contract #4 mapped scatter
     "SRC/material/nD/LadrunoJ2.*", "SRC/material/nD/LadrunoJ2Kernel.h",
     "SRC/material/nD/LadrunoJ2Finite.*",
     "SRC/material/nD/LadrunoRCConcrete.*", "SRC/material/nD/LadrunoRCKernel.h",
