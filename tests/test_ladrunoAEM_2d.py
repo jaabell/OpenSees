@@ -441,6 +441,7 @@ def test_mode_f_portal_frame_sudden_column_removal_collapse():
         # checkpoints (0, 1: 21,333 steps) agree across MSVC and Linux GCC/glibc
         # to <1e-10; post-impact chaotic multi-block collisions (checkpoints 2, 3)
         # can shift a crack/contact threshold by 1 step (~2e-3 rad / ~5e-5 m).
+        # ci-coverage: local-only Windows MSVC/libmmt 1e-10 post-impact drift check runs locally; Ubuntu PR CI runs pre-impact 1e-10 and post-impact cross-platform checks.
         strict = sys.platform == "win32" or idx < 2
         if strict:
             assert np.allclose(disp_cur, golden["disps"][idx], atol=1e-10, rtol=1e-10)
