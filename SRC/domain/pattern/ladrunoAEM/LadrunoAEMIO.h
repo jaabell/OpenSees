@@ -50,7 +50,7 @@ struct RebarSpec2D {
 };
 
 struct BlockSpec2D {
-    long long id = 0;
+    int32_t id = 0;
     double centroid[2] = {0.0, 0.0};
     double mass = 0.0;
     double iz = 0.0;
@@ -77,15 +77,40 @@ struct InterfaceSpec2D {
 
 struct AEMModel2D {
     std::string path;
-    std::string modelId;
+    std::string setId;
     std::string generator;
     std::string unitLength;
     std::string unitForce;
     std::string unitTime;
+    std::string unitSystem;
     int ndm = 2;
     double planeStrainThickness = 1.0;
     std::vector<BlockSpec2D> blocks;
     std::vector<InterfaceSpec2D> interfaces;
+};
+
+// Dimension-agnostic Contract 1 block-geometry table (NDM = 2 or 3), used by
+// Domain-native LadrunoRecorder (-aemModel <path>) to populate MODEL/AEM_BLOCKS.
+struct BlockGeomSpec {
+    int32_t id = 0;               // Domain Node tag (<i4)
+    double centroid[3] = {0.0, 0.0, 0.0};
+    double mass = 0.0;
+    double inertia[3] = {0.0, 0.0, 0.0};  // 2D uses inertia[0] = Iz; 3D uses [J1, J2, J3]
+    double thickness = 1.0;       // 2D only
+    std::vector<double> localVerts;  // flat [dx0, dy0, ...] (2D) or [dx0, dy0, dz0, ...] (3D)
+};
+
+struct AEMBlocksModel {
+    std::string path;
+    std::string setId;
+    std::string generator;
+    std::string unitLength;
+    std::string unitForce;
+    std::string unitTime;
+    std::string unitSystem;
+    int ndm = 2;
+    double planeStrainThickness = 1.0;
+    std::vector<BlockGeomSpec> blocks;
 };
 
 // Validates every Contract 1 rule before returning 0; returns -1 with rule-coded
@@ -93,6 +118,11 @@ struct AEMModel2D {
 int readAEMModel2D(const std::string& path,
                    AEMModel2D& out,
                    std::vector<std::string>& problems);
+
+// Validates Contract 1 root + BLOCKS for NDM = 2 or 3 (for LadrunoRecorder -aemModel).
+int readAEMBlocksModel(const std::string& path,
+                       AEMBlocksModel& out,
+                       std::vector<std::string>& problems);
 
 // ---- Contract 2 (`.ladruno`, FORMAT_VERSION = 1, FORMAT_MINOR_VERSION = 3) --
 

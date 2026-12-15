@@ -38,6 +38,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <vector>
 
 namespace LadrunoAEMKernel2D {
@@ -995,6 +996,281 @@ inline double interfaceDamageRatio(const Interface2DData& iface)
         if (iface.springs[s].state.cracked || iface.springs[s].state.cut) ++dmg;
     }
     return static_cast<double>(dmg) / static_cast<double>(iface.springs.size());
+}
+
+// ---------------------------------------------------------------------------
+// 5. Contract 2 Minor-4 Diagnostics & Recoverable Elastic Strain Energy
+// ---------------------------------------------------------------------------
+
+struct RebarDiag2D {
+    double strain = 0.0;
+    double stress = 0.0;
+    uint8_t stateCode = 0;  // 0=elastic, 1=yielded, 2=ruptured
+};
+
+// Maximum non-negative normal opening across all matrix springs (m).
+inline double computeInterfaceCrackWidth(
+    const Interface2DData& iface,
+    const double qi[3],
+    const double qj[3],
+    bool corotational = true)
+{
+    if (iface.springs.empty()) return 0.0;
+    const double uix = qi[0], uiy = qi[1], thi = qi[2];
+    const double ujx = qj[0], ujy = qj[1], thj = qj[2];
+    const double dux = ujx - uix;
+    const double duy = ujy - uiy;
+
+    double ci = 1.0, si = 0.0, cj = 1.0, sj = 0.0, cb = 1.0, sb = 0.0;
+    if (corotational) {
+        ci = std::cos(thi); si = std::sin(thi);
+        cj = std::cos(thj); sj = std::sin(thj);
+        const double thBar = 0.5 * (thi + thj);
+        cb = std::cos(thBar); sb = std::sin(thBar);
+    }
+    const double ncx = cb * iface.n0[0] - sb * iface.n0[1];
+    const double ncy = sb * iface.n0[0] + cb * iface.n0[1];
+
+    double wMax = 0.0;
+    for (size_t s = 0; s < iface.springs.size(); ++s) {
+        const MatrixSpring2D& sp = iface.springs[s];
+        double dpx, dpy;
+        if (corotational) {
+            const double r1x = ci * sp.r1_0[0] - si * sp.r1_0[1];
+            const double r1y = si * sp.r1_0[0] + ci * sp.r1_0[1];
+            const double r2x = cj * sp.r2_0[0] - sj * sp.r2_0[1];
+            const double r2y = sj * sp.r2_0[0] + cj * sp.r2_0[1];
+            dpx = dux + (r2x - sp.r2_0[0]) - (r1x - sp.r1_0[0]);
+            dpy = duy + (r2y - sp.r2_0[1]) - (r1y - sp.r1_0[1]);
+        } else {
+            dpx = dux - sp.r2_0[1] * thj + sp.r1_0[1] * thi;
+            dpy = duy + sp.r2_0[0] * thj - sp.r1_0[0] * thi;
+        }
+        const double dun = ncx * dpx + ncy * dpy;
+        if (dun > wMax) wMax = dun;
+    }
+    return wMax;
+}
+
+// Section resultant [N, V, M] in the deformed mid-plane frame (nc, tc), directed
+// bi -> bj with N > 0 in tension and M about the deformed interface midpoint.
+inline void computeInterfaceResultantForce(
+    const Interface2DData& iface,
+    const double qi[3],
+    const double qj[3],
+    double fMid[3],
+    bool corotational = true)
+{
+    fMid[0] = 0.0;
+    fMid[1] = 0.0;
+    fMid[2] = 0.0;
+    if (iface.springs.empty() && iface.rebars.empty()) return;
+
+    const double thi = qi[2];
+    const double thj = qj[2];
+    double ci = 1.0, si = 0.0, cj = 1.0, sj = 0.0, cb = 1.0, sb = 0.0;
+    if (corotational) {
+        ci = std::cos(thi); si = std::sin(thi);
+        cj = std::cos(thj); sj = std::sin(thj);
+        const double thBar = 0.5 * (thi + thj);
+        cb = std::cos(thBar); sb = std::sin(thBar);
+    }
+    const double ncx = cb * iface.n0[0] - sb * iface.n0[1];
+    const double ncy = sb * iface.n0[0] + cb * iface.n0[1];
+    const double tcx = cb * iface.t0[0] - sb * iface.t0[1];
+    const double tcy = sb * iface.t0[0] + cb * iface.t0[1];
+
+    // Cancellation-free deformed midpoint reference from mean of spring arms
+    double r1Mean[2] = {0.0, 0.0};
+    double r2Mean[2] = {0.0, 0.0};
+    if (!iface.springs.empty()) {
+        for (size_t s = 0; s < iface.springs.size(); ++s) {
+            const MatrixSpring2D& sp = iface.springs[s];
+            const double r1x = corotational ? (ci * sp.r1_0[0] - si * sp.r1_0[1]) : sp.r1_0[0];
+            const double r1y = corotational ? (si * sp.r1_0[0] + ci * sp.r1_0[1]) : sp.r1_0[1];
+            const double r2x = corotational ? (cj * sp.r2_0[0] - sj * sp.r2_0[1]) : sp.r2_0[0];
+            const double r2y = corotational ? (sj * sp.r2_0[0] + cj * sp.r2_0[1]) : sp.r2_0[1];
+            r1Mean[0] += r1x; r1Mean[1] += r1y;
+            r2Mean[0] += r2x; r2Mean[1] += r2y;
+        }
+        const double invN = 1.0 / static_cast<double>(iface.springs.size());
+        r1Mean[0] *= invN; r1Mean[1] *= invN;
+        r2Mean[0] *= invN; r2Mean[1] *= invN;
+    }
+
+    double sumN = 0.0, sumV = 0.0, sumM = 0.0;
+    for (size_t s = 0; s < iface.springs.size(); ++s) {
+        const MatrixSpring2D& sp = iface.springs[s];
+        const double fn = sp.state.sig_c * sp.area;
+        const double fs = sp.state.tau_c * sp.shear_cf * sp.area;
+        if (fn == 0.0 && fs == 0.0) continue;
+
+        const double fgx = ncx * fn + tcx * fs;
+        const double fgy = ncy * fn + tcy * fs;
+        const double r1x = corotational ? (ci * sp.r1_0[0] - si * sp.r1_0[1]) : sp.r1_0[0];
+        const double r1y = corotational ? (si * sp.r1_0[0] + ci * sp.r1_0[1]) : sp.r1_0[1];
+        const double r2x = corotational ? (cj * sp.r2_0[0] - sj * sp.r2_0[1]) : sp.r2_0[0];
+        const double r2y = corotational ? (sj * sp.r2_0[0] + cj * sp.r2_0[1]) : sp.r2_0[1];
+        const double armX = 0.5 * ((r1x - r1Mean[0]) + (r2x - r2Mean[0]));
+        const double armY = 0.5 * ((r1y - r1Mean[1]) + (r2y - r2Mean[1]));
+
+        sumN += fn;
+        sumV += fs;
+        sumM += armX * fgy - armY * fgx;
+    }
+
+    if (!iface.separated) {
+        for (size_t r = 0; r < iface.rebars.size(); ++r) {
+            const RebarSpring2D& rb = iface.rebars[r];
+            if (rb.state.cut && rb.state.soften_rem <= 1.0e-9) continue;
+            const double fn = rb.state.sig_c * rb.area;
+            const double fs = rb.state.tau_c * rb.area;
+            if (fn == 0.0 && fs == 0.0) continue;
+
+            const double dcx = cb * rb.axis0[0] - sb * rb.axis0[1];
+            const double dcy = sb * rb.axis0[0] + cb * rb.axis0[1];
+            const double tbx = -dcy;
+            const double tby = dcx;
+            const double fgx = dcx * fn + tbx * fs;
+            const double fgy = dcy * fn + tby * fs;
+
+            const double r1x = corotational ? (ci * rb.r1_0[0] - si * rb.r1_0[1]) : rb.r1_0[0];
+            const double r1y = corotational ? (si * rb.r1_0[0] + ci * rb.r1_0[1]) : rb.r1_0[1];
+            const double r2x = corotational ? (cj * rb.r2_0[0] - sj * rb.r2_0[1]) : rb.r2_0[0];
+            const double r2y = corotational ? (sj * rb.r2_0[0] + cj * rb.r2_0[1]) : rb.r2_0[1];
+            const double armX = 0.5 * ((r1x - r1Mean[0]) + (r2x - r2Mean[0]));
+            const double armY = 0.5 * ((r1y - r1Mean[1]) + (r2y - r2Mean[1]));
+
+            sumN += ncx * fgx + ncy * fgy;
+            sumV += tcx * fgx + tcy * fgy;
+            sumM += armX * fgy - armY * fgx;
+        }
+    }
+
+    fMid[0] = sumN;
+    fMid[1] = sumV;
+    fMid[2] = sumM;
+}
+
+// Categorical interface state code (priority 4 > 3 > 2 > 1 > 0; (code==4) == separated):
+//   0 = intact, 1 = cracked, 2 = shear_slip, 3 = crushed, 4 = separated.
+inline uint8_t computeInterfaceStateCode(const Interface2DData& iface)
+{
+    if (iface.separated) return 4;
+    if (iface.mat.kind == MAT_ELASTIC) return 0;
+
+    uint8_t code = 0;
+    const double epsCr = (iface.mat.E > 0.0) ? (iface.mat.ft / iface.mat.E) : 0.0;
+    for (size_t s = 0; s < iface.springs.size(); ++s) {
+        const MatrixSpringState& st = iface.springs[s].state;
+        if (st.eps_cut_c > 0.0 ||
+            (iface.mat.eps_cu > 0.0 && st.eps_max_c >= iface.mat.eps_cu)) {
+            return 3;
+        }
+        if (st.cracked) {
+            bool shearSlip = false;
+            if (st.sig_c < 0.0) {
+                const double tauRes = iface.mat.res_shear_factor * iface.mat.tau0
+                    + iface.mat.mu * (-st.sig_c);
+                const double tol = 1.0e-5 * std::max(1.0, tauRes);
+                if (tauRes > 0.0 && std::fabs(st.tau_c) >= tauRes - tol) {
+                    shearSlip = true;
+                }
+            }
+            if (epsCr > 0.0 && st.eps_max_t < epsCr * (1.0 - 1.0e-9)) {
+                shearSlip = true;
+            }
+            if (shearSlip) {
+                if (code < 2) code = 2;
+            } else {
+                if (code < 1) code = 1;
+            }
+        } else if (st.cut) {
+            if (code < 1) code = 1;
+        }
+    }
+    return code;
+}
+
+// Per-rebar axial strain, committed axial stress, and categorical state code (0..2).
+inline void computeRebarStates(
+    const Interface2DData& iface,
+    const double qi[3],
+    const double qj[3],
+    std::vector<RebarDiag2D>& out,
+    bool corotational = true)
+{
+    out.resize(iface.rebars.size());
+    if (iface.rebars.empty()) return;
+
+    const double uix = qi[0], uiy = qi[1], thi = qi[2];
+    const double ujx = qj[0], ujy = qj[1], thj = qj[2];
+    const double dux = ujx - uix;
+    const double duy = ujy - uiy;
+    double ci = 1.0, si = 0.0, cj = 1.0, sj = 0.0, cb = 1.0, sb = 0.0;
+    if (corotational) {
+        ci = std::cos(thi); si = std::sin(thi);
+        cj = std::cos(thj); sj = std::sin(thj);
+        const double thBar = 0.5 * (thi + thj);
+        cb = std::cos(thBar); sb = std::sin(thBar);
+    }
+
+    for (size_t r = 0; r < iface.rebars.size(); ++r) {
+        const RebarSpring2D& rb = iface.rebars[r];
+        const double dcx = cb * rb.axis0[0] - sb * rb.axis0[1];
+        const double dcy = sb * rb.axis0[0] + cb * rb.axis0[1];
+        double dpx, dpy;
+        if (corotational) {
+            const double r1x = ci * rb.r1_0[0] - si * rb.r1_0[1];
+            const double r1y = si * rb.r1_0[0] + ci * rb.r1_0[1];
+            const double r2x = cj * rb.r2_0[0] - sj * rb.r2_0[1];
+            const double r2y = sj * rb.r2_0[0] + cj * rb.r2_0[1];
+            dpx = dux + (r2x - rb.r2_0[0]) - (r1x - rb.r1_0[0]);
+            dpy = duy + (r2y - rb.r2_0[1]) - (r1y - rb.r1_0[1]);
+        } else {
+            dpx = dux - rb.r2_0[1] * thj + rb.r1_0[1] * thi;
+            dpy = duy + rb.r2_0[0] * thj - rb.r1_0[0] * thi;
+        }
+        const double dun = dcx * dpx + dcy * dpy;
+        RebarDiag2D d;
+        d.strain = (rb.L > 0.0) ? (dun / rb.L) : 0.0;
+        d.stress = rb.state.sig_c;
+        if (iface.separated || rb.state.cut) {
+            d.stateCode = 2;
+        } else if (std::fabs(rb.state.eps_p) > 0.0 ||
+                   (rb.mat.fy > 0.0 && std::fabs(rb.state.sig_c) >= rb.mat.fy * (1.0 - 1.0e-9))) {
+            d.stateCode = 1;
+        } else {
+            d.stateCode = 0;
+        }
+        out[r] = d;
+    }
+}
+
+// Instantaneous recoverable elastic strain energy stored in active (uncut) springs.
+inline double interfaceElasticEnergy(const Interface2DData& iface)
+{
+    if (iface.separated) return 0.0;
+    double U = 0.0;
+    const double invE = (iface.mat.E > 0.0) ? (1.0 / iface.mat.E) : 0.0;
+    const double invG = (iface.mat.G > 0.0) ? (1.0 / iface.mat.G) : 0.0;
+    for (size_t s = 0; s < iface.springs.size(); ++s) {
+        const MatrixSpring2D& sp = iface.springs[s];
+        if (sp.state.cut) continue;
+        const double vol = sp.area * sp.L;
+        U += 0.5 * vol * (sp.state.sig_c * sp.state.sig_c * invE
+                        + sp.shear_cf * sp.state.tau_c * sp.state.tau_c * invG);
+    }
+    for (size_t r = 0; r < iface.rebars.size(); ++r) {
+        const RebarSpring2D& rb = iface.rebars[r];
+        if (rb.state.cut && rb.state.soften_rem <= 1.0e-9) continue;
+        const double vol = rb.area * rb.L;
+        const double invEs = (rb.mat.Es > 0.0) ? (1.0 / rb.mat.Es) : 0.0;
+        const double invGs = (rb.mat.Gs > 0.0) ? (1.0 / rb.mat.Gs) : 0.0;
+        U += 0.5 * vol * (rb.state.sig_c * rb.state.sig_c * invEs
+                        + rb.state.tau_c * rb.state.tau_c * invGs);
+    }
+    return U;
 }
 
 }  // namespace LadrunoAEMKernel2D

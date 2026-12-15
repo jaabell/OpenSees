@@ -52,6 +52,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace LadrunoAEMKernel3D {
@@ -957,6 +958,10 @@ inline void evalSpring3D(
       fLoc[1] = 0.0;
       fLoc[2] = 0.0;
     }
+    const double invA = (sp.area > 0.0) ? (1.0 / sp.area) : 0.0;
+    sp.trial.sig_c = fLoc[0] * invA;
+    sp.trial.tau1_c = 0.0;
+    sp.trial.tau2_c = 0.0;
     return;
   }
 
@@ -1035,6 +1040,10 @@ inline void evalSpring3D(
   fLoc[0] = fn;
   fLoc[1] = ksEff * dt1;
   fLoc[2] = ksEff * dt2;
+  const double invA = (sp.area > 0.0) ? (1.0 / sp.area) : 0.0;
+  sp.trial.sig_c = fLoc[0] * invA;
+  sp.trial.tau1_c = fLoc[1] * invA;
+  sp.trial.tau2_c = fLoc[2] * invA;
 
   dLocMat[0] = dNn;
   dLocMat[3] = dKsDdn * dt1;
@@ -1686,6 +1695,274 @@ inline double interfaceDamageRatio3D(const Interface3DData& iface) {
     }
   }
   return sum / static_cast<double>(iface.springs.size());
+}
+
+// ---------------------------------------------------------------------------
+// 4b. Contract 2 Minor-4 Diagnostics & Recoverable Elastic Strain Energy (3D)
+// ---------------------------------------------------------------------------
+
+struct RebarDiag3D {
+  double strain = 0.0;
+  double stress = 0.0;
+  uint8_t stateCode = 0;  // 0=elastic, 1=yielded, 2=ruptured
+};
+
+inline void computeMidFrame3D(
+    const Interface3DData& iface,
+    const Versor& qi,
+    const Versor& qj,
+    double Ri[9],
+    double Rj[9],
+    double Rmid[9],
+    double Qmid[9]) {
+  matrixFromVersor(qi, Ri);
+  matrixFromVersor(qj, Rj);
+  double Rrel[9];
+  mat3TMul(Ri, Rj, Rrel);
+  double thetaRel[3];
+  logSO3(Rrel, thetaRel);
+  const double halfRel[3] = {0.5 * thetaRel[0], 0.5 * thetaRel[1], 0.5 * thetaRel[2]};
+  double Rhalf[9];
+  expSO3(halfRel, Rhalf);
+  mat3Mul(Ri, Rhalf, Rmid);
+  mat3Mul(Rmid, iface.R0, Qmid);
+}
+
+// Maximum non-negative normal opening across all 3D matrix springs (m).
+inline double computeInterfaceCrackWidth3D(
+    const Interface3DData& iface,
+    const double ui[3],
+    const Versor& qi,
+    const double uj[3],
+    const Versor& qj) {
+  if (iface.springs.empty()) return 0.0;
+  double Ri[9], Rj[9], Rmid[9], Qmid[9];
+  computeMidFrame3D(iface, qi, qj, Ri, Rj, Rmid, Qmid);
+  const double du[3] = {uj[0] - ui[0], uj[1] - ui[1], uj[2] - ui[2]};
+
+  double wMax = 0.0;
+  for (size_t s = 0; s < iface.springs.size(); ++s) {
+    const Spring3D& sp = iface.springs[s];
+    double r1[3], r2[3];
+    mat3Vec(Ri, sp.r1_0, r1);
+    mat3Vec(Rj, sp.r2_0, r2);
+    const double dp[3] = {
+        du[0] + (r2[0] - sp.r2_0[0]) - (r1[0] - sp.r1_0[0]),
+        du[1] + (r2[1] - sp.r2_0[1]) - (r1[1] - sp.r1_0[1]),
+        du[2] + (r2[2] - sp.r2_0[2]) - (r1[2] - sp.r1_0[2])};
+    double dLoc[3];
+    mat3TVec(Qmid, dp, dLoc);
+    if (dLoc[0] > wMax) wMax = dLoc[0];
+  }
+  return wMax;
+}
+
+// Section resultant [N, V1, V2, T, M1, M2] in the deformed geodesic mid-plane
+// frame Qmid = [n, t1, t2], directed bi -> bj with N > 0 tension and moments
+// about the deformed face midpoint.
+inline void computeInterfaceResultantForce3D(
+    const Interface3DData& iface,
+    const double /*ui*/[3],
+    const Versor& qi,
+    const double /*uj*/[3],
+    const Versor& qj,
+    double fMid[6]) {
+  for (int k = 0; k < 6; ++k) fMid[k] = 0.0;
+  if (iface.springs.empty() && iface.rebars.empty()) return;
+
+  double Ri[9], Rj[9], Rmid[9], Qmid[9];
+  computeMidFrame3D(iface, qi, qj, Ri, Rj, Rmid, Qmid);
+
+  double r1Mean[3] = {0.0, 0.0, 0.0};
+  double r2Mean[3] = {0.0, 0.0, 0.0};
+  if (!iface.springs.empty()) {
+    for (size_t s = 0; s < iface.springs.size(); ++s) {
+      double r1[3], r2[3];
+      mat3Vec(Ri, iface.springs[s].r1_0, r1);
+      mat3Vec(Rj, iface.springs[s].r2_0, r2);
+      for (int c = 0; c < 3; ++c) {
+        r1Mean[c] += r1[c];
+        r2Mean[c] += r2[c];
+      }
+    }
+    const double invN = 1.0 / static_cast<double>(iface.springs.size());
+    for (int c = 0; c < 3; ++c) {
+      r1Mean[c] *= invN;
+      r2Mean[c] *= invN;
+    }
+  }
+
+  double fGlobSum[3] = {0.0, 0.0, 0.0};
+  double mGlobSum[3] = {0.0, 0.0, 0.0};
+
+  for (size_t s = 0; s < iface.springs.size(); ++s) {
+    const Spring3D& sp = iface.springs[s];
+    const double fLoc[3] = {
+        sp.state.sig_c * sp.area,
+        sp.state.tau1_c * sp.area,
+        sp.state.tau2_c * sp.area};
+    if (fLoc[0] == 0.0 && fLoc[1] == 0.0 && fLoc[2] == 0.0) continue;
+
+    double fg[3];
+    mat3Vec(Qmid, fLoc, fg);
+    double r1[3], r2[3];
+    mat3Vec(Ri, sp.r1_0, r1);
+    mat3Vec(Rj, sp.r2_0, r2);
+    const double arm[3] = {
+        0.5 * ((r1[0] - r1Mean[0]) + (r2[0] - r2Mean[0])),
+        0.5 * ((r1[1] - r1Mean[1]) + (r2[1] - r2Mean[1])),
+        0.5 * ((r1[2] - r1Mean[2]) + (r2[2] - r2Mean[2]))};
+    double mg[3];
+    cross3(arm, fg, mg);
+    for (int c = 0; c < 3; ++c) {
+      fGlobSum[c] += fg[c];
+      mGlobSum[c] += mg[c];
+    }
+  }
+
+  if (!iface.separated) {
+    for (size_t r = 0; r < iface.rebars.size(); ++r) {
+      const RebarSpring3D& rb = iface.rebars[r];
+      if (rb.state.cut && rb.state.soften_rem <= 1.0e-9) continue;
+      const double fLoc[3] = {
+          rb.state.sig_c * rb.area,
+          rb.state.tau1_c * rb.area,
+          rb.state.tau2_c * rb.area};
+      if (fLoc[0] == 0.0 && fLoc[1] == 0.0 && fLoc[2] == 0.0) continue;
+
+      double Qbar[9];
+      mat3Mul(Rmid, rb.R_bar0, Qbar);
+      double fg[3];
+      mat3Vec(Qbar, fLoc, fg);
+      double r1[3], r2[3];
+      mat3Vec(Ri, rb.r1_0, r1);
+      mat3Vec(Rj, rb.r2_0, r2);
+      const double arm[3] = {
+          0.5 * ((r1[0] - r1Mean[0]) + (r2[0] - r2Mean[0])),
+          0.5 * ((r1[1] - r1Mean[1]) + (r2[1] - r2Mean[1])),
+          0.5 * ((r1[2] - r1Mean[2]) + (r2[2] - r2Mean[2]))};
+      double mg[3];
+      cross3(arm, fg, mg);
+      for (int c = 0; c < 3; ++c) {
+        fGlobSum[c] += fg[c];
+        mGlobSum[c] += mg[c];
+      }
+    }
+  }
+
+  mat3TVec(Qmid, fGlobSum, &fMid[0]);
+  mat3TVec(Qmid, mGlobSum, &fMid[3]);
+}
+
+// Categorical 3D interface state code (priority 4 > 3 > 2 > 1 > 0; (code==4) == separated).
+inline uint8_t computeInterfaceStateCode3D(const Interface3DData& iface) {
+  if (iface.separated) return 4;
+  if (iface.mat.kind == MAT3D_ELASTIC) return 0;
+
+  uint8_t code = 0;
+  const double epsCr = (iface.mat.E > 0.0) ? (iface.mat.ft / iface.mat.E) : 0.0;
+  for (size_t s = 0; s < iface.springs.size(); ++s) {
+    const Spring3DState& st = iface.springs[s].state;
+    if (iface.mat.kind == MAT3D_CONCRETE &&
+        (st.eps_cut_c > 0.0 ||
+         (iface.mat.eps_cu > 0.0 && st.eps_max_c >= iface.mat.eps_cu))) {
+      return 3;
+    }
+    if (st.cracked) {
+      bool shearSlip = false;
+      if (iface.mat.kind == MAT3D_CONCRETE) {
+        if (st.sig_c < 0.0) {
+          const double tauRes = iface.mat.res_shear_factor * iface.mat.tau0
+              + iface.mat.mu * (-st.sig_c);
+          const double tauMag = std::hypot(st.tau1_c, st.tau2_c);
+          const double tol = 1.0e-5 * std::max(1.0, tauRes);
+          if (tauRes > 0.0 && tauMag >= tauRes - tol) {
+            shearSlip = true;
+          }
+        }
+        if (epsCr > 0.0 && st.eps_max_t < epsCr * (1.0 - 1.0e-9)) {
+          shearSlip = true;
+        }
+      }
+      if (shearSlip) {
+        if (code < 2) code = 2;
+      } else {
+        if (code < 1) code = 1;
+      }
+    } else if (st.cut) {
+      if (code < 1) code = 1;
+    }
+  }
+  return code;
+}
+
+// Per-rebar axial strain, committed axial stress, and state code (0..2) in 3D.
+inline void computeRebarStates3D(
+    const Interface3DData& iface,
+    const double ui[3],
+    const Versor& qi,
+    const double uj[3],
+    const Versor& qj,
+    std::vector<RebarDiag3D>& out) {
+  out.resize(iface.rebars.size());
+  if (iface.rebars.empty()) return;
+
+  double Ri[9], Rj[9], Rmid[9], Qmid[9];
+  computeMidFrame3D(iface, qi, qj, Ri, Rj, Rmid, Qmid);
+  const double du[3] = {uj[0] - ui[0], uj[1] - ui[1], uj[2] - ui[2]};
+
+  for (size_t r = 0; r < iface.rebars.size(); ++r) {
+    const RebarSpring3D& rb = iface.rebars[r];
+    double Qbar[9];
+    mat3Mul(Rmid, rb.R_bar0, Qbar);
+    double r1[3], r2[3];
+    mat3Vec(Ri, rb.r1_0, r1);
+    mat3Vec(Rj, rb.r2_0, r2);
+    const double dp[3] = {
+        du[0] + (r2[0] - rb.r2_0[0]) - (r1[0] - rb.r1_0[0]),
+        du[1] + (r2[1] - rb.r2_0[1]) - (r1[1] - rb.r1_0[1]),
+        du[2] + (r2[2] - rb.r2_0[2]) - (r1[2] - rb.r1_0[2])};
+    double dLoc[3];
+    mat3TVec(Qbar, dp, dLoc);
+
+    RebarDiag3D d;
+    d.strain = (rb.length > 0.0) ? (dLoc[0] / rb.length) : 0.0;
+    d.stress = rb.state.sig_c;
+    if (iface.separated || rb.state.cut) {
+      d.stateCode = 2;
+    } else if (std::fabs(rb.state.eps_p) > 0.0 ||
+               (rb.mat.fy > 0.0 && std::fabs(rb.state.sig_c) >= rb.mat.fy * (1.0 - 1.0e-9))) {
+      d.stateCode = 1;
+    } else {
+      d.stateCode = 0;
+    }
+    out[r] = d;
+  }
+}
+
+// Instantaneous recoverable elastic strain energy stored in active (uncut) 3D springs.
+inline double interfaceElasticEnergy3D(const Interface3DData& iface) {
+  if (iface.separated) return 0.0;
+  double U = 0.0;
+  const double invE = (iface.mat.E > 0.0) ? (1.0 / iface.mat.E) : 0.0;
+  const double invG = (iface.mat.G > 0.0) ? (1.0 / iface.mat.G) : 0.0;
+  for (size_t s = 0; s < iface.springs.size(); ++s) {
+    const Spring3D& sp = iface.springs[s];
+    if (sp.state.cut) continue;
+    const double vol = sp.area * sp.length;
+    U += 0.5 * vol * (sp.state.sig_c * sp.state.sig_c * invE
+                    + (sp.state.tau1_c * sp.state.tau1_c + sp.state.tau2_c * sp.state.tau2_c) * invG);
+  }
+  for (size_t r = 0; r < iface.rebars.size(); ++r) {
+    const RebarSpring3D& rb = iface.rebars[r];
+    if (rb.state.cut && rb.state.soften_rem <= 1.0e-9) continue;
+    const double vol = rb.area * rb.length;
+    const double invEs = (rb.mat.Es > 0.0) ? (1.0 / rb.mat.Es) : 0.0;
+    const double invGs = (rb.mat.Gs > 0.0) ? (1.0 / rb.mat.Gs) : 0.0;
+    U += 0.5 * vol * (rb.state.sig_c * rb.state.sig_c * invEs
+                    + (rb.state.tau1_c * rb.state.tau1_c + rb.state.tau2_c * rb.state.tau2_c) * invGs);
+  }
+  return U;
 }
 
 // ---------------------------------------------------------------------------

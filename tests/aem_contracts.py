@@ -29,12 +29,13 @@ import ladruno_format as lf  # noqa: E402  (the fork's .ladruno executable spec)
 FORMAT = "ladruno-aem-model"
 FORMAT_VERSION = 1
 
-DEFAULT_MODEL_ID = "7a4e2b91-3c5d-4e8f-9a1b-6c7d8e9f0a1b"
+DEFAULT_SET_ID = "7a4e2b91-3c5d-4e8f-9a1b-6c7d8e9f0a1b"
+DEFAULT_MODEL_ID = DEFAULT_SET_ID
 ROOT_REQUIRED_ATTRS = (
     "FORMAT",
     "FORMAT_VERSION",
     "GENERATOR",
-    "MODEL_ID",
+    "SET_ID",
     "UNIT_LENGTH",
     "UNIT_FORCE",
     "UNIT_TIME",
@@ -123,14 +124,26 @@ def validate_aem_model(path: str) -> list[str]:
         if "GENERATOR" in root and (not isinstance(root["GENERATOR"], str) or not root["GENERATOR"]):
             err("C1-GEN: GENERATOR is empty")
 
-        if "MODEL_ID" in root and (
-            not isinstance(root["MODEL_ID"], str) or not lf.UUID4.match(root["MODEL_ID"])
+        if "SET_ID" in root and (
+            not isinstance(root["SET_ID"], str) or not lf.UUID4.match(root["SET_ID"])
         ):
-            err(f"C1-MODID: MODEL_ID {root['MODEL_ID']!r} is not a canonical uuid4")
+            err(f"C1-SETID: SET_ID {root['SET_ID']!r} is not a canonical uuid4")
 
         for u in ("UNIT_LENGTH", "UNIT_FORCE", "UNIT_TIME"):
             if u in root and (not isinstance(root[u], str) or not root[u]):
                 err(f"C1-UNIT: {u} is empty")
+        if "UNIT_SYSTEM" in root and (not isinstance(root["UNIT_SYSTEM"], str) or not root["UNIT_SYSTEM"]):
+            err("C1-UNIT: UNIT_SYSTEM is empty")
+
+        if root.get("GENERATOR") == "apeGmsh":
+            if "PROVENANCE" not in f or not isinstance(f["PROVENANCE"], h5py.Group):
+                err("C1-PROV: PROVENANCE group required when GENERATOR == 'apeGmsh'")
+            else:
+                pg = f["PROVENANCE"]
+                pa = {k: _a(pg, k) for k in pg.attrs}
+                for pk in ("apegmsh_version", "apegmsh_commit", "session_id"):
+                    if not isinstance(pa.get(pk), str) or not pa[pk]:
+                        err(f"C1-PROV: PROVENANCE/{pk} missing or empty")
 
         for k, width in (("NDM", 4), ("NUM_BLOCKS", 8), ("NUM_INTERFACES", 8)):
             if k in root and not lf.int_attr_ok(f, k, width):
@@ -176,7 +189,7 @@ def validate_aem_model(path: str) -> list[str]:
 def _validate_c1_blocks(B: h5py.Group, ndm: int, nb: int, err) -> None:
     ndof = 3 if ndm == 2 else 6
     specs: dict[str, tuple[str, tuple[int, ...] | None]] = {
-        "ID": ("<i8", (nb,)),
+        "ID": ("<i4", (nb,)),
         "CENTROID": ("<f8", (nb, ndm)),
         "MASS": ("<f8", (nb,)),
         "INERTIA": ("<f8", (nb,) if ndm == 2 else (nb, 3)),
@@ -223,8 +236,8 @@ def _validate_c1_blocks(B: h5py.Group, ndm: int, nb: int, err) -> None:
     if ids is not None and ids.ndim == 1:
         if ids.size >= 2 and np.any(np.diff(ids) <= 0):
             err("C1-ID: BLOCKS/ID not strictly increasing (repeated or unsorted id)")
-        if ids.size >= 1 and (ids.min() < 0 or ids.max() > lf.MAX_SAFE_ID):
-            err("C1-ID: BLOCKS/ID outside [0, 2^53 - 1]")
+        if ids.size >= 1 and (ids.min() < 0 or ids.max() > lf.MAX_INT32_ID):
+            err("C1-ID: BLOCKS/ID outside [0, 2^31 - 1]")
 
     for name in ("CENTROID", "MASS", "INERTIA", "THICKNESS", "CONTACT_PROPS", "VERTICES"):
         v = arrays.get(name)
@@ -269,7 +282,7 @@ def _validate_c1_blocks(B: h5py.Group, ndm: int, nb: int, err) -> None:
 
 def _validate_c1_interfaces(I: h5py.Group, ndm: int, nb: int, ni: int, err) -> None:
     specs: dict[str, tuple[str, tuple[int, ...]]] = {
-        "BLOCK_PAIRS": ("<i8", (ni, 2)),
+        "BLOCK_PAIRS": ("<i4", (ni, 2)),
         "NUM_SPRINGS": ("<i4", (ni,)),
         "MAT_KIND": ("<i4", (ni,)),
         "MAT_PARAMS": ("<f8", (ni, NUM_MATRIX_MAT_PARAMS)),
@@ -277,6 +290,8 @@ def _validate_c1_interfaces(I: h5py.Group, ndm: int, nb: int, ni: int, err) -> N
     }
     if ndm == 2:
         specs["FACE_SEGMENTS"] = ("<f8", (ni, 4))
+    if "ID" in I:
+        specs["ID"] = ("<i4", (ni,))
 
     for name in I:
         if isinstance(I[name], h5py.Dataset):
@@ -313,6 +328,13 @@ def _validate_c1_interfaces(I: h5py.Group, ndm: int, nb: int, ni: int, err) -> N
             err(f"C1-FINITE: INTERFACES/{name} has non-finite values")
 
     if ni > 0:
+        iids = arrays.get("ID")
+        if iids is not None and iids.ndim == 1:
+            if iids.size >= 2 and np.any(np.diff(iids) <= 0):
+                err("C1-IFACE: INTERFACES/ID not strictly increasing")
+            if iids.size >= 1 and (iids.min() < 0 or iids.max() > lf.MAX_INT32_ID):
+                err("C1-IFACE: INTERFACES/ID outside [0, 2^31 - 1]")
+
         bp = arrays.get("BLOCK_PAIRS")
         if bp is not None and bp.ndim == 2 and bp.shape[1] == 2 and nb >= 1:
             if np.any(bp < 0) or np.any(bp >= nb) or np.any(bp[:, 0] == bp[:, 1]):
@@ -360,8 +382,8 @@ def _validate_c1_rebars(R, ndm: int, ni: int, err) -> None:
     ds_geom = R["GEOM"]
     ds_mat = R["MAT_PARAMS"]
 
-    if ds_idx.dtype != np.dtype("<i8"):
-        err(f"C1-DTYPE: INTERFACES/REBARS/IFACE_IDX dtype {ds_idx.dtype} != int64")
+    if ds_idx.dtype != np.dtype("<i4"):
+        err(f"C1-DTYPE: INTERFACES/REBARS/IFACE_IDX dtype {ds_idx.dtype} != int32")
     if ds_geom.dtype != np.dtype("<f8"):
         err(f"C1-DTYPE: INTERFACES/REBARS/GEOM dtype {ds_geom.dtype} != float64")
     if ds_mat.dtype != np.dtype("<f8"):
@@ -461,15 +483,16 @@ def write_valid_aem_model(
     include_rebars: bool = True,
     num_interfaces: int | None = None,
     compress: int = 1,
-    model_id: str = DEFAULT_MODEL_ID,
+    set_id: str = DEFAULT_SET_ID,
+    model_id: str | None = None,
+    block_ids: list[int] | None = None,
+    unit_system: str | None = "N_m_s",
     gf: float = 150.0,
     w_sep: float = 0.0,
 ) -> None:
-    """Write a canonical, conformant Contract 1 ``<stem>.aem.h5`` file.
-
-    Default model: two stacked 1 m blocks (block 0 fixed at base, block 1 free),
-    joined by one concrete interface along ``y = 1.0`` with two vertical rebars.
-    """
+    """Write a canonical, conformant Contract 1 ``<stem>.aem.h5`` file (reconciled int32 IDs)."""
+    if model_id is not None:
+        set_id = model_id
     if ndm not in (2, 3):
         raise ValueError(f"ndm must be 2 or 3, got {ndm}")
 
@@ -502,7 +525,7 @@ def write_valid_aem_model(
     )
 
     if ni > 0:
-        block_pairs = np.tile(np.array([[0, 1]], dtype="<i8"), (ni, 1))
+        block_pairs = np.tile(np.array([[0, 1]], dtype="<i4"), (ni, 1))
         face_segments = np.tile(np.array([[0.0, 1.0, 1.0, 1.0]], dtype="<f8"), (ni, 1))
         num_springs = np.full(ni, 10, dtype="<i4")
         mat_kind = np.full(ni, 1, dtype="<i4")
@@ -516,29 +539,42 @@ def write_valid_aem_model(
         mat_params = np.tile(mat_row, (ni, 1))
         flags = np.full(ni, 2, dtype="<u4")  # bit 1 = cutRebarOnSep
     else:
-        block_pairs = np.zeros((0, 2), dtype="<i8")
+        block_pairs = np.zeros((0, 2), dtype="<i4")
         face_segments = np.zeros((0, 4), dtype="<f8")
         num_springs = np.zeros((0,), dtype="<i4")
         mat_kind = np.zeros((0,), dtype="<i4")
         mat_params = np.zeros((0, NUM_MATRIX_MAT_PARAMS), dtype="<f8")
         flags = np.zeros((0,), dtype="<u4")
 
+    b_ids_arr = (
+        np.asarray(block_ids, dtype="<i4")
+        if block_ids is not None
+        else np.arange(nb, dtype="<i4")
+    )
+
     with h5py.File(path, "w", track_order=True) as f:
         f.attrs["FORMAT"] = FORMAT
         f.attrs["FORMAT_VERSION"] = np.int32(FORMAT_VERSION)
         f.attrs["GENERATOR"] = "apeGmsh"
-        f.attrs["MODEL_ID"] = model_id
+        f.attrs["SET_ID"] = set_id
         f.attrs["UNIT_LENGTH"] = "m"
         f.attrs["UNIT_FORCE"] = "N"
         f.attrs["UNIT_TIME"] = "s"
+        if unit_system:
+            f.attrs["UNIT_SYSTEM"] = unit_system
         f.attrs["NDM"] = np.int32(ndm)
         f.attrs["NUM_BLOCKS"] = np.int64(nb)
         f.attrs["NUM_INTERFACES"] = np.int64(ni)
         if ndm == 2:
             f.attrs["PLANE_STRAIN_THICKNESS"] = np.float64(0.3)
 
+        prov = f.create_group("PROVENANCE")
+        prov.attrs["apegmsh_version"] = "0.1.0-test"
+        prov.attrs["apegmsh_commit"] = "0" * 40
+        prov.attrs["session_id"] = DEFAULT_SET_ID
+
         B = f.create_group("BLOCKS")
-        _create_ds(B, "ID", np.arange(nb, dtype="<i8"), compress=compress)
+        _create_ds(B, "ID", b_ids_arr, compress=compress)
         _create_ds(B, "CENTROID", centroids, compress=compress)
         _create_ds(B, "MASS", mass, compress=compress)
         _create_ds(B, "INERTIA", inertia, compress=compress)
@@ -560,7 +596,7 @@ def write_valid_aem_model(
 
         if include_rebars and ni > 0:
             R = I.create_group("REBARS")
-            _create_ds(R, "IFACE_IDX", np.array([0, 0], dtype="<i8"), compress=compress)
+            _create_ds(R, "IFACE_IDX", np.array([0, 0], dtype="<i4"), compress=compress)
             if ndm == 2:
                 rgeom = np.array(
                     [
@@ -706,3 +742,286 @@ def write_valid_aem_results(
             separated[-1, 0] = 1
             _create_ds(ri, "DAMAGE", damage, compress=compress)
             _create_ds(ri, "SEPARATED", separated, compress=compress)
+
+
+def write_valid_aem_results_v4(
+    path: str | Path,
+    *,
+    ndm: int = 2,
+    kind: str = "transient",
+    include_fe: bool = True,
+    include_interfaces: bool = True,
+    include_rebars: bool = True,
+    include_contacts: bool = True,
+    include_conversions: bool = False,
+    geometry_source: str = "contract1",
+    source_set_id: str | None = DEFAULT_SET_ID,
+    n_steps: int = 3,
+    compress: int = 1,
+) -> None:
+    """Write a canonical, conformant Contract 2 minor-4 ``.ladruno`` file (Domain-native Mode A / mixed)."""
+    if ndm not in (2, 3):
+        raise ValueError(f"ndm must be 2 or 3, got {ndm}")
+
+    nb = 2
+    ni = 1
+    nr = 2
+    ndof = 3 if ndm == 2 else 6
+    T = int(n_steps)
+    # Domain node tags for blocks: 101, 102 (shared int32 space with MODEL/NODES/ID)
+    block_tags = np.array([101, 102], dtype="<i4")
+    iface_tags = np.array([501], dtype="<i4")
+
+    if ndm == 2:
+        centroids = np.array([[0.5, 0.5], [0.5, 1.5]], dtype="<f8")
+        mass = np.array([720.0, 720.0], dtype="<f8")
+        inertia = np.array([120.0, 120.0], dtype="<f8")
+        thickness = np.array([0.3, 0.3], dtype="<f8")
+        lv = _unit_square_local_verts()
+        local_verts = np.vstack([lv, lv]).astype("<f8")
+        voff = np.array([0, 4, 8], dtype="<i8")
+        disp_comps = "ux,uy,rz"
+        vel_comps = "vx,vy,wz"
+        force_comps = "N,V,M"
+        con_comps = "Fx,Fy"
+        fe_nodes = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype="<f8")
+    else:
+        centroids = np.array([[0.5, 0.5, 0.5], [0.5, 1.5, 0.5]], dtype="<f8")
+        mass = np.array([2400.0, 2400.0], dtype="<f8")
+        inertia = np.array([[400.0, 400.0, 400.0], [400.0, 400.0, 400.0]], dtype="<f8")
+        thickness = None
+        lv = _unit_cube_local_verts()
+        local_verts = np.vstack([lv, lv]).astype("<f8")
+        voff = np.array([0, 8, 16], dtype="<i8")
+        disp_comps = "ux,uy,uz,rx,ry,rz"
+        vel_comps = "vx,vy,vz,wx,wy,wz"
+        force_comps = "N,V1,V2,T,M1,M2"
+        con_comps = "Fx,Fy,Fz"
+        fe_nodes = np.array(
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+            dtype="<f8",
+        )
+
+    steps = np.arange(T, dtype="<i4") * 10
+    times = np.arange(T, dtype="<f8") * 1.0e-3
+    disp = np.zeros((T, nb, ndof), dtype="<f8")
+    vel = np.zeros((T, nb, ndof), dtype="<f8")
+    for t in range(T):
+        disp[t, 1, 1] = -0.5 * 9.81 * times[t] ** 2
+        vel[t, 1, 1] = -9.81 * times[t]
+    active_blk = np.ones((T, nb), dtype="<u1")
+    active_contacts = np.zeros((T,), dtype="<i4")
+    if include_contacts and T >= 2:
+        active_contacts[-1] = 1
+
+    with h5py.File(path, "w", track_order=True) as f:
+        info = f.create_group("INFO")
+        _write_attr_str(info, "GENERATOR", lf.GENERATOR)
+        _write_attr_i32(info, "FORMAT_VERSION", lf.FORMAT_VERSION)
+        _write_attr_i32(info, "FORMAT_MINOR_VERSION", lf.FORMAT_MINOR_VERSION_AEM_V4)
+        _write_attr_str(info, "SOLVER_NAME", "OpenSees")
+        _write_attr_i32(info, "SOLVER_VERSION", [3, 5, 1])
+        _write_attr_i32(info, "SPATIAL_DIM", ndm)
+        _write_attr_str(info, "STORED_PRECISION", "f64")
+        _write_attr_i32(info, "PARTITION_ID", 0)
+        _write_attr_i32(info, "PARTITIONED", 0)
+        _write_attr_i32(info, "NUM_PARTITIONS", 1)
+        info.create_group("PROVENANCE")
+
+        st = f.create_group("MODEL_STAGE[1]")
+        _write_attr_i32(st, "STEP", 0)
+        _write_attr_f64(st, "TIME", 0.0)
+        _write_attr_str(st, "KIND", kind)
+
+        model = st.create_group("MODEL")
+        nodes = model.create_group("NODES")
+        if include_fe:
+            all_nids = np.array([1, 2, 3, 4, 101, 102], dtype="<i4").reshape(-1, 1)
+            all_crds = np.vstack([fe_nodes, centroids])
+        else:
+            all_nids = block_tags.reshape(-1, 1)
+            all_crds = centroids
+        nodes.create_dataset("ID", data=all_nids)
+        nodes.create_dataset("COORDINATES", data=all_crds)
+
+        elems = model.create_group("ELEMENTS")
+        if include_fe:
+            eg = elems.create_group("26-FourNodeQuad[0]")
+            eg.create_dataset("CONNECTIVITY", data=np.array([[10, 1, 2, 3, 4]], dtype="<i4"))
+            _write_attr_str(eg, "TOPOLOGY", "quad")
+            _write_attr_str(eg, "FAMILY", "lagrange")
+            _write_attr_i32(eg, "ORDER", [1, 1])
+            _write_attr_str(eg, "PARAM_DOMAIN", "[-1,1]")
+            _write_attr_i32(eg, "RATIONAL", 0)
+            _write_attr_i32(eg, "NUM_CTRL", 4)
+            _write_attr_i32(eg, "NUM_GP", 1)
+            _write_attr_i32(eg, "NDIR", 2)
+            qg = eg.create_group("QUADRATURE")
+            qg.create_dataset("GP_PARAM", data=np.array([[0.0, 0.0]], dtype="<f8"))
+            qg.create_dataset("GP_WEIGHT", data=np.array([4.0], dtype="<f8"))
+
+        mb = model.create_group("AEM_BLOCKS")
+        _write_attr_str(mb, "UNIT_LENGTH", "m")
+        _write_attr_str(mb, "UNIT_FORCE", "N")
+        _write_attr_str(mb, "UNIT_TIME", "s")
+        _write_attr_str(mb, "UNIT_SYSTEM", "N_m_s")
+        _write_attr_str(mb, "GEOMETRY_SOURCE", geometry_source)
+        if source_set_id:
+            _write_attr_str(mb, "SOURCE_SET_ID", source_set_id)
+        _create_ds(mb, "ID", block_tags, compress=compress)
+        _create_ds(mb, "CENTROID0", centroids, compress=compress)
+        _create_ds(mb, "MASS", mass, compress=compress)
+        _create_ds(mb, "INERTIA", inertia, compress=compress)
+        if thickness is not None:
+            _create_ds(mb, "THICKNESS", thickness, compress=compress)
+        _create_ds(mb, "VERTEX_OFFSETS", voff, compress=compress)
+        _create_ds(mb, "LOCAL_VERTICES", local_verts, compress=compress)
+
+        res = st.create_group("RESULTS")
+        for g in lf.EMPTY_RESULT_GROUPS:
+            res.create_group(g)
+
+        if include_fe:
+            ea = res["ON_ELEMENTS"].create_group("ACTIVE")
+            _write_attr_str(ea, "PARTITION_REDUCTION", "NONE")
+            ea.create_dataset("ID", data=np.array([10], dtype="<i4"))
+            ea.create_dataset("STEP", data=steps)
+            ea.create_dataset("TIME", data=times)
+            fe_act = np.ones((T, 1), dtype="<u1")
+            if include_conversions and T >= 2:
+                fe_act[-1, 0] = 0
+            ea.create_dataset(
+                "DATA",
+                data=fe_act,
+                chunks=(1, 1),
+                compression="gzip",
+                compression_opts=max(1, compress),
+                shuffle=True,
+            )
+
+        rb = res.create_group("ON_AEM_BLOCKS")
+        _write_attr_str(rb, "PARTITION_REDUCTION", "NONE")
+        _create_ds(rb, "STEP", steps, compress=compress)
+        _create_ds(rb, "TIME", times, compress=compress)
+        ds_d = _create_ds(rb, "DISPLACEMENT", disp, compress=compress)
+        _write_attr_str(ds_d, "COMPONENTS", disp_comps)
+        ds_v = _create_ds(rb, "VELOCITY", vel, compress=compress)
+        _write_attr_str(ds_v, "COMPONENTS", vel_comps)
+        _create_ds(rb, "ACTIVE_CONTACTS", active_contacts, compress=compress)
+        rb.create_dataset(
+            "ACTIVE",
+            data=active_blk,
+            chunks=(1, nb),
+            compression="gzip",
+            compression_opts=max(1, compress),
+            shuffle=True,
+        )
+
+        if include_interfaces:
+            mi = model.create_group("AEM_INTERFACES")
+            _create_ds(mi, "ID", iface_tags, compress=compress)
+            _create_ds(mi, "BLOCK_PAIRS", np.array([[0, 1]], dtype="<i4"), compress=compress)
+            if ndm == 2:
+                _create_ds(
+                    mi, "FACE_SEGMENTS", np.array([[0.0, 1.0, 1.0, 1.0]], dtype="<f8"),
+                    compress=compress,
+                )
+            else:
+                _create_ds(
+                    mi, "FACE_QUADS",
+                    np.array([[0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0]], dtype="<f8"),
+                    compress=compress,
+                )
+            _create_ds(mi, "NUM_SPRINGS", np.array([10], dtype="<i4"), compress=compress)
+
+            ri = res.create_group("ON_AEM_INTERFACES")
+            _write_attr_str(ri, "PARTITION_REDUCTION", "NONE")
+            _create_ds(ri, "STEP", steps, compress=compress)
+            _create_ds(ri, "TIME", times, compress=compress)
+            damage = np.linspace(0.0, 1.0, T, dtype="<f8").reshape(T, ni)
+            separated = np.zeros((T, ni), dtype="<u1")
+            separated[-1, 0] = 1
+            crack_w = np.linspace(0.0, 2.0e-3, T, dtype="<f8").reshape(T, ni)
+            nf = 3 if ndm == 2 else 6
+            forces = np.zeros((T, ni, nf), dtype="<f8")
+            state_code = np.zeros((T, ni), dtype="<u1")
+            if T >= 2:
+                state_code[1, 0] = 1
+            state_code[-1, 0] = 4
+            _create_ds(ri, "DAMAGE", damage, compress=compress)
+            _create_ds(ri, "SEPARATED", separated, compress=compress)
+            _create_ds(ri, "CRACK_WIDTH", crack_w, compress=compress)
+            ds_f = _create_ds(ri, "FORCE", forces, compress=compress)
+            _write_attr_str(ds_f, "COMPONENTS", force_comps)
+            _create_ds(ri, "STATE_CODE", state_code, compress=compress)
+
+            if include_rebars:
+                mr = model.create_group("AEM_REBARS")
+                _create_ds(mr, "ID", np.arange(nr, dtype="<i4"), compress=compress)
+                _create_ds(mr, "IFACE_INDEX", np.zeros((nr,), dtype="<i4"), compress=compress)
+                anc = (
+                    np.array([[0.1, 1.0], [0.9, 1.0]], dtype="<f8")
+                    if ndm == 2
+                    else np.array([[0.1, 1.0, 0.5], [0.9, 1.0, 0.5]], dtype="<f8")
+                )
+                ax = (
+                    np.array([[0.0, 1.0], [0.0, 1.0]], dtype="<f8")
+                    if ndm == 2
+                    else np.array([[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]], dtype="<f8")
+                )
+                _create_ds(mr, "ANCHOR0", anc, compress=compress)
+                _create_ds(mr, "AXIS0", ax, compress=compress)
+                _create_ds(mr, "AREA", np.full((nr,), 3.14159265e-4, dtype="<f8"), compress=compress)
+
+                rr = res.create_group("ON_AEM_REBARS")
+                _write_attr_str(rr, "PARTITION_REDUCTION", "NONE")
+                _create_ds(rr, "STEP", steps, compress=compress)
+                _create_ds(rr, "TIME", times, compress=compress)
+                _create_ds(rr, "STRAIN", np.zeros((T, nr), dtype="<f8"), compress=compress)
+                _create_ds(rr, "STRESS", np.zeros((T, nr), dtype="<f8"), compress=compress)
+                _create_ds(rr, "STATE_CODE", np.zeros((T, nr), dtype="<u1"), compress=compress)
+
+        if include_contacts:
+            rc = res.create_group("ON_AEM_CONTACTS")
+            _write_attr_str(rc, "PARTITION_REDUCTION", "NONE")
+            _create_ds(rc, "STEP", steps, compress=compress)
+            _create_ds(rc, "TIME", times, compress=compress)
+            offs = np.concatenate([[0], np.cumsum(active_contacts, dtype="<i8")])
+            C = int(offs[-1])
+            _create_ds(rc, "OFFSETS", offs, compress=compress)
+            pts = np.zeros((C, ndm), dtype="<f8")
+            frc = np.zeros((C, ndm), dtype="<f8")
+            pids = np.array([[101, -1]], dtype="<i4") if C == 1 else np.zeros((C, 2), dtype="<i4")
+            _create_ds(rc, "POINTS", pts, compress=compress)
+            ds_cf = _create_ds(rc, "FORCE", frc, compress=compress)
+            _write_attr_str(ds_cf, "COMPONENTS", con_comps)
+            _create_ds(rc, "PAIR_IDS", pids, compress=compress)
+
+        if kind == "transient":
+            eb = res["ON_DOMAIN"].create_group("energyBalance")
+            _write_attr_str(eb, "DISPLAY_NAME", "Energy Balance")
+            comps = "KE,IE,DW,ULW,RES,ERR,contact_work,removed_energy,initial_ke"
+            if include_conversions:
+                comps += ",conversion_loss"
+            _write_attr_str(eb, "COMPONENTS", comps)
+            _write_attr_str(eb, "DIMENSION", "F*L")
+            _write_attr_str(eb, "PARTITION_REDUCTION", "NONE")
+            eb.create_dataset("ID", data=np.array([[0]], dtype="<i4"))
+            _create_ds(eb, "STEP", steps, compress=compress)
+            _create_ds(eb, "TIME", times, compress=compress)
+            ncomp = len(comps.split(","))
+            _create_ds(eb, "DATA", np.zeros((T, 1, ncomp), dtype="<f8"), compress=compress)
+
+        if include_conversions and include_fe and include_interfaces:
+            cg = res["ON_DOMAIN"].create_group("CONVERSIONS")
+            _write_attr_str(cg, "PARTITION_REDUCTION", "NONE")
+            _create_ds(cg, "EVENT_STEP", np.array([int(steps[-1])], dtype="<i4"), compress=compress)
+            _create_ds(cg, "EVENT_TIME", np.array([float(times[-1])], dtype="<f8"), compress=compress)
+            _create_ds(cg, "DIRECTION", np.array([0], dtype="<u1"), compress=compress)
+            _create_ds(cg, "FE_OFFSETS", np.array([0, 1], dtype="<i8"), compress=compress)
+            _create_ds(cg, "FE_ELEMENT_IDS", np.array([10], dtype="<i4"), compress=compress)
+            _create_ds(cg, "BLOCK_OFFSETS", np.array([0, 2], dtype="<i8"), compress=compress)
+            _create_ds(cg, "BLOCK_IDS", block_tags, compress=compress)
+            _create_ds(cg, "IFACE_OFFSETS", np.array([0, 1], dtype="<i8"), compress=compress)
+            _create_ds(cg, "IFACE_IDS", iface_tags, compress=compress)
+            _create_ds(cg, "ENERGY_DELTA", np.array([0.0], dtype="<f8"), compress=compress)

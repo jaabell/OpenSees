@@ -626,6 +626,68 @@ LadrunoAEMInterface3D::computeMaxCrackWidth(void) const
   return maxCrack;
 }
 
+double
+LadrunoAEMInterface3D::committedDamage(void) const
+{
+  if (!valid_) return 0.0;
+  return LadrunoAEMKernel3D::interfaceDamageRatio3D(iface_);
+}
+
+double
+LadrunoAEMInterface3D::committedCrackWidth(void) const
+{
+  if (!valid_ || theNodes_[0] == nullptr || theNodes_[1] == nullptr) return 0.0;
+  const Vector& dispI = theNodes_[0]->getDisp();
+  const Vector& dispJ = theNodes_[1]->getDisp();
+  if (dispI.Size() < 3 || dispJ.Size() < 3) return 0.0;
+  const double ui[3] = {dispI(0), dispI(1), dispI(2)};
+  const double uj[3] = {dispJ(0), dispJ(1), dispJ(2)};
+  return LadrunoAEMKernel3D::computeInterfaceCrackWidth3D(
+      iface_, ui, qCommit_[0], uj, qCommit_[1]);
+}
+
+void
+LadrunoAEMInterface3D::committedResultantForce(double fMid[6]) const
+{
+  for (int k = 0; k < 6; ++k) fMid[k] = 0.0;
+  if (!valid_ || theNodes_[0] == nullptr || theNodes_[1] == nullptr) return;
+  const Vector& dispI = theNodes_[0]->getDisp();
+  const Vector& dispJ = theNodes_[1]->getDisp();
+  if (dispI.Size() < 3 || dispJ.Size() < 3) return;
+  const double ui[3] = {dispI(0), dispI(1), dispI(2)};
+  const double uj[3] = {dispJ(0), dispJ(1), dispJ(2)};
+  LadrunoAEMKernel3D::computeInterfaceResultantForce3D(
+      iface_, ui, qCommit_[0], uj, qCommit_[1], fMid);
+}
+
+uint8_t
+LadrunoAEMInterface3D::committedStateCode(void) const
+{
+  if (!valid_) return 0;
+  return LadrunoAEMKernel3D::computeInterfaceStateCode3D(iface_);
+}
+
+void
+LadrunoAEMInterface3D::committedRebarStates(
+    std::vector<LadrunoAEMKernel3D::RebarDiag3D>& out) const
+{
+  out.clear();
+  if (!valid_ || theNodes_[0] == nullptr || theNodes_[1] == nullptr) {
+    out.resize(iface_.rebars.size());
+    return;
+  }
+  const Vector& dispI = theNodes_[0]->getDisp();
+  const Vector& dispJ = theNodes_[1]->getDisp();
+  if (dispI.Size() < 3 || dispJ.Size() < 3) {
+    out.resize(iface_.rebars.size());
+    return;
+  }
+  const double ui[3] = {dispI(0), dispI(1), dispI(2)};
+  const double uj[3] = {dispJ(0), dispJ(1), dispJ(2)};
+  LadrunoAEMKernel3D::computeRebarStates3D(
+      iface_, ui, qCommit_[0], uj, qCommit_[1], out);
+}
+
 int
 LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
 {

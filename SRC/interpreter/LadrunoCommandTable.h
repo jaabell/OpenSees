@@ -114,3 +114,7 @@ LADRUNO_COMMAND("mpm",                       OPS_LadrunoMPMDL,                 l
 
 // ---- Mode-F explicit AEM engine (LoadPattern host, no analysis) -----------------
 LADRUNO_COMMAND("aem",                       OPS_LadrunoAEM,                   ladrunoAEM)                    // Ladruno AEM Mode-F
+
+// ---- Contract 2 minor 4: element activation/deactivation (topology superset + ACTIVE masks) --
+LADRUNO_COMMAND("activateElements",          OPS_LadrunoActivateElements,      elementActivate)
+LADRUNO_COMMAND("deactivateElements",        OPS_LadrunoDeactivateElements,    elementDeactivate)

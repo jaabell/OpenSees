@@ -122,17 +122,20 @@ Only the ID/index dtypes change; all physical datasets (`CENTROID`, `MASS`, `INE
 | `UNIT_FORCE` | string | yes | non-empty (`C2-AEM-UNIT`); copied from `-aemModel` Contract 1, or `"N"` default |
 | `UNIT_TIME` | string | yes | non-empty (`C2-AEM-UNIT`); copied from `-aemModel` Contract 1, or `"s"` default |
 | `UNIT_SYSTEM` | string | no | non-empty when present, absent when unset (`C2-AEM-UNIT`) |
+| `GEOMETRY_SOURCE` | string | yes | `"contract1"` or `"synthesized"` (`C2-AEM-GEOM`; Round 14 Y2). In 3D (`SPATIAL_DIM = 3`), MUST be `"contract1"` (recorder refuses 3D without `-aemModel`). Readers surface a notice when `"synthesized"`. |
 | `SOURCE_SET_ID` | string | no | canonical 36-char lowercase uuid4 when present (`C2-AEM-SRC`); copied verbatim from Contract 1 root `SET_ID` when `-aemModel <path.aem.h5>` is supplied, absent otherwise |
 
-- **Block geometry source in `LadrunoRecorder`:**
-  - **With `-aemModel <path.aem.h5>`:** reads reconciled Contract 1 via `LadrunoAEMIO`, matches every Domain AEM block node tag against `BLOCKS/ID` (`<i4`), and emits exact `LOCAL_VERTICES`, `VERTEX_OFFSETS`, 2D `THICKNESS`, `UNIT_*`, optional `UNIT_SYSTEM`, and `SOURCE_SET_ID`. Refuses if a Domain AEM block node tag is missing from the sidecar.
-  - **Without `-aemModel` (hand-written Mode A decks):** `LadrunoRecorder` collects the sorted unique `int32` node tags referenced by all `LadrunoAEMInterface2D`/`3D` elements in the stage, takes `CENTROID0` from `Node::getCrds()`, 2D `THICKNESS` from incident `LadrunoAEMInterface2D` elements, and synthesizes a deterministic convex local polygon (2D) or axis-aligned box (3D) around `CENTROID0` from the incident interface face endpoints (clamped to a positive minimum half-extent if degenerate).
+- **Block geometry source in `LadrunoRecorder` (Round 14 Y2):**
+  - **With `-aemModel <path.aem.h5>` (2D and 3D):** reads reconciled Contract 1 via `LadrunoAEMIO`, matches every Domain AEM block node tag against `BLOCKS/ID` (`<i4`), stamps `GEOMETRY_SOURCE = "contract1"`, and emits exact `LOCAL_VERTICES`, `VERTEX_OFFSETS`, 2D `THICKNESS`, `UNIT_*`, optional `UNIT_SYSTEM`, and `SOURCE_SET_ID`. Refuses if a Domain AEM block node tag is missing from the sidecar.
+  - **Without `-aemModel`:**
+    - **3D (`SPATIAL_DIM = 3`):** **refused loudly** by `LadrunoRecorder` (avoids fabricating an axis-aligned box for a rotated or non-box 3D polyhedron).
+    - **2D (`SPATIAL_DIM = 2`):** `LadrunoRecorder` collects the sorted unique `int32` node tags referenced by all `LadrunoAEMInterface2D` elements in the stage, takes `CENTROID0` from `Node::getCrds()`, `THICKNESS` from incident `LadrunoAEMInterface2D` elements, synthesizes a deterministic convex local polygon around `CENTROID0` from the incident interface face endpoints (clamped to a positive minimum half-extent if degenerate), and stamps `GEOMETRY_SOURCE = "synthesized"`. Readers surface a notice whenever `GEOMETRY_SOURCE == "synthesized"`.
 - **Mass and inertia (`C2-AEM-MODEL`):** `MASS` and `INERTIA` come from `Node::getMass()` (`M(0,0)` and `M(2,2)` in 2D; `M(0,0)` and `M(3,3), M(4,4), M(5,5)` in 3D) — or from `-aemModel` when nodal mass is unset. For minor `>= 4`: `KIND == "transient"` requires `MASS > 0` and `INERTIA > 0`; `KIND == "static"` allows finite `MASS >= 0` and `INERTIA >= 0` (static Mode A pushover runs without nodal mass yield `KE == 0`). Minor `3` keeps `> 0` unconditionally.
 
 ### 2.4 `RESULTS/ON_AEM_BLOCKS` — minor-4 additions
 
 On minor-4 stages written by `LadrunoRecorder`:
-- `STEP <i4 (T,)>`, `TIME <f8 (T,)>`, `DISPLACEMENT <f8 (T, nb, ndof)>` (2D `[ux, uy, rz]` from `Node::getTrialDisp()`; 3D `[ux, uy, uz, rx, ry, rz]` with `[rx, ry, rz] = Log(R)` from the incident `LadrunoAEMInterface3D` committed versor `qCommit_`), `VELOCITY <f8 (T, nb, ndof)>` (from `Node::getTrialVel()`), `ACTIVE_CONTACTS <i4 (T,)>` (`0` until Stage 1 Domain contact lands).
+- `STEP <i4 (T,)>`, `TIME <f8 (T,)>`, `DISPLACEMENT <f8 (T, nb, ndof)>` (2D `[ux, uy, rz]` from `Node::getTrialDisp()`; 3D `[ux, uy, uz, rx, ry, rz]` with `[rx, ry, rz] = Log(R)` from the **lowest-tag active incident `LadrunoAEMInterface3D`** committed versor `qCommit_` per Round 14 Y1 — all active incident copies are verified to agree to round-off (`1 - |dot(q_a, q_b)| <= 1e-10`), and when no active incident interface remains the block is written with `ACTIVE == 0` and its last committed rotation; lasting Stage-1 home is one Element owning each block node's SO(3) state per ADR 58 / `LadrunoRigidBody` P2), `VELOCITY <f8 (T, nb, ndof)>` (from `Node::getTrialVel()`), `ACTIVE_CONTACTS <i4 (T,)>` (`0` until Stage 1 Domain contact lands).
 - Legacy minor-3 `ENERGY` and `ENERGY_BALANCE` datasets are **optional** on minor-4 stages (Mode F minor 3 keeps writing them; `LadrunoRecorder` minor 4 writes canonical `RESULTS/ON_DOMAIN/energyBalance`, §2.9B).
 - **Required minor-4 `ACTIVE` mask:**
 
@@ -307,6 +310,7 @@ Every rule code below must be enforced by `tests/aem_contracts.py` / `ladruno_fo
 | `C2-AEM-ID` | Contract 2 `MODEL/AEM_*` | Minor 3: `<i8`; minor `>= 4`: `<i4` strictly increasing in `[0, 2^31 - 1]` for `ID`, `<i4` in `[0, nb)` with `bi != bj` for `BLOCK_PAIRS` |
 | `C2-AEM-NODETAG` | Contract 2 minor `>= 4` | When `MODEL/NODES/ID` is non-empty, every ID in `MODEL/AEM_BLOCKS/ID` appears in `MODEL/NODES/ID` |
 | `C2-AEM-UNIT` | Contract 2 `MODEL/AEM_BLOCKS` | Minor `>= 4`: `UNIT_LENGTH`, `UNIT_FORCE`, `UNIT_TIME` non-empty; optional `UNIT_SYSTEM` non-empty when present |
+| `C2-AEM-GEOM` | Contract 2 `MODEL/AEM_BLOCKS` | Minor `>= 4`: `GEOMETRY_SOURCE` in `{"contract1", "synthesized"}` (and MUST be `"contract1"` when `SPATIAL_DIM = 3`, Round 14 Y2) |
 | `C2-AEM-SRC` | Contract 2 `MODEL/AEM_BLOCKS` | Optional `SOURCE_SET_ID` is canonical lowercase uuid4 |
 | `C2-AEM-ACTIVE` | Contract 2 `ON_AEM_BLOCKS` | Minor `>= 4`: `ACTIVE` `<u1 (T, nb)` values in `{0, 1}`, **must use `shuffle` + `deflate` when `nb > 0`** (X2) |
 | `C2-AEM-IFACE-DIAG` | Contract 2 `ON_AEM_INTERFACES` | Minor `>= 4`: `CRACK_WIDTH` `<f8 (T, ni) >= 0`, `FORCE` `<f8 (T, ni, 3|6)` with exact `COMPONENTS`, `STATE_CODE` `<u1 (T, ni)` in `0..4` |

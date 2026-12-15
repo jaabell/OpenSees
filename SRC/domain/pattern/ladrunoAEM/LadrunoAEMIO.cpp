@@ -366,8 +366,8 @@ int readAEMModel2D(const std::string& path,
     if (!readAttrStr(f, "GENERATOR", out.generator)) err("C1-REQ: root attribute GENERATOR missing");
     else if (out.generator.empty()) err("C1-GEN: GENERATOR is empty");
 
-    if (!readAttrStr(f, "MODEL_ID", out.modelId)) err("C1-REQ: root attribute MODEL_ID missing");
-    else if (!isValidUuid4(out.modelId)) err("C1-MODID: MODEL_ID is not a canonical uuid4");
+    if (!readAttrStr(f, "SET_ID", out.setId)) err("C1-REQ: root attribute SET_ID missing");
+    else if (!isValidUuid4(out.setId)) err("C1-SETID: SET_ID is not a canonical uuid4");
 
     if (!readAttrStr(f, "UNIT_LENGTH", out.unitLength)) err("C1-REQ: root attribute UNIT_LENGTH missing");
     else if (out.unitLength.empty()) err("C1-UNIT: UNIT_LENGTH is empty");
@@ -377,6 +377,12 @@ int readAEMModel2D(const std::string& path,
 
     if (!readAttrStr(f, "UNIT_TIME", out.unitTime)) err("C1-REQ: root attribute UNIT_TIME missing");
     else if (out.unitTime.empty()) err("C1-UNIT: UNIT_TIME is empty");
+
+    if (hasAttr(f, "UNIT_SYSTEM")) {
+        if (!readAttrStr(f, "UNIT_SYSTEM", out.unitSystem) || out.unitSystem.empty()) {
+            err("C1-UNIT: UNIT_SYSTEM must be a non-empty string when present");
+        }
+    }
 
     // Root integer attributes
     long long fver = -1, ndmLL = 0, nbLL = -1, niLL = -1;
@@ -452,7 +458,7 @@ int readAEMModel2D(const std::string& path,
     };
 
     bool bOk = (nb >= 1);
-    bOk = check1D(bg, "ID", 'i', 8, nb, "BLOCKS") && bOk;
+    bOk = check1D(bg, "ID", 'i', 4, nb, "BLOCKS") && bOk;
     bOk = check2D(bg, "CENTROID", 'f', 8, nb, 2, "BLOCKS") && bOk;
     bOk = check1D(bg, "MASS", 'f', 8, nb, "BLOCKS") && bOk;
     bOk = check1D(bg, "INERTIA", 'f', 8, nb, "BLOCKS") && bOk;
@@ -476,10 +482,11 @@ int readAEMModel2D(const std::string& path,
     }
 
     if (bOk) {
-        std::vector<long long> ids, vOffs;
+        std::vector<int32_t> ids;
+        std::vector<long long> vOffs;
         std::vector<double> cent, mass, inert, thk, cprops, verts;
         std::vector<uint8_t> fix;
-        readDS(bg, "ID", H5T_NATIVE_LLONG, ids, nb);
+        readDS(bg, "ID", H5T_NATIVE_INT32, ids, nb);
         readDS(bg, "CENTROID", H5T_NATIVE_DOUBLE, cent, nb * 2);
         readDS(bg, "MASS", H5T_NATIVE_DOUBLE, mass, nb);
         readDS(bg, "INERTIA", H5T_NATIVE_DOUBLE, inert, nb);
@@ -490,7 +497,7 @@ int readAEMModel2D(const std::string& path,
         readDS(bg, "VERTICES", H5T_NATIVE_DOUBLE, verts, nVertsTot * 2);
 
         for (size_t i = 0; i < nb; ++i) {
-            if (ids[i] < 0 || ids[i] > MAX_SAFE_ID) { err("C1-ID: BLOCKS/ID outside [0, 2^53-1]"); break; }
+            if (ids[i] < 0) { err("C1-ID: BLOCKS/ID outside [0, 2^31-1]"); break; }
             if (i > 0 && ids[i] <= ids[i - 1]) { err("C1-ID: BLOCKS/ID not strictly increasing"); break; }
         }
         auto allFinite = [](const std::vector<double>& v) {
@@ -559,7 +566,7 @@ int readAEMModel2D(const std::string& path,
     const size_t ni = (niLL > 0) ? static_cast<size_t>(niLL) : 0;
 
     bool iOk = (niLL >= 0);
-    iOk = check2D(ig, "BLOCK_PAIRS", 'i', 8, ni, 2, "INTERFACES") && iOk;
+    iOk = check2D(ig, "BLOCK_PAIRS", 'i', 4, ni, 2, "INTERFACES") && iOk;
     iOk = check2D(ig, "FACE_SEGMENTS", 'f', 8, ni, 4, "INTERFACES") && iOk;
     iOk = check1D(ig, "NUM_SPRINGS", 'i', 4, ni, "INTERFACES") && iOk;
     iOk = check1D(ig, "MAT_KIND", 'i', 4, ni, "INTERFACES") && iOk;
@@ -583,11 +590,11 @@ int readAEMModel2D(const std::string& path,
     iOk = check1D(ig, "FLAGS", 'u', 4, ni, "INTERFACES") && iOk;
 
     if (iOk && ni > 0) {
-        std::vector<long long> pairs;
+        std::vector<int32_t> pairs;
         std::vector<double> segs, mparams;
         std::vector<int> nsp, mkind;
         std::vector<uint32_t> flags;
-        readDS(ig, "BLOCK_PAIRS", H5T_NATIVE_LLONG, pairs, ni * 2);
+        readDS(ig, "BLOCK_PAIRS", H5T_NATIVE_INT32, pairs, ni * 2);
         readDS(ig, "FACE_SEGMENTS", H5T_NATIVE_DOUBLE, segs, ni * 4);
         readDS(ig, "NUM_SPRINGS", H5T_NATIVE_INT, nsp, ni);
         readDS(ig, "MAT_KIND", H5T_NATIVE_INT, mkind, ni);
@@ -650,7 +657,7 @@ int readAEMModel2D(const std::string& path,
             DSInfo di = probeDS(rg, "IFACE_IDX");
             size_t nr = 0;
             bool rOk = true;
-            if (!di.exists || !di.isDataset || !typeIs(di.type, 'i', 8) || di.dims.size() != 1) {
+            if (!di.exists || !di.isDataset || !typeIs(di.type, 'i', 4) || di.dims.size() != 1) {
                 err("C1-REBAR: INTERFACES/REBARS/IFACE_IDX missing or bad dtype/shape");
                 rOk = false;
             } else {
@@ -663,9 +670,9 @@ int readAEMModel2D(const std::string& path,
                 rOk = check2D(rg, "MAT_PARAMS", 'f', 8, nr, 8, "INTERFACES/REBARS") && rOk;
             }
             if (rOk && nr > 0) {
-                std::vector<long long> rIdx;
+                std::vector<int32_t> rIdx;
                 std::vector<double> rGeom, rMat;
-                readDS(rg, "IFACE_IDX", H5T_NATIVE_LLONG, rIdx, nr);
+                readDS(rg, "IFACE_IDX", H5T_NATIVE_INT32, rIdx, nr);
                 readDS(rg, "GEOM", H5T_NATIVE_DOUBLE, rGeom, nr * 5);
                 readDS(rg, "MAT_PARAMS", H5T_NATIVE_DOUBLE, rMat, nr * 8);
                 for (size_t r = 0; r < nr; ++r) {
@@ -691,6 +698,221 @@ int readAEMModel2D(const std::string& path,
     }
 
     H5Gclose(ig);
+    H5Fclose(f);
+    return problems.empty() ? 0 : -1;
+}
+
+int readAEMBlocksModel(const std::string& path,
+                       AEMBlocksModel& out,
+                       std::vector<std::string>& problems)
+{
+    problems.clear();
+    out = AEMBlocksModel();
+    out.path = path;
+
+    auto err = [&](const std::string& msg) { problems.push_back(msg); };
+
+    QuietH5 quiet;
+    hid_t f = H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+    if (f < 0) {
+        err("C1-OPEN: cannot open '" + path + "' as an HDF5 file");
+        return -1;
+    }
+
+    std::string fmt;
+    if (!readAttrStr(f, "FORMAT", fmt)) err("C1-REQ: root attribute FORMAT missing");
+    else if (fmt != "ladruno-aem-model") err("C1-FMT: FORMAT '" + fmt + "' != 'ladruno-aem-model'");
+
+    if (!readAttrStr(f, "GENERATOR", out.generator)) err("C1-REQ: root attribute GENERATOR missing");
+    else if (out.generator.empty()) err("C1-GEN: GENERATOR is empty");
+
+    if (!readAttrStr(f, "SET_ID", out.setId)) err("C1-REQ: root attribute SET_ID missing");
+    else if (!isValidUuid4(out.setId)) err("C1-SETID: SET_ID is not a canonical uuid4");
+
+    if (!readAttrStr(f, "UNIT_LENGTH", out.unitLength)) err("C1-REQ: root attribute UNIT_LENGTH missing");
+    else if (out.unitLength.empty()) err("C1-UNIT: UNIT_LENGTH is empty");
+
+    if (!readAttrStr(f, "UNIT_FORCE", out.unitForce)) err("C1-REQ: root attribute UNIT_FORCE missing");
+    else if (out.unitForce.empty()) err("C1-UNIT: UNIT_FORCE is empty");
+
+    if (!readAttrStr(f, "UNIT_TIME", out.unitTime)) err("C1-REQ: root attribute UNIT_TIME missing");
+    else if (out.unitTime.empty()) err("C1-UNIT: UNIT_TIME is empty");
+
+    if (hasAttr(f, "UNIT_SYSTEM")) {
+        if (!readAttrStr(f, "UNIT_SYSTEM", out.unitSystem) || out.unitSystem.empty()) {
+            err("C1-UNIT: UNIT_SYSTEM must be a non-empty string when present");
+        }
+    }
+
+    long long fver = -1, ndmLL = 0, nbLL = -1;
+    size_t wVer = 0, wNdm = 0, wNb = 0;
+    if (!readAttrInt64(f, "FORMAT_VERSION", fver, wVer)) err("C1-REQ: root attribute FORMAT_VERSION missing");
+    else {
+        if (wVer != 4) err("C1-DTYPE: FORMAT_VERSION must be int32");
+        if (fver != 1) err("C1-VER: FORMAT_VERSION must be 1");
+    }
+
+    if (!readAttrInt64(f, "NDM", ndmLL, wNdm)) err("C1-REQ: root attribute NDM missing");
+    else {
+        if (wNdm != 4) err("C1-DTYPE: NDM must be int32");
+        if (ndmLL != 2 && ndmLL != 3) err("C1-NDM: NDM must be 2 or 3");
+    }
+    out.ndm = static_cast<int>(ndmLL);
+
+    if (!readAttrInt64(f, "NUM_BLOCKS", nbLL, wNb)) err("C1-REQ: root attribute NUM_BLOCKS missing");
+    else {
+        if (wNb != 8) err("C1-DTYPE: NUM_BLOCKS must be int64");
+        if (nbLL < 1) err("C1-N: NUM_BLOCKS must be >= 1");
+    }
+
+    if (out.ndm == 2) {
+        if (!readAttrDouble(f, "PLANE_STRAIN_THICKNESS", out.planeStrainThickness) ||
+            !std::isfinite(out.planeStrainThickness) || !(out.planeStrainThickness > 0.0)) {
+            err("C1-THK: PLANE_STRAIN_THICKNESS must be finite and > 0 when NDM = 2");
+        }
+    } else if (out.ndm == 3) {
+        if (hasAttr(f, "PLANE_STRAIN_THICKNESS")) {
+            err("C1-THK: PLANE_STRAIN_THICKNESS must be absent when NDM = 3");
+        }
+    } else {
+        H5Fclose(f);
+        return -1;
+    }
+
+    if (H5Lexists(f, "BLOCKS", H5P_DEFAULT) <= 0) {
+        err("C1-REQ: group BLOCKS missing");
+        H5Fclose(f);
+        return -1;
+    }
+    hid_t bg = H5Gopen2(f, "BLOCKS", H5P_DEFAULT);
+    const size_t nb = (nbLL > 0) ? static_cast<size_t>(nbLL) : 0;
+    const size_t nd = static_cast<size_t>(out.ndm);
+
+    auto check1D = [&](hid_t g, const char* nm, char kind, size_t sz, size_t rows) -> bool {
+        DSInfo d = probeDS(g, nm);
+        if (!d.exists) { err(std::string("C1-REQ: BLOCKS/") + nm + " missing"); return false; }
+        if (!d.isDataset) { err(std::string("C1-SHAPE: BLOCKS/") + nm + " is not a dataset"); return false; }
+        bool ok = true;
+        if (!typeIs(d.type, kind, sz)) { err(std::string("C1-DTYPE: BLOCKS/") + nm + " wrong dtype"); ok = false; }
+        if (d.dims.size() != 1 || d.dims[0] != rows) { err(std::string("C1-SHAPE: BLOCKS/") + nm + " wrong shape"); ok = false; }
+        if (!checkFiltersAllowed(d)) { err(std::string("C1-FILTER: BLOCKS/") + nm + " disallowed filter"); ok = false; }
+        if (d.type >= 0) H5Tclose(d.type);
+        return ok;
+    };
+    auto check2D = [&](hid_t g, const char* nm, char kind, size_t sz, size_t rows, size_t cols) -> bool {
+        DSInfo d = probeDS(g, nm);
+        if (!d.exists) { err(std::string("C1-REQ: BLOCKS/") + nm + " missing"); return false; }
+        if (!d.isDataset) { err(std::string("C1-SHAPE: BLOCKS/") + nm + " is not a dataset"); return false; }
+        bool ok = true;
+        if (!typeIs(d.type, kind, sz)) { err(std::string("C1-DTYPE: BLOCKS/") + nm + " wrong dtype"); ok = false; }
+        if (d.dims.size() != 2 || d.dims[0] != rows || d.dims[1] != cols) {
+            err(std::string("C1-SHAPE: BLOCKS/") + nm + " wrong shape");
+            ok = false;
+        }
+        if (!checkFiltersAllowed(d)) { err(std::string("C1-FILTER: BLOCKS/") + nm + " disallowed filter"); ok = false; }
+        if (d.type >= 0) H5Tclose(d.type);
+        return ok;
+    };
+
+    bool bOk = (nb >= 1);
+    bOk = check1D(bg, "ID", 'i', 4, nb) && bOk;
+    bOk = check2D(bg, "CENTROID", 'f', 8, nb, nd) && bOk;
+    bOk = check1D(bg, "MASS", 'f', 8, nb) && bOk;
+    if (out.ndm == 2) {
+        bOk = check1D(bg, "INERTIA", 'f', 8, nb) && bOk;
+        bOk = check1D(bg, "THICKNESS", 'f', 8, nb) && bOk;
+    } else {
+        bOk = check2D(bg, "INERTIA", 'f', 8, nb, 3) && bOk;
+    }
+    bOk = check1D(bg, "VERTEX_OFFSETS", 'i', 8, nb + 1) && bOk;
+
+    size_t nVertsTot = 0;
+    {
+        DSInfo dv = probeDS(bg, "VERTICES");
+        if (!dv.exists) { err("C1-REQ: BLOCKS/VERTICES missing"); bOk = false; }
+        else if (!dv.isDataset) { err("C1-SHAPE: BLOCKS/VERTICES is not a dataset"); bOk = false; }
+        else {
+            if (!typeIs(dv.type, 'f', 8)) { err("C1-DTYPE: BLOCKS/VERTICES wrong dtype"); bOk = false; }
+            if (dv.dims.size() != 2 || dv.dims[1] != nd) { err("C1-SHAPE: BLOCKS/VERTICES wrong shape"); bOk = false; }
+            else nVertsTot = static_cast<size_t>(dv.dims[0]);
+            if (!checkFiltersAllowed(dv)) { err("C1-FILTER: BLOCKS/VERTICES disallowed filter"); bOk = false; }
+            if (dv.type >= 0) H5Tclose(dv.type);
+        }
+    }
+
+    if (bOk) {
+        std::vector<int32_t> ids;
+        std::vector<long long> vOffs;
+        std::vector<double> cent, mass, inert, thk, verts;
+        readDS(bg, "ID", H5T_NATIVE_INT32, ids, nb);
+        readDS(bg, "CENTROID", H5T_NATIVE_DOUBLE, cent, nb * nd);
+        readDS(bg, "MASS", H5T_NATIVE_DOUBLE, mass, nb);
+        readDS(bg, "INERTIA", H5T_NATIVE_DOUBLE, inert, nb * (out.ndm == 2 ? 1 : 3));
+        if (out.ndm == 2) readDS(bg, "THICKNESS", H5T_NATIVE_DOUBLE, thk, nb);
+        readDS(bg, "VERTEX_OFFSETS", H5T_NATIVE_LLONG, vOffs, nb + 1);
+        readDS(bg, "VERTICES", H5T_NATIVE_DOUBLE, verts, nVertsTot * nd);
+
+        for (size_t i = 0; i < nb; ++i) {
+            if (ids[i] < 0) { err("C1-ID: BLOCKS/ID outside [0, 2^31-1]"); break; }
+            if (i > 0 && ids[i] <= ids[i - 1]) { err("C1-ID: BLOCKS/ID not strictly increasing"); break; }
+        }
+        auto allFinite = [](const std::vector<double>& v) {
+            for (double x : v) if (!std::isfinite(x)) return false;
+            return true;
+        };
+        if (!allFinite(cent) || !allFinite(mass) || !allFinite(inert) ||
+            (out.ndm == 2 && !allFinite(thk)) || !allFinite(verts)) {
+            err("C1-FINITE: BLOCKS contains non-finite values");
+        }
+        for (size_t i = 0; i < nb; ++i) {
+            if (!(mass[i] > 0.0)) { err("C1-POS: BLOCKS/MASS must be > 0"); break; }
+            if (out.ndm == 2) {
+                if (!(inert[i] > 0.0) || !(thk[i] > 0.0)) {
+                    err("C1-POS: BLOCKS/INERTIA and THICKNESS must be > 0");
+                    break;
+                }
+            } else {
+                if (!(inert[3 * i + 0] > 0.0) || !(inert[3 * i + 1] > 0.0) || !(inert[3 * i + 2] > 0.0)) {
+                    err("C1-POS: BLOCKS/INERTIA principal moments must be > 0");
+                    break;
+                }
+            }
+        }
+        const long long minVerts = (out.ndm == 2) ? 3 : 4;
+        bool vertsOk = (vOffs[0] == 0 && static_cast<size_t>(vOffs[nb]) == nVertsTot);
+        for (size_t i = 0; i < nb && vertsOk; ++i) {
+            if (vOffs[i + 1] - vOffs[i] < minVerts) vertsOk = false;
+        }
+        if (!vertsOk) {
+            err("C1-VERTS: BLOCKS VERTEX_OFFSETS invalid");
+        } else {
+            out.blocks.resize(nb);
+            for (size_t i = 0; i < nb; ++i) {
+                BlockGeomSpec& b = out.blocks[i];
+                b.id = ids[i];
+                for (size_t d = 0; d < nd; ++d) b.centroid[d] = cent[nd * i + d];
+                b.mass = mass[i];
+                if (out.ndm == 2) {
+                    b.inertia[0] = inert[i];
+                    b.thickness = thk[i];
+                } else {
+                    b.inertia[0] = inert[3 * i + 0];
+                    b.inertia[1] = inert[3 * i + 1];
+                    b.inertia[2] = inert[3 * i + 2];
+                }
+                const size_t v0 = static_cast<size_t>(vOffs[i]);
+                const size_t v1 = static_cast<size_t>(vOffs[i + 1]);
+                b.localVerts.resize((v1 - v0) * nd);
+                for (size_t v = v0; v < v1; ++v) {
+                    for (size_t d = 0; d < nd; ++d) {
+                        b.localVerts[(v - v0) * nd + d] = verts[v * nd + d] - b.centroid[d];
+                    }
+                }
+            }
+        }
+    }
+
+    H5Gclose(bg);
     H5Fclose(f);
     return problems.empty() ? 0 : -1;
 }
@@ -1323,6 +1545,12 @@ bool hdf5Available(void) { return false; }
 int readAEMModel2D(const std::string&, AEMModel2D&, std::vector<std::string>& problems)
 {
     problems.assign(1, "this build has no HDF5 (_HDF5): `aem model` is unavailable");
+    return -1;
+}
+
+int readAEMBlocksModel(const std::string&, AEMBlocksModel&, std::vector<std::string>& problems)
+{
+    problems.assign(1, "this build has no HDF5 (_HDF5): `-aemModel` is unavailable");
     return -1;
 }
 

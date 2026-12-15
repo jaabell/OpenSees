@@ -390,6 +390,8 @@ int OPS_setElementRayleighDampingFactors();
 int OPS_MeshRegion();
 int OPS_peerNGA();
 int OPS_domainChange();
+int OPS_LadrunoActivateElements();
+int OPS_LadrunoDeactivateElements();
 int OPS_record();
 int OPS_stripOpenSeesXML();
 int OPS_convertBinaryToText();

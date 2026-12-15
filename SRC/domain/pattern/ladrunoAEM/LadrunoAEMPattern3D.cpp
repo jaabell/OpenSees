@@ -1118,15 +1118,26 @@ LadrunoAEMPattern3D::removeInterface(int iid)
     }
     Interface3DData& ifc = ifaces_[static_cast<size_t>(iid)];
     if (!ifc.separated) {
+        // Reclassify recoverable elastic strain energy from internalEnergy_ to
+        // removedEnergy_ so total energy balance RES stays continuous across removal.
+        const double uRemoved = LadrunoAEMKernel3D::interfaceElasticEnergy3D(ifc);
+        internalEnergy_ -= uRemoved;
+        removedEnergy_ += uRemoved;
         ifc.separated = true;
         for (auto& sp : ifc.springs) {
             sp.state.cracked = true;
             sp.state.cut = true;
+            sp.state.sig_c = 0.0;
+            sp.state.tau1_c = 0.0;
+            sp.state.tau2_c = 0.0;
             sp.trial = sp.state;
         }
         for (auto& rb : ifc.rebars) {
             rb.state.cut = true;
             rb.state.soften_rem = 0.0;
+            rb.state.sig_c = 0.0;
+            rb.state.tau1_c = 0.0;
+            rb.state.tau2_c = 0.0;
             rb.trial = rb.state;
         }
         const uint64_t pkey = packPairKey3D(ifc.bi, ifc.bj);
@@ -1152,6 +1163,10 @@ LadrunoAEMPattern3D::removeBlock(int bid)
     }
     const size_t ui = static_cast<size_t>(bid);
     if (blockActive_[ui] != 0) {
+        if (!hasInitialKE_) {
+            initialKE_ = kineticEnergy();
+            hasInitialKE_ = true;
+        }
         const BlockProxy3D& b = blocks_[ui];
         const double keTrans = 0.5 * b.mass * (
             v_[3 * ui + 0] * v_[3 * ui + 0] +

@@ -93,6 +93,8 @@ class LadrunoAEMInterface2D : public Element
   int revertToLastCommit(void);
   int revertToStart(void);
   int update(void);
+  void onActivate(void) override {}
+  void onDeactivate(void) override {}
 
   // stiffness, mass & residual
   const Matrix& getTangentStiff(void);
@@ -114,6 +116,22 @@ class LadrunoAEMInterface2D : public Element
   void Print(OPS_Stream& s, int flag = 0);
   Response* setResponse(const char** argv, int argc, OPS_Stream& output);
   int getResponse(int responseID, Information& eleInformation);
+
+  // read-only diagnostics for Domain-native Contract 2 minor-4 LadrunoRecorder
+  const LadrunoAEMKernel2D::Interface2DData& ifaceData(void) const { return iface_; }
+  const double* p0(void) const { return p0_; }
+  const double* p1(void) const { return p1_; }
+  double thickness(void) const { return thickness_; }
+  int nSprings(void) const { return nSprings_; }
+  bool corotational(void) const { return corotational_; }
+  const std::vector<RebarInput>& rebarInputs(void) const { return rebars_; }
+  bool isValid(void) const { return valid_; }
+  double committedDamage(void) const;
+  bool committedSeparated(void) const { return iface_.separated; }
+  double committedCrackWidth(void) const;
+  void committedResultantForce(double fMid[3]) const;
+  uint8_t committedStateCode(void) const;
+  void committedRebarStates(std::vector<LadrunoAEMKernel2D::RebarDiag2D>& out) const;
 
  private:
   void buildInterfaceFromDomain(Domain* theDomain);

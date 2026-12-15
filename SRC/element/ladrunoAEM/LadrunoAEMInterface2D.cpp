@@ -489,6 +489,67 @@ LadrunoAEMInterface2D::computeMaxCrackWidth(void) const
   return maxOpen;
 }
 
+double
+LadrunoAEMInterface2D::committedDamage(void) const
+{
+  if (!valid_) return 0.0;
+  return LadrunoAEMKernel2D::interfaceDamageRatio(iface_);
+}
+
+double
+LadrunoAEMInterface2D::committedCrackWidth(void) const
+{
+  if (!valid_ || theNodes_[0] == nullptr || theNodes_[1] == nullptr) return 0.0;
+  const Vector& dispI = theNodes_[0]->getDisp();
+  const Vector& dispJ = theNodes_[1]->getDisp();
+  if (dispI.Size() < 3 || dispJ.Size() < 3) return 0.0;
+  const double qi[3] = {dispI(0), dispI(1), dispI(2)};
+  const double qj[3] = {dispJ(0), dispJ(1), dispJ(2)};
+  return LadrunoAEMKernel2D::computeInterfaceCrackWidth(iface_, qi, qj, corotational_);
+}
+
+void
+LadrunoAEMInterface2D::committedResultantForce(double fMid[3]) const
+{
+  fMid[0] = 0.0;
+  fMid[1] = 0.0;
+  fMid[2] = 0.0;
+  if (!valid_ || theNodes_[0] == nullptr || theNodes_[1] == nullptr) return;
+  const Vector& dispI = theNodes_[0]->getDisp();
+  const Vector& dispJ = theNodes_[1]->getDisp();
+  if (dispI.Size() < 3 || dispJ.Size() < 3) return;
+  const double qi[3] = {dispI(0), dispI(1), dispI(2)};
+  const double qj[3] = {dispJ(0), dispJ(1), dispJ(2)};
+  LadrunoAEMKernel2D::computeInterfaceResultantForce(iface_, qi, qj, fMid, corotational_);
+}
+
+uint8_t
+LadrunoAEMInterface2D::committedStateCode(void) const
+{
+  if (!valid_) return 0;
+  return LadrunoAEMKernel2D::computeInterfaceStateCode(iface_);
+}
+
+void
+LadrunoAEMInterface2D::committedRebarStates(
+    std::vector<LadrunoAEMKernel2D::RebarDiag2D>& out) const
+{
+  out.clear();
+  if (!valid_ || theNodes_[0] == nullptr || theNodes_[1] == nullptr) {
+    out.resize(iface_.rebars.size());
+    return;
+  }
+  const Vector& dispI = theNodes_[0]->getDisp();
+  const Vector& dispJ = theNodes_[1]->getDisp();
+  if (dispI.Size() < 3 || dispJ.Size() < 3) {
+    out.resize(iface_.rebars.size());
+    return;
+  }
+  const double qi[3] = {dispI(0), dispI(1), dispI(2)};
+  const double qj[3] = {dispJ(0), dispJ(1), dispJ(2)};
+  LadrunoAEMKernel2D::computeRebarStates(iface_, qi, qj, out, corotational_);
+}
+
 int
 LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
 {
