@@ -28,6 +28,8 @@ import h5py
 import numpy as np
 import pytest
 
+pytestmark = pytest.mark.zone_a
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DIST_BIN = REPO_ROOT / "dist" / "bin"
 if DIST_BIN.exists():

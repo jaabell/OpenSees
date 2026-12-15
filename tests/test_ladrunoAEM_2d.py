@@ -23,6 +23,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+pytestmark = pytest.mark.zone_a
+
 # Always load the freshly built worktree dist\bin\opensees.pyd (never a stale system install)
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DIST_BIN = REPO_ROOT / "dist" / "bin"
