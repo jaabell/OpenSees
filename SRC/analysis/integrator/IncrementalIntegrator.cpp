@@ -78,6 +78,7 @@ IncrementalIntegrator::setLinks(AnalysisModel &theModel, LinearSOE &theLinSOE, C
     theAnalysisModel = &theModel;
     theSOE = &theLinSOE;
     theTest = theConvergenceTest;
+    ladrunoModalColWarned = false;   // Ladruno WP-304: warn once per analysis
 }
 
 
@@ -731,8 +732,26 @@ IncrementalIntegrator::addModalDampingMatrix(const Vector *modalDampingValues) {
       }
     }
     
-    if (zeroCol == false)
-      theSOE->addColA(*dampingForces, dof, 1.0);
+    // Ladruno WP-304: LinearSOE::addColA() returns -1 unless the SOE
+    // overrides it (only BandGen, BandSPD, FullGen and ProfileSPD do). The
+    // sparse systems (UmfPack, SparseGEN/SYM, Mumps, Pardiso, ...) dropped
+    // the modal C columns silently. Warn once per analysis and stop building
+    // columns nobody will take; the damping forces still enter the residual
+    // (addModalDampingForce), so only the Newton tangent lacks the O(zeta)
+    // term. The analysis is not failed.
+    if (zeroCol == false) {
+      if (theSOE->addColA(*dampingForces, dof, 1.0) < 0) {
+        if (!ladrunoModalColWarned) {
+          ladrunoModalColWarned = true;
+          opserr << "WARNING: modalDamping - the linear system of equations does not support adding the "
+                 << "modal damping matrix to the tangent (addColA); the modal damping forces are still "
+                 << "applied in the residual, so results are unaffected, but convergence may need extra "
+                 << "iterations. Use a band, profile or full system (e.g. BandGeneral, ProfileSPD) to "
+                 << "include it in the tangent, or modalDampingQ to omit it.\n";
+        }
+        break;
+      }
+    }
 
   }
   return res;

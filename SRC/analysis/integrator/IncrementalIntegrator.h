@@ -138,6 +138,10 @@ class IncrementalIntegrator : public Integrator
     double mdLastTime = 0.0;
     bool   mdRateValid = false;
     bool   mdSeeded = false;
+
+    // Ladruno WP-304: set once addModalDampingMatrix() has warned that the
+    // SOE refused addColA(); cleared in setLinks() so each analysis warns once.
+    bool   ladrunoModalColWarned = false;
     
   private:
     LinearSOE *theSOE;
