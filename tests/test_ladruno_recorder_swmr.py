@@ -232,7 +232,12 @@ def test_a_live_reader_does_not_disturb_the_recorder(tmp_path, locking):
         p = _child(out, 20, 300, stderr=fe)
         _killrun.wait_for_line(p, "STEP 50", err)
         outcomes = {"open": 0, "busy": 0, "other": 0}
+        deadline = time.monotonic() + 600.0
         while p.poll() is None:
+            if time.monotonic() > deadline:
+                _killrun.kill_and_reap(p, stderr_path=err)
+                pytest.fail(f"the writer did not finish in 600 s; reader outcomes {outcomes}\n"
+                            f"--- child stderr tail ---\n{_killrun.stderr_tail(err)}", pytrace=False)
             try:
                 f = (lf.open_ladruno(out) if locking
                      else h5py.File(out, "r", swmr=True, locking=False))
@@ -245,7 +250,7 @@ def test_a_live_reader_does_not_disturb_the_recorder(tmp_path, locking):
             with f:
                 outcomes["open"] += 1
                 time.sleep(0.002)             # hold it a moment, as a viewer would
-        o, _ = p.communicate()
+        o, _ = p.communicate(timeout=_killrun.REAP_S)   # it has exited: bounded all the same
     e = open(err).read()
     assert "DONE" in o, e[-2000:]
     assert "disabled" not in e and "Permission denied" not in e, e[-3000:]
