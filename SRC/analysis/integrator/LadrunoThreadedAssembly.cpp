@@ -43,6 +43,7 @@
 #include <ID.h>
 #include <OPS_Globals.h>
 #include <profiler/Profiler.h>
+#include <profiler/ProfilerMacros.h>   // Ladruno WP-260a: coarse compute/scatter split
 #include <vector>
 #include <string.h>
 
@@ -234,9 +235,14 @@ ladrunoThreadedFELoop(AnalysisModel *theModel, LinearSOE *theSOE,
     ctx.active = active;
     ctx.slots = &slots;
     ctx.dims = &dims;
-    ladruno_parallelFor(j - i, nThreads, 4, &ladrunoFEBody, &ctx, 0);
+    // Ladruno WP-260a: coarse split between parallel element compute and serial
+    // scatter (~42 chunks/iter on 32k FEs at 12T; rule H6 at :114 untouched).
+    { OPS_PROFILE_SCOPE(kind == LADRUNO_FE_TANGENT ? "fe.tan.compute" : "fe.res.compute");
+      ladruno_parallelFor(j - i, nThreads, 4, &ladrunoFEBody, &ctx, 0);
+    }
 
     // The ordered serial scatter: the same calls, in the same order, as serial.
+    { OPS_PROFILE_SCOPE(kind == LADRUNO_FE_TANGENT ? "fe.tan.scatter" : "fe.res.scatter");
     for (int k = 0; k < j - i; k++) {
       const int feIdx = i + k;
       FE_Element *fe = fes[feIdx];
@@ -264,6 +270,7 @@ ladrunoThreadedFELoop(AnalysisModel *theModel, LinearSOE *theSOE,
           result = failCode;
         }
       }
+    }
     }
     i = j;
   }
