@@ -1730,6 +1730,11 @@ LadrunoMPMPattern::packState(Vector &out)
     k.put((double)eng.alAveraged); k.put((double)eng.alFallback);
   }
   if (ver >= 7) {                                   // WP-303 (#1299): WP-298's solver record
+    // mfCfg verbatim, for a complete record. Seven of its fields are NOT what a step uses:
+    // analyzeMatrixFree overwrites useOpenMP, quasiStatic, newmarkGamma/Beta (unless
+    // newmarkExplicit), rayAlphaM, ghostGamma and massCutoff in cfgRun from the host's own fields
+    // (packed above) and the user's integrator. A restore mismatch there is fixed on the host's
+    // fields, never on these copies (NeDo's review of #1305).
     const ladruno_mpm::MFConfig &c = mfCfg;
     k.put(useMatrixFree ? 1 : 0);
     k.put(c.quasiStatic ? 1 : 0); k.put(c.newmarkGamma); k.put(c.newmarkBeta);

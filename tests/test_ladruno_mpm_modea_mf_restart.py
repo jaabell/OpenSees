@@ -42,9 +42,32 @@ def _ops():
     return ops
 
 
+_HW = []
+
+
+def _hw():
+    if not _HW:
+        ops = _ops()
+        _HW.append(int(ops.ladrunoThreads(1024)))
+        ops.ladrunoThreads(1)
+    return _HW[0]
+
+
+# NeDo's review (item 2): ladrunoThreads is a process setting the pack does not carry, so G-MF is
+# bit for bit at one thread count before and after the save: run at 1 and at 4, each against the
+# uninterrupted run at the same count.
+@pytest.fixture(scope="module", params=[1, 4], ids=["t1", "t4"])
+def gmf(request, tmp_path_factory):
+    if request.param > _hw():
+        pytest.skip(f"{request.param} threads asked, the machine has {_hw()}")
+    r = M.gmf(_ops(), str(tmp_path_factory.mktemp("gmf")), threads=request.param)
+    assert r["threads"] == request.param
+    return r
+
+
 @pytest.fixture(scope="module")
-def gmf(tmp_path_factory):
-    return M.gmf(_ops(), str(tmp_path_factory.mktemp("gmf")))
+def gx(tmp_path_factory):
+    return M.gx(_ops(), str(tmp_path_factory.mktemp("gx")))
 
 
 @pytest.fixture(scope="module")
@@ -82,6 +105,32 @@ def test_gmf_restore_reports_matrix_free_and_its_config(gmf, role):
     assert r["matrixFree"] == 1, r
     assert r["mfConfig"] == gmf["saved_config"], r
     assert r["equals_saved"], r
+
+
+def test_gx_a_assembled_host_restored_from_matrix_free_pack(gx):
+    """G-X (a), NeDo's review item 3: a live assembled host that has stepped (it holds particle
+    elements) restored in place from a v7 matrix-free pack: no particle element after the
+    restore or at N, the matrix-free solver active, bit for bit against the matrix-free run, and
+    the next save goes through."""
+    a = gx["a"]
+    assert a["live_eles"] > 0, "VACUOUS: the live assembled host held no particle element"
+    assert a["eles_after_restore"] == 0 and a["eles_at_N"] == 0, a
+    assert a["matrixFree_after_restore"] == 1
+    assert a["got"] == a["ref"]
+    assert a["save_again"], a["save_text"]
+    assert "holds particle elements" not in a["save_text"], a["save_text"]
+
+
+def test_gx_b_matrix_free_host_restored_from_assembled_pack(gx):
+    """G-X (b): a live matrix-free host restored in place from a v7 assembled pack: the particle
+    elements come back with the Domain, the run continues on the assembled solver bit for bit
+    against the assembled run, and saves again."""
+    b = gx["b"]
+    assert b["live_eles"] == 0
+    assert b["eles_after_restore"] > 0 and b["eles_at_N"] > 0, b
+    assert b["matrixFree_after_restore"] == 0 and b["got"]["matrixFree"] == 0
+    assert b["got"] == b["ref"]
+    assert b["save_again"], b["save_text"]
 
 
 def test_gold_v6_assembled_warns_and_matches_v7(gold):
@@ -131,7 +180,7 @@ def _child(tmp, env_extra):
     os.environ.update(env_extra)
     try:
         rc, out = run_python_script(script, cwd=str(tmp), timeout=1800, merge_stderr=True,
-                                    argv=(str(tmp), "gmf", "gold", "existing"))
+                                    argv=(str(tmp), "gmf", "gold", "existing", "gx"))
     finally:
         for k, v in saved.items():
             if v is None:
@@ -148,6 +197,8 @@ def _strip_text(r):
     for k in ("a1", "a2"):
         r["gold"][k].pop("text", None)
     r["gold"]["b"].pop("save_text", None)
+    for arm in ("a", "b"):
+        r["gx"][arm].pop("save_text", None)
     return r
 
 
@@ -174,4 +225,6 @@ def test_gscatter_fast_scatter_and_bulk_graph_change_no_bit(tmp_path):
                 assert res[role] == res["ref"], (name, role)
         for role in ("wipe", "inplace", "after"):
             assert r["gmf"][role] == r["gmf"]["ref"], role
+        for arm in ("a", "b"):
+            assert r["gx"][arm]["got"] == r["gx"][arm]["ref"], arm
     assert _strip_text(off) == _strip_text(on)

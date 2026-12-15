@@ -58,10 +58,10 @@ def _system():
 # --------------------------------------------------------------------------- #
 #  G-MF                                                                        #
 # --------------------------------------------------------------------------- #
-def mf_footing(ops):
+def mf_footing(ops, assembled=False):
     """WP-298's 2D non-associated DruckerPrager footing (test_ladruno_mpm_matrixfree.py), driven
     by the matrix-free solver: plastic history in the particle materials, a moving gridvel and its
-    condForce, F-bar."""
+    condForce, F-bar. `assembled`: the same footing on mode A's assembled solver (G-X)."""
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 2)
     E, nu = 1.0e7, 0.3
@@ -77,8 +77,18 @@ def mf_footing(ops):
     ops.mpm("massCutoff", 1.0e-6)
     ops.mpm("antiLocking", "fbar")
     ops.mpm("gridvel", "foot", "box", 0.75, 1.49, 1.75, 1.51, "v", 0.0, -0.25)
-    ops.mpm("mode", "implicit", "-matrixFree")
-    ops.mpm(*MF_SOLVER)
+    if assembled:
+        ops.mpm("mode", "implicit")
+        footing_analysis(ops)
+    else:
+        ops.mpm("mode", "implicit", "-matrixFree")
+        ops.mpm(*MF_SOLVER)
+
+
+def footing_analysis(ops):
+    ops.system(_system()); ops.numberer("RCM"); ops.constraints("Transformation")
+    ops.test("NormUnbalance", 1.0e-8, 30); ops.algorithm("Newton")
+    ops.integrator("Newmark", 0.5, 0.25); ops.analysis("Transient")
 
 
 def mf_obs(ops):
@@ -97,11 +107,12 @@ def _steps(ops, n):
         ops.mpm("analyze", 1, GMF_DT)
 
 
-def gmf(ops, td):
-    """G-MF. Returns {role: observables at N} plus each restore's config and probe right after
+def gmf(ops, td, threads=1):
+    """G-MF, at `threads` (ladrunoThreads, a process setting the pack does not carry: the
+    uninterrupted run and every restored one run at the same count). Returns {role: observables at N} plus each restore's config and probe right after
     the restore. Roles: ref (0 -> N), wipe (save at K, wipe + restore, K -> N), inplace (save at
     K, restore in place at once), after (save at K, m more steps, restore in place, K -> N)."""
-    out = {"saved_config": None, "after_restore": {}}
+    out = {"saved_config": None, "after_restore": {}, "threads": int(ops.ladrunoThreads(threads))}
     for role in ("ref", "wipe", "inplace", "after"):
         mf_footing(ops)
         if role == "ref":
@@ -133,6 +144,60 @@ def gmf(ops, td):
         }
         _steps(ops, GMF_N - GMF_K)
         out[role] = mf_obs(ops)
+    ops.wipe()
+    ops.ladrunoThreads(1)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+#  G-X: restores in place ACROSS solvers (NeDo's review of #1305, item 3)      #
+# --------------------------------------------------------------------------- #
+def _x_obs(ops):
+    o = {f: _hex(ops.mpm("particleData", f)) for f in FIELDS}
+    o["state"] = _hex(ops.mpm("particleResponse", "state"))
+    o["condForce foot"] = _hex(ops.mpm("condForce", "foot"))
+    o["matrixFree"] = int(ops.mpm("info", "matrixFree"))
+    o["mfConfig"] = _lst(ops.mpm("debug", "matrixFreeConfig"))
+    o["time"] = _hex(ops.getTime())
+    return o
+
+
+def gx(ops, td):
+    """(a) a live ASSEMBLED host that has stepped (it holds particle elements) restored in place
+    from a v7 matrix-free pack; (b) a live MATRIX-FREE host restored in place from a v7 assembled
+    pack. Each continues to N against the uninterrupted run of the pack's own solver; (a) must
+    hold no particle element after the restore and save again cleanly."""
+    out = {}
+    for arm, src_assembled in (("a", False), ("b", True)):
+        db = str(Path(td) / ("gx_" + arm))
+        mf_footing(ops, assembled=src_assembled)          # the pack's own run: the reference
+        _steps(ops, GMF_K)
+        ops.database("File", db)
+        ops.save(GMF_K)
+        _steps(ops, GMF_N - GMF_K)
+        ref = _x_obs(ops)
+        mf_footing(ops, assembled=not src_assembled)      # the live host of the other solver
+        _steps(ops, GMF_K + GMF_M)
+        live_eles = len(ops.getEleTags())
+        ops.database("File", db)
+        ops.restore(GMF_K)
+        r = {"live_eles": live_eles, "probe": _lst(ops.mpm("debug", "restoreProbe")),
+             "eles_after_restore": len(ops.getEleTags()),
+             "matrixFree_after_restore": int(ops.mpm("info", "matrixFree"))}
+        if src_assembled:          # the matrix-free host never built an analysis: the user does
+            footing_analysis(ops)
+        _steps(ops, GMF_N - GMF_K)
+        r["got"], r["ref"] = _x_obs(ops), ref
+        r["eles_at_N"] = len(ops.getEleTags())
+        with _cap() as cap:
+            ops.database("File", db + "_again")
+            try:
+                ops.save(GMF_N)
+                r["save_again"] = True
+            except Exception:
+                r["save_again"] = False
+        r["save_text"] = cap.text[-600:]
+        out[arm] = r
     ops.wipe()
     return out
 
@@ -268,7 +333,7 @@ def existing(ops, td):
     return out
 
 
-GATES = {"gmf": gmf, "gold": gold, "existing": existing}
+GATES = {"gmf": gmf, "gold": gold, "existing": existing, "gx": gx}
 
 
 def main(argv):
