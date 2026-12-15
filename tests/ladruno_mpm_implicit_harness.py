@@ -371,7 +371,9 @@ def model_commands(c, particle_path=None):
 def analysis_commands(c, override_integrator=True):
     test, tol, it = c["newton"] or ("NormDispIncr", 1e-10, 30)
     cmds = [("constraints", ["Transformation" if _has_prescribed(c) else "Plain"]),
-            ("numberer", ["RCM"]), ("system", ["UmfPack"]), ("test", [test, tol, it]),
+            ("numberer", ["RCM"]),
+            # WP-303 (G-SCATTER): env, so the restore gates run on Pardiso (fast scatter) too
+            ("system", [os.environ.get("LADRUNO_MPM_SYSTEM", "UmfPack")]), ("test", [test, tol, it]),
             ("algorithm", [os.environ.get("LADRUNO_MPM_ALGORITHM", "Newton")])]   # env: data runs only
     if c["integrator_command"] and override_integrator:
         integ = c["integrator_command"]

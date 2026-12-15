@@ -12001,7 +12001,7 @@ ladrunoMutation(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **
   };
   // Ladruno WP-232m (C10): modes 4-6 are the MPM contact mutants; Ladruno WP-301 (G1m): 7-9 the restart mutants
   const char *modeName[] = {"NONE", "ZERO", "SCALE", "IDENT", "NOAPPROACH", "NORMALFLIP", "NOFRICTION",
-                              "RSTFRESH", "RSTNOTALLY", "RSTNOROWS"};
+                              "RSTFRESH", "RSTNOTALLY", "RSTNOROWS", "RSTNOMF"};   // Ladruno WP-303: + RSTNOMF
 
   // Ladruno: count derived from the table -- see the twin in
   // OpenSeesOutputCommands.cpp for why the hardcoded bound was a live hazard.

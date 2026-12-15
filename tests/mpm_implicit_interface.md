@@ -169,6 +169,11 @@ Spellings follow `tests/mpm_implicit_cases.txt` (232f-V's grammar); its keys map
 > contact rows and tallies, the anti-locking flags and counts): `tests/mpm_interface.md` §6.9. The
 > writer is not restored in either mode (D4: re-issue `mpm output`); mode A still saves only after
 > its first step.
+>
+> **WP-303 (2026-12-15, #1299):** pack version 7 carries the matrix-free solver (`useMatrixFree`,
+> `MFConfig`, the matrix-free counters); a matrix-free host sends its particle materials itself and
+> saves before its first step too, and a pack below 7 restores on the assembled solver with a
+> WARNING: `tests/mpm_interface.md` §6.9.
 
 - The slice-1 refusal (`LadrunoMPMPattern.cpp:185-197`) stays in mode F and is lifted in mode A.
 - **Host `sendSelf`:** grid, parameters, faces, `gridvel` and `pforce` definitions, mode and options,

@@ -34,6 +34,7 @@ pytestmark = [pytest.mark.zone_a]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "Ladruno_scripts" / "ladruno_recorder_tests"))
 import ladruno_format as lf  # noqa: E402
+import _killrun  # noqa: E402
 
 
 def _chain(n, mode="displacement"):
@@ -149,8 +150,27 @@ def _reference(path, steps, every):
     """The same deck run to completion in a FRESH process (commit tags and time start
     where the killed child's did; the analysis is deterministic: a killed run is its
     prefix)."""
-    o, e = _child(path, every, steps).communicate()
+    p = _child(path, every, steps)
+    try:
+        o, e = p.communicate(timeout=_killrun.REFERENCE_S)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        o, e = p.communicate()
+        pytest.fail(f"the reference run did not finish in {_killrun.REFERENCE_S:.0f} s\n{e[-2000:]}",
+                    pytrace=False)
     assert "DONE" in o, e[-2000:]
+
+
+_PROBE_OPEN = """
+import sys, h5py, ladruno_format as lf
+try:
+    f = lf.open_ladruno(sys.argv[1])
+except lf.StageLayoutKilledError:
+    lf.repair_copy(sys.argv[1], sys.argv[1] + ".probe")
+    f = h5py.File(sys.argv[1] + ".probe", "r")
+with f:
+    lf.stage_report(f)
+"""
 
 
 @pytest.mark.parametrize("every", [0, 25])
@@ -158,14 +178,15 @@ def test_a_killed_run_reads_by_the_rule(tmp_path, every):
     """TerminateProcess mid-run (in one stage, or with a new stage every 25 steps): the
     file reads by schema §7b.2 and every committed row equals a completed run's."""
     out = str(tmp_path / "killed.ladruno")
-    p = _child(out, every, 0)
-    try:
-        line = p.stdout.readline()
-        assert "STEP 50" in line, line + p.stderr.read()[-2000:]
-        time.sleep(0.4)
-    finally:
-        p.kill()
-        p.wait()
+    err = tmp_path / "killed.err"
+    with open(err, "w") as fe:
+        p = _child(out, every, 0, stderr=fe)
+        try:
+            _killrun.wait_for_line(p, "STEP 50", err)
+            time.sleep(0.4)
+        finally:
+            _killrun.kill_and_reap(p, stderr_path=err)
+    _killrun.probe_read(_PROBE_OPEN, out, paths=[ROOT / "Ladruno_scripts" / "ladruno_recorder_tests"])
     try:
         f = lf.open_ladruno(out)
     except lf.StageLayoutKilledError:
@@ -209,9 +230,14 @@ def test_a_live_reader_does_not_disturb_the_recorder(tmp_path, locking):
     err = str(tmp_path / "live.err")
     with open(err, "w") as fe:
         p = _child(out, 20, 300, stderr=fe)
-        assert "STEP 50" in p.stdout.readline()
+        _killrun.wait_for_line(p, "STEP 50", err)
         outcomes = {"open": 0, "busy": 0, "other": 0}
+        deadline = time.monotonic() + 600.0
         while p.poll() is None:
+            if time.monotonic() > deadline:
+                _killrun.kill_and_reap(p, stderr_path=err)
+                pytest.fail(f"the writer did not finish in 600 s; reader outcomes {outcomes}\n"
+                            f"--- child stderr tail ---\n{_killrun.stderr_tail(err)}", pytrace=False)
             try:
                 f = (lf.open_ladruno(out) if locking
                      else h5py.File(out, "r", swmr=True, locking=False))
@@ -224,7 +250,7 @@ def test_a_live_reader_does_not_disturb_the_recorder(tmp_path, locking):
             with f:
                 outcomes["open"] += 1
                 time.sleep(0.002)             # hold it a moment, as a viewer would
-        o, _ = p.communicate()
+        o, _ = p.communicate(timeout=_killrun.REAP_S)   # it has exited: bounded all the same
     e = open(err).read()
     assert "DONE" in o, e[-2000:]
     assert "disabled" not in e and "Permission denied" not in e, e[-3000:]

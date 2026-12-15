@@ -125,7 +125,8 @@ particles **stay where they are**. `mpm reset` puts them back. For a clean resta
 ## Refused in v1
 
 - a Domain with a free FE DOF (no FE–MPM seam yet): fix every node or remove the FE model;
-- database `save` before the first `mpm analyze` step in mode A (mode F saves before it too, WP-301);
+- database `save` before the first `mpm analyze` step in mode A on the assembled solver (mode F
+  and the matrix-free solver save before it too: WP-301, WP-303);
 - `mpm` in OpenSeesSP / OpenSeesMP;
 - adding particles after the first step (until `mpm reset`).
 
