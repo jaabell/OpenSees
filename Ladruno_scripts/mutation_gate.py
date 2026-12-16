@@ -261,9 +261,11 @@ FAMILIES = {
                           # a restored one runs, and an explicit sentinel / non-finite `start` is
                           # accepted), RSTSILENT skips Domain::recvSelf's rebuild
                           # warning (#1301). Gate rows: GVSTARTLESS turns H2 and H3 red, RSTSILENT
-                          # turns H4 red. Floors provisional at one kill (0.01) until measured by
-                          # hand, #1300 (mutation_gate.py run finds no tests on Windows); then
-                          # ratchet to just under the score, never lower.
+                          # turns H4 red. Measured 2026-12-16 by hand (#1300) on the mutants built
+                          # from 6b8bcfef4: GVSTARTLESS 6/10 of the file red (H2 x4, the explicit-
+                          # start row, H3; survivors H2c x2, H4, H4c), RSTSILENT 1/10 (H4). With
+                          # an OpenSees.exe the Tcl H2 arm runs the UNMUTATED exe and survives
+                          # (6/11 = 0.545, 1/11 = 0.091), so the floors sit just under that.
                           "GVSTARTLESS": ["test_ladruno_mpm_hardening.py"],
                           "RSTSILENT": ["test_ladruno_mpm_hardening.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
@@ -283,7 +285,7 @@ FAMILIES = {
                       "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42,
                       "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17,
                       "RSTNOMF": 0.72,   # WP-303: measured, see paths_by_mode
-                      "GVSTARTLESS": 0.01, "RSTSILENT": 0.01},   # WP-306: provisional, measured by hand, #1300
+                      "GVSTARTLESS": 0.54, "RSTSILENT": 0.09},   # WP-306: measured, see paths_by_mode
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended
