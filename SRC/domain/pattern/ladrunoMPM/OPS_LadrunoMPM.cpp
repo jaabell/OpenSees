@@ -985,7 +985,7 @@ int OPS_LadrunoMPM(void)
   if (OPS_GetNumRemainingInputArgs() < 1)
     return fail("<grid|body|particles|units|output|shift|particle|velocity|particleVelocity|particleBodyForce|"
                 "stress|fix|wall|contact|gravity|timeSeries|damping|flip|"
-                "massCutoff|safety|criticalTimeStep|analyze|reset|info|particleData|debug|mode|gridvel|"
+                "massCutoff|safety|criticalTimeStep|analyze|reset|info|particleData|debug|mode|solver|gridvel|"
                 "condForce|pforce|emptyNodes|cut|tagBase|rayleigh|antiLocking|stage|particleResponse|"
                 "particleAcceleration|kinematics|plate|traction|twoPhase|particlePressure|porePressure|"
                 "pfix|pressureBlend|pressureCutoff> ...");
