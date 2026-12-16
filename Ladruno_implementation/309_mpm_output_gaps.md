@@ -1,7 +1,7 @@
 ---
 title: "WP-309 — MPM .ladruno output gaps: global histories in the particle stage, units warning"
 program: "#1075 (MPM)"
-status: "draft — gates pre-registered, before code"
+status: "implemented — gates G1–G5 pass (build ea26a6f84); review round 1 applied"
 ---
 
 # WP-309 — the gaps the validation campaign found in `mpm output`
@@ -15,8 +15,8 @@ written. Only one of them needs new fork code.
 
 **Units: the format has them, and the decks never declared them.** Contract 2 §2.4 already
 carries `UNIT_LENGTH`, `UNIT_FORCE`, `UNIT_TIME` and the optional `UNIT_SYSTEM` on
-`MODEL/PARTICLES`, and the writer writes them (`LadrunoMPMIO.cpp:849-852`). They come from a
-loaded Contract-1 set or from `mpm units <L> <F> <T> [-system <id>]` (`OPS_LadrunoMPM.cpp:1025`,
+`MODEL/PARTICLES`, and the writer writes them (`LadrunoMPMIO.cpp`, `ParticleWriter::openStage`, the `UNIT_*` writes). They come from a
+loaded Contract-1 set or from `mpm units <L> <F> <T> [-system <id>]` (`OPS_LadrunoMPM.cpp`, `sub == "units"`,
 `LadrunoMPMPattern::setUnits`). With neither, the pattern's defaults are the literal
 `"unspecified"` (`LadrunoMPMPattern.cpp:309`, `:326`), and that is what the viewer shows. Every
 WP-308 file (V1, V5, V6) holds `UNIT_LENGTH = "unspecified"`: the decks seed particles with
@@ -62,7 +62,8 @@ The writer reuses `Ladruno_Hdf5.h`'s result-group and time-series helpers; it ad
 `writeOutput`). Inside the output's append order (232a §2.5) the series rows go first, with the
 field `DATA` rows, so the write barrier and the `OFFSETS` commit cover them: an output the crash
 rule counts has its series rows on disk. The crash rule gains one line: a reader takes the first
-`T'` rows of each series, and a series with fewer than `T'` rows is corruption. Outputs follow
+`T'` rows of each series, and `T'` is also bounded by each series' length (never lower in a file
+the fork wrote; `mpm_contracts.committed_outputs` step 4b, checked by the kill tests). Outputs follow
 `-every` / `-dt`, so a dense curve needs a dense cadence (V3 already writes `-every 1`).
 
 **What.** Only what the engine already computes, read without changing it:
@@ -79,7 +80,7 @@ rule counts has its series rows on disk. The crash rule gains one line: a reader
 
 - The contact tallies are split by dimension, so the viewer can convert units per group.
 - `gridvelForce` is 0 before the first accepted step, as `mpm condForce` is. A gridvel name that
-  would break `COMPONENTS` (holds a comma, or repeats) is labelled `gridvel<i>` instead, with a
+  would break `COMPONENTS` (empty, repeated, or holding a comma or a space) is labelled `gridvel<i>` instead, with a
   warning.
 - **Not available, so not written:** strain energy, external work and damping work (the engine
   sums none of them), and fixed-face reactions in mode F (`mpm fix` does not sum its force;
@@ -121,3 +122,28 @@ validator can fail on each series, which is what a mutant is for here.
   Reader changes go through apeGmsh's T coordinator.
 - **`STATE_` fields:** on #1333.
 - **Decks:** the WP-308 decks gain `mpm units` (the validation session's change).
+
+## 5. Review round 1 (Fable critic, 2026-12-16)
+
+No blocking finding. Applied:
+- **The matrix-free path opened its stage with no output 0 and never after `mpm reset`**
+  (pre-existing, WP-298), so post-reset outputs landed in the epoch-0 stage. It now uses the
+  condition the mode-F and mode-A paths use (`test_matrix_free_opens_output0_and_a_stage_per_epoch`).
+- **The crash rule's series line** is executable: `committed_outputs` step 4b, and the kill tests
+  check every series holds the counted outputs.
+- **A contact row or gridvel added after the stage opened** was silently absent; `mpm output`
+  now warns once per stage.
+- **`writeOutput`** checks every size before its first append.
+- **Tests:** a mutant for every C2-GLOB rule, two gridvels and the label fallback, G2 compares
+  the committed positions byte for byte.
+- **Docs:** 232a §2.2 / §2.3 point to §2.5a; stale citations here.
+
+Not applied, with reasons:
+- `nZeroNormal` and `nRefused` are 0 in every row of the G1 contact deck, so a swap of those two
+  columns is not caught by G1. The index map is one line, read against interface §7, and a deck
+  that triggers both would be a contact test of its own.
+- `Ladruno_scripts/mpm_crash_tests/hdf5_crash_replay.py` still models a minor-2 stage with an
+  empty `ON_DOMAIN`. The kill tests cover the real writer; updating the replay model is a
+  follow-up.
+- The validator does not tie the presence of `gridvelForce` or the contact series to
+  `MODEL/PARTICLES@MODE`: mode decides only whether they *may* appear, not whether they must.

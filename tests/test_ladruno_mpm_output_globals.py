@@ -121,7 +121,7 @@ def _queries(ops, deck):
 
 
 def _state(ops):
-    return {f: _l(ops.mpm("particleData", f)) for f in ("x", "v", "sig")} | {
+    return {f: _l(ops.mpm("particleData", f)) for f in ("id", "x", "v", "sig")} | {
         "summary": _l(ops.mpm("info", "summary"))}
 
 
@@ -228,7 +228,10 @@ def test_g2_minor5_reads_through_the_particle_reader(runs, deck):
         for k in range(1, n):
             ids, x = r.particle_output(STAGE, "POSITION", k)
             assert np.array_equal(ids, ids0)
-            assert x.size == len(states[k - 1]["x"])
+            st = states[k - 1]
+            order = np.argsort(np.asarray(st["id"]))
+            want = np.asarray(st["x"]).reshape(-1, 2)[order]
+            assert x.tobytes() == want.tobytes(), k              # the committed positions
     finally:
         r.f.close()
 
@@ -321,6 +324,27 @@ def _nonfinite(f):
     ds[...] = a
 
 
+def _set_int_attr(path, name, value):
+    def fn(f):
+        f[f"{STAGE}/RESULTS/ON_DOMAIN/{path}"].attrs[name] = np.array([value], dtype="<i4")
+    return fn
+
+
+def _retype(name, dtype):
+    def fn(f):
+        g = f[f"{STAGE}/RESULTS/ON_DOMAIN/kineticEnergy"]
+        new = g[name][...].astype(dtype)
+        del g[name]
+        g.create_dataset(name, data=new)
+    return fn
+
+
+def _not_a_group(f):
+    od = f[f"{STAGE}/RESULTS/ON_DOMAIN"]
+    del od["maxSpeed"]
+    od.create_dataset("maxSpeed", data=np.zeros(3))
+
+
 def _unknown(f):
     f.copy(f[f"{STAGE}/RESULTS/ON_DOMAIN/maxSpeed"], f[f"{STAGE}/RESULTS/ON_DOMAIN"], "strainEnergy")
 
@@ -336,6 +360,17 @@ C2_GLOB_MUTANTS = {
     "non-finite": _nonfinite,
     "unknown series": _unknown,
     "partial contact set": lambda f: f[f"{STAGE}/RESULTS/ON_DOMAIN"].__delitem__("contactWork"),
+    "reduction not NONE": _set_attr("momentum", "PARTITION_REDUCTION", "SUM"),
+    "TYPE not 0": _set_int_attr("momentum", "TYPE", 1),
+    "DATA_TYPE wrong": _set_int_attr("momentum", "DATA_TYPE", 0),
+    "empty DISPLAY_NAME": _set_attr("momentum", "DISPLAY_NAME", ""),
+    "repeated label": _set_attr("momentum", "COMPONENTS", "Px,Px"),
+    "missing dataset": lambda f: f[f"{STAGE}/RESULTS/ON_DOMAIN/momentum"].__delitem__("TIME"),
+    "not a group": _not_a_group,
+    "DATA dtype": _retype("DATA", "<f4"),
+    "STEP dtype": _retype("STEP", "<i8"),
+    "TIME dtype": _retype("TIME", "<f4"),
+    "ID dtype": _retype("ID", "<i8"),
 }
 
 
@@ -377,3 +412,85 @@ def test_g5_units_warning_and_system(tmp_path, capfd):
         mp = f[f"{STAGE}/MODEL/PARTICLES"]
         assert (lf._attr(mp, "UNIT_LENGTH"), lf._attr(mp, "UNIT_FORCE"),
                 lf._attr(mp, "UNIT_TIME"), lf._attr(mp, "UNIT_SYSTEM")) == ("m", "kN", "s", "kN_m_s")
+
+
+# --------------------------------------------------------------------------- #
+#  Review round 1: two gridvels and the label fallback; the matrix-free stage   #
+#  rule; a row added after the stage opened                                    #
+# --------------------------------------------------------------------------- #
+def _two_gridvel_deck(ops, names):
+    _gridvel_deck(ops)                       # its gridvel is "footing"
+    h = 0.25
+    ops.mpm("gridvel", names[1], "box", 1.5, -h, 2.0 + h, 1.0e9, "v", 0.0, -h / 20.0,
+            "start", 0.0, "track", "y")
+    return ops
+
+
+@pytest.mark.parametrize("second,labels", [
+    ("edge", "footing.Fx,footing.Fy,edge.Fx,edge.Fy"),
+    ("a,b", "gridvel0.Fx,gridvel0.Fy,gridvel1.Fx,gridvel1.Fy"),
+])
+def test_two_gridvels_round_trip_and_labels(tmp_path, capfd, second, labels):
+    ops = _ops()
+    _two_gridvel_deck(ops, ("footing", second))
+    path = tmp_path / "two.ladruno"
+    ops.mpm("output", str(path), "-every", 1, "-fields", "POSITION")
+    rows = [[*_l(ops.mpm("condForce", "footing")), *_l(ops.mpm("condForce", second))]]
+    for _ in range(4):
+        assert int(ops.mpm("analyze", 1, 1.0)) == 0
+        rows.append([*_l(ops.mpm("condForce", "footing")), *_l(ops.mpm("condForce", second))])
+    ops.mpm("output", "-close")
+    assert lf.validate(str(path)) == []
+    with h5py.File(path, "r") as f:
+        g = f[f"{STAGE}/RESULTS/ON_DOMAIN/gridvelForce"]
+        assert lf._attr(g, "COMPONENTS") == labels
+        assert g["DATA"][:, 0, :].tobytes() == np.asarray(rows, dtype=np.float64).tobytes()
+    assert ("gridvel<i>" in capfd.readouterr().err) == ("," in second)
+
+
+def test_matrix_free_opens_output0_and_a_stage_per_epoch(tmp_path):
+    """The matrix-free path opens a stage as the others do: output 0 before the first step,
+    and a new stage (PARTICLE_EPOCH + 1) after `mpm reset`."""
+    ops = _ops()
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    ops.nDMaterial("ElasticIsotropic", 1, 1.0e5, 0.3)
+    h = 0.25
+    ops.mpm("grid", 309, "-origin", 0.0, -2.0, "-h", h, "-cells", 8, 12, "-basis", "gimp")
+    ops.mpm("units", "m", "kN", "s", "-system", "kN_m_s")
+    ops.mpm("body", 1, "box", 0.0, -2.0, 2.0, 0.0, "-ppc", 2, "-mat", 1, "-rho", 2.0)
+    ops.mpm("fix", "xmin", "x")
+    ops.mpm("fix", "xmax", "x")
+    ops.mpm("fix", "ymin", "xy")
+    ops.mpm("gridvel", "footing", "box", -h, -h, 0.5, 1.0e9, "v", 0.0, -h / 10.0,
+            "start", 0.0, "track", "y")
+    ops.mpm("mode", "quasiStatic", "-matrixFree")
+    ops.mpm("solver", "matrixFree", "-tol", 1e-10)
+    path = tmp_path / "mf.ladruno"
+    ops.mpm("output", str(path), "-every", 1, "-fields", "POSITION")
+    f0 = [_l(ops.mpm("condForce", "footing"))]
+    ops.mpm("analyze", 2, 1.0)
+    ops.mpm("reset")
+    ops.mpm("analyze", 2, 1.0)
+    ops.mpm("output", "-close")
+    assert lf.validate(str(path)) == []
+    with h5py.File(path, "r") as f:
+        stages = sorted(k for k in f if k.startswith("MODEL_STAGE["))
+        assert len(stages) == 2, stages
+        for i, st in enumerate(stages):
+            assert int(lf._attr(f[st], "PARTICLE_EPOCH")) == i
+            assert f[f"{st}/RESULTS/ON_PARTICLES/STEP"].shape[0] == 3     # output 0 + 2 steps
+        assert f[f"{stages[0]}/RESULTS/ON_DOMAIN/gridvelForce/DATA"][0, 0].tolist() == f0[0]
+
+
+def test_a_row_added_after_the_stage_opened_warns_once(tmp_path, capfd):
+    ops = _ops()
+    _contact_deck(ops)
+    ops.mpm("contact", "-clear")
+    ops.mpm("output", str(tmp_path / "late.ladruno"), "-every", 1, "-fields", "POSITION")
+    ops.mpm("analyze", 2, 2.0e-4)
+    capfd.readouterr()
+    ops.mpm("contact", 1, 2, "-mu", 0.3)
+    ops.mpm("analyze", 3, 2.0e-4)
+    ops.mpm("output", "-close")
+    assert capfd.readouterr().err.count("added after this output stage opened") == 1

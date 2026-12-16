@@ -371,6 +371,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // WP-309: the ON_DOMAIN series the open output stage carries, fixed when it opened
   std::vector<std::string> outGridVels;    // gridvelForce: these gridvels, in this order
   bool                    outContact = false;   // contactCounts / Impulse / Work
+  bool                    outLateWarned = false;   // a row / gridvel added after the stage opened
 
   bool                    aborted;         // a commit refusal aborted the run (W17); `mpm reset` clears it
 

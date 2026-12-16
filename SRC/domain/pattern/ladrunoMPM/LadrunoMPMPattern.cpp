@@ -1732,12 +1732,18 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
     snapshot = eng.P;
     haveSnapshot = true;
   }
-  if (writer != 0 && !writer->stageOpen()) {
+  // WP-309 (review): as the mode-F and mode-A paths do (232a §2.3, §2.8), a new stage at
+  // the first output and after `mpm reset` (a new epoch), with output 0 the state before
+  // this call's first step. This path used to open the stage with no output 0 and never
+  // after a reset, so post-reset outputs landed in the epoch-0 stage.
+  if (writer != 0 && writer->isConfigured() &&
+      (!writer->stageOpen() || writer->stageEpoch() != epoch)) {
     std::string err;
-    if (openOutputStage(err) < 0) {
+    if (openOutputStage(err) < 0 || writeOutputNow(err) < 0) {
       opserr << "ERROR mpm analyze -- particle output: " << err.c_str() << "\n";
       return -1;
     }
+    writer->flush();
   }
 
   const bool qs = (theMode == MODE_QUASISTATIC);
@@ -2222,10 +2228,12 @@ LadrunoMPMPattern::openOutputStage(std::string &err)
                            "mpm debug contact [9, 13]: kinetic energy the contact correction removes", 0});
     }
   }
+  outLateWarned = false;
   if (unitL == "unspecified" || unitF == "unspecified" || unitT == "unspecified")
     opserr << "WARNING mpm output -- no units declared, so the file says \"unspecified\" and a "
               "viewer cannot convert: call `mpm units <L> <F> <T> -system <id>` (e.g. `mpm units "
-              "m kN s -system kN_m_s`) before `mpm output`, or load a particle set that declares them\n";
+              "m kN s -system kN_m_s`) before the stage's first `mpm analyze`, or load a particle "
+              "set that declares them\n";
   for (const auto &kv : bodyNames) { m.bodyId.push_back(kv.first); m.bodyName.push_back(kv.second); }
   for (int q : idOrder) {
     m.id.push_back((long long)P.id[q]);
@@ -2269,7 +2277,16 @@ LadrunoMPMPattern::writeOutputNow(std::string &err)
       else if (f == "PORE_PRESSURE") r.push_back(q < (int)P.pw.size() ? P.pw[q] : 0.0);   // WP-232l
     }
   }
-  // WP-309: the stage's ON_DOMAIN series rows, in openOutputStage's order
+  // WP-309: the stage's ON_DOMAIN series rows, in openOutputStage's order. The series are
+  // fixed when the stage opens: a contact row or a gridvel added later is not recorded until
+  // the next stage, and that is said once rather than left silent.
+  if (!outLateWarned && ((theMode == MODE_EXPLICIT && !outContact && !eng.contact.empty()) ||
+                         (theMode != MODE_EXPLICIT && gridVels.size() > outGridVels.size()))) {
+    outLateWarned = true;
+    opserr << "WARNING mpm output -- a contact row or gridvel was added after this output stage "
+              "opened, so its global series (contact tallies / gridvelForce) is not in the file "
+              "until the next stage (`mpm reset` or a new `mpm output`)\n";
+  }
   std::vector<std::vector<double> > grows;
   {
     std::vector<double> sm;

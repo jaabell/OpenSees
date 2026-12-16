@@ -1003,6 +1003,9 @@ ParticleWriter::writeOutput(int step, double time, const std::vector<long long> 
   for (size_t k = 0; k < grows.size(); k++)
     if (grows[k].size() != (size_t)impl->gncomp[k]) { err = "global series row mismatch"; return -1; }
   const hsize_t n = (hsize_t)ids.size();
+  // every size check before the first append, so a refused output writes no row at all
+  for (size_t k = 0; k < rows.size(); k++)
+    if (rows[k].size() != n * (hsize_t)impl->ncomp[k]) { err = "field rows mismatch"; return -1; }
   // append order (232a §2.5): DATA (WP-309: the ON_DOMAIN series rows first), ID, STEP
   // and TIME, OFFSETS last -- the barrier below covers the series rows too
   for (size_t k = 0; k < grows.size(); k++) {

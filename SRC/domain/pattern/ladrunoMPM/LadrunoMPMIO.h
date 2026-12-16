@@ -31,9 +31,10 @@
 //     problem is reported with its rule code (C1-...), as the executable spec
 //     tests/mpm_contracts.py::validate_particle_set does.
 //   * ParticleWriter   — Contract 2, the particle group of a `.ladruno` file
-//     (FORMAT_VERSION 1, FORMAT_MINOR_VERSION 2), driven by `mpm output`. Its
-//     stages are particle-only, written exactly as LadrunoRecorder writes an
-//     empty stage plus MODEL/PARTICLES and RESULTS/ON_PARTICLES. Checked by
+//     (FORMAT_VERSION 1, FORMAT_MINOR_VERSION 5 since WP-309), driven by `mpm
+//     output`. Its stages are particle-only, written exactly as LadrunoRecorder
+//     writes an empty stage plus MODEL/PARTICLES and RESULTS/ON_PARTICLES, and
+//     (WP-309) the global series in RESULTS/ON_DOMAIN (232a §2.5a). Checked by
 //     Ladruno_scripts/ladruno_recorder_tests/ladruno_format.py::validate.
 //
 // Both need HDF5 (`_HDF5`, the LadrunoRecorder build condition); without it

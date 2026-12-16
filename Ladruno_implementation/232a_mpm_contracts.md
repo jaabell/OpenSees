@@ -309,7 +309,8 @@ unchanged. Minor 2 adds `MODEL/PARTICLES` and `RESULTS/ON_PARTICLES` to a `MODEL
 
 As schema §2, with these values:
 
-- `FORMAT_VERSION = 1` and `FORMAT_MINOR_VERSION = 2`.
+- `FORMAT_VERSION = 1` and `FORMAT_MINOR_VERSION = 2`; `5` since WP-309, when the particle stage
+  carries global series (§2.5a).
 - `SPATIAL_DIM = 2 | 3` (C2-NDM), equal to the particle set's `NDM`, and to the nodes' dimension when
   the file also holds FE output.
 - `PARTITIONED = 0`. The v1 driver is serial, so a file with particles that is one part of a
@@ -350,7 +351,8 @@ mode (§2.5). Readers therefore need **HDF5 ≥ 1.10** (h5py built against 1.10 
   - the stage attribute `EMPTY_PARTITION = 1`;
   - `MODEL/NODES/ID` as int32 `[0 × 1]` and `MODEL/NODES/COORDINATES` as float64 `[0 × ndm]`;
   - an empty `MODEL/ELEMENTS`;
-  - empty `RESULTS/ON_NODES`, `ON_ELEMENTS`, `ON_DOMAIN` and `ON_REGIONS`.
+  - empty `RESULTS/ON_NODES`, `ON_ELEMENTS`, `ON_DOMAIN` and `ON_REGIONS`; at minor `>= 5`,
+    `ON_DOMAIN` holds the stage's global series instead (§2.5a).
 
   Today's apeGmsh readers skip such a stage as empty. A stage that has FE nodes must not set
   `EMPTY_PARTITION`.
@@ -616,7 +618,7 @@ NaN where a particle is absent, is a reader convenience, not the stored layout.
 
 - **Layout: the recorder's `ON_DOMAIN` group** (schema §7.0 / §7.1, the layout of AEM minor 4's
   `ON_DOMAIN/energyBalance`). Each series `<name>/` has the attrs `DISPLAY_NAME`, `COMPONENTS`,
-  `DIMENSION` (absent ≡ `""`), `DESCRIPTION`, `TYPE = 0`, `DATA_TYPE` and
+  `DIMENSION` (absent ≡ `""`), `DESCRIPTION` (absent ≡ `""`), `TYPE = 0`, `DATA_TYPE` and
   `PARTITION_REDUCTION = "NONE"`; `ID` int32 `[1 × 1] = [[0]]`; `DATA` float64
   `[T × 1 × nComp]`; `STEP` int32 `[T]` and `TIME` float64 `[T]`, equal to `ON_PARTICLES`'s.
 - **The catalogue**, each one equal to an engine query at the output:
@@ -636,6 +638,11 @@ NaN where a particle is absent, is a reader convenience, not the stored layout.
 - **Append order and crash rule.** The series rows are appended first in an output, with the
   field `DATA` rows (§2.5 step 1), so the write barrier and the `OFFSETS` commit cover them. A
   reader takes the first `T'` rows of each series; rows beyond `T'` belong to the torn output.
+  Crash-rule step 4 also bounds `T'` by each series' `DATA`, `STEP` and `TIME` length (never
+  lower in a file the fork wrote; reference `tests/mpm_contracts.py::committed_outputs`, step 4b,
+  and the kill tests in `tests/test_ladruno_mpm_contracts_io.py`).
+- **Fixed per stage.** The series are chosen when the stage opens. A contact row or gridvel
+  added later is not recorded until the next stage, and `mpm output` warns once.
 - **C2-GLOB** (`ladruno_format._validate_particle_globals`): the three summary series are
   required; the contact series come together; in a particle-only stage every `ON_DOMAIN` member
   is in the catalogue; attrs, dtypes, shapes, `ID = [[0]]`, finite `DATA`, and `STEP` / `TIME`

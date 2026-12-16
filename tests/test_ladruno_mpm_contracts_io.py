@@ -505,6 +505,14 @@ def test_a_killed_run_leaves_a_readable_file(tmp_path, wait):
             assert np.array_equal(ids[offs[k]:offs[k + 1]], S["ID"]), (k, T)
             assert np.all(vol[offs[k]:offs[k + 1]] > 0.0), (k, T)   # fill would be 0
         assert np.all(np.diff(steps) > 0)
+        # WP-309 (232a §2.5a): every global series holds the counted outputs, rows on disk
+        od = f["MODEL_STAGE[0]/RESULTS/ON_DOMAIN"]
+        assert {"kineticEnergy", "momentum", "maxSpeed"} <= set(od), list(od)
+        for name in od:
+            g = od[name]
+            assert g["DATA"].shape[0] >= T and g["STEP"].shape[0] >= T, (name, T)
+            assert np.array_equal(g["STEP"][:T], steps), name
+            assert np.all(np.isfinite(g["DATA"][:T])), name
 
 
 def test_a_killed_file_needs_the_swmr_read_open(tmp_path):
