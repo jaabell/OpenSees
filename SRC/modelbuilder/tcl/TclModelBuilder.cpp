@@ -3936,7 +3936,11 @@ TclCommand_addImposedMotionSP(ClientData clientData,
     opserr << nodeId << " " << dofId++ << " " << gMotionID << endln;
     return TCL_ERROR;
   }
-  if (thePattern->addSP_Constraint(theSP) == false) {
+  // Ladruno: add through the Domain, not the pattern, so domainChange() is
+  // flagged and the constraint handler is re-run. The pattern is already in
+  // the domain when its { } body runs, so Domain::addLoadPattern saw no SPs;
+  // a direct pattern add left the dof free when an analysis already existed.
+  if (theTclDomain->addSP_Constraint(theSP, loadPatternTag) == false) {
     opserr << "WARNING could not add SP_Constraint to pattern ";
     printCommand(argc, argv);
     delete theSP;

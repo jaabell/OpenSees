@@ -186,6 +186,17 @@ bodies are seen whole).
                 kernel (#1101). Append `*cxx_runtime_flags()` to the compile
                 command. Comments and docstrings are ignored; no waiver.
 
+  imposed-motion-domain-add  (no alias) The `imposedMotion` command
+                (classic Tcl `TclCommand_addImposedMotionSP`, interpreter
+                `OPS_ImposedMotionSP`) adding its SP straight to the pattern
+                (`thePattern->addSP_Constraint(theSP)`). The `pattern` command
+                adds the pattern to the domain BEFORE its body runs, so
+                Domain::addLoadPattern sees no SPs and flags no domainChange();
+                LoadPattern::addSP_Constraint flags nothing either, so a
+                pattern staged after `analyze` left the dof free and the node
+                never followed the ground motion. Add through
+                `Domain::addSP_Constraint(sp, patternTag)`. No waiver.
+
   thread-static  (no alias; WP-239) A function-scope `static` in a MATERIAL
                 class that opts into the WP-107/WP-192 threaded element loops
                 (a `ladrunoThreadSafeUpdate`/`ladrunoThreadSafeForm` definition
@@ -1587,6 +1598,51 @@ THREAD_SKIP = re.compile(r"(?:^|::)(?:OPS_\w*|sendSelf|recvSelf|setResponse|getR
 THREAD_STATIC = re.compile(r"^static\b(?!\s+(?:const|constexpr)\b)(?!\s+std::(?:atomic|mutex|once_flag)\b)")
 
 
+IMPOSED_MOTION_SITES = (
+    ("SRC/modelbuilder/tcl/TclModelBuilder.cpp", "TclCommand_addImposedMotionSP"),
+    ("SRC/interpreter/OpenSeesPatternCommands.cpp", "OPS_ImposedMotionSP"),
+)
+PATTERN_DIRECT_SP = re.compile(r"\b\w+\s*->\s*addSP_Constraint\s*\(\s*\w+\s*\)")
+
+
+def check_imposed_motion_domain_add(root, rel):
+    """imposed-motion-domain-add: `imposedMotion` must add its ImposedMotionSP through
+    `Domain::addSP_Constraint(sp, patternTag)`, which calls domainChange(). The one-argument
+    `thePattern->addSP_Constraint(theSP)` flags nothing, and the pattern is already in the domain
+    when its body runs, so after an `analyze` the constraint handler never re-ran and the dof
+    stayed free."""
+    findings = []
+    for f, fn in IMPOSED_MOTION_SITES:
+        path = root / f
+        if not path.is_file():
+            continue
+        text = "\n".join(clean(path.read_text(encoding="utf-8", errors="replace")))
+        body_open = None
+        for m in re.finditer(r"\b" + fn + r"\s*\(", text):   # the definition, not a declaration
+            close = _balanced_end(text, m.end() - 1)
+            rest = text[close + 1:].lstrip() if close >= 0 else ""
+            if rest.startswith("{"):
+                body_open = len(text) - len(rest)
+                break
+        if body_open is None:
+            findings.append(f"imposed-motion-domain-add {rel(path)}: `{fn}` definition not found; "
+                            "update the rule if the function was renamed")
+            continue
+        depth, body_close = 0, len(text)
+        for k in range(body_open, len(text)):      # brace match (`_balanced_end` is parens only)
+            depth += {"{": 1, "}": -1}.get(text[k], 0)
+            if depth == 0:
+                body_close = k
+                break
+        for d in PATTERN_DIRECT_SP.finditer(text, body_open, body_close):
+            line = text.count("\n", 0, d.start()) + 1
+            findings.append(
+                f"imposed-motion-domain-add {rel(path)}:{line}: `{fn}` adds its SP to the pattern "
+                "directly; use Domain::addSP_Constraint(sp, patternTag) so domainChange() is "
+                "flagged (else a pattern staged after `analyze` is never enforced)")
+    return findings
+
+
 def _opts_into_threads(cl):
     """True when cleaned lines define a ladrunoThreadSafeUpdate/Form whose body is not just `return false;`."""
     for f in functions(cl):
@@ -1843,6 +1899,10 @@ _RULE_LIST = [
     Rule("gxx-static", None, check_gxx_static, None, "tests",
          "a test that builds a g++ harness without `cxx_runtime_flags()` / `-static`: on Windows the "
          "exe loads Git for Windows' older libstdc++-6.dll and segfaults (WP-199, #1101)"),
+    Rule("imposed-motion-domain-add", None, check_imposed_motion_domain_add, None, "imposedMotion commands",
+         "`imposedMotion` adding its SP straight to the pattern instead of through "
+         "`Domain::addSP_Constraint(sp, patternTag)`: no domainChange(), so a pattern staged after "
+         "`analyze` was never enforced"),
     Rule("thread-static", None, check_thread_static, "thread-ok", "threaded materials",
          "a plain function-scope `static` in a material that opts into the WP-107/WP-192 threaded "
          "element loops: one object shared by every instance on every thread (WP-239)"),
