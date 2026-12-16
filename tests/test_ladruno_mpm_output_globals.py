@@ -308,8 +308,9 @@ def _set_attr(path, name, value):
 def _replace(name, data):
     def fn(f):
         g = f[f"{STAGE}/RESULTS/ON_DOMAIN/momentum"]
+        new = data(f, g)
         del g[name]
-        g.create_dataset(name, data=data(f, g))
+        g.create_dataset(name, data=new)
     return fn
 
 
