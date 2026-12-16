@@ -1260,7 +1260,10 @@ int OPS_ImposedMotionSP()
 	opserr << nodeId << " " << dofId++ << " " << gMotionID << endln;
 	return -1;
     }
-    if (thePattern->addSP_Constraint(theSP) == false) {
+    // Ladruno: add through the Domain, not the pattern, so domainChange() is
+    // flagged and the constraint handler is re-run (pattern already in the
+    // domain, so Domain::addLoadPattern saw no SPs and flagged nothing).
+    if (theDomain->addSP_Constraint(theSP, loadPatternTag) == false) {
 	opserr << "WARNING could not add SP_Constraint to pattern ";
 	delete theSP;
 	return -1;
