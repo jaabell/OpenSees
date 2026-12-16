@@ -283,7 +283,10 @@ material answers is named in a WARNING: `remove parameter <t>` and issue it agai
 (a mode-A step since the save, a host-only Domain) OpenSees rebuilds the whole Domain: the run
 equals `wipe` + restore, and recorders and Parameters must be re-issued as after `wipe`; that
 rebuild prints one `WARNING Domain::recvSelf` naming the Parameter tags and the recorder count it
-deletes (WP-306, #1301). `mpm reset` after a restore goes back to the state at
+deletes (WP-306, #1301). The warning is worded for any OpenSees deck; in an MPM deck, read a
+Parameter in it as possibly a soil stage switch (`parameter <t> loadPattern <host> stage …`):
+until you issue it again, the next `updateParameter` on that tag errors and the stage stays
+where the save left it. `mpm reset` after a restore goes back to the state at
 the first `mpm analyze`; the Domain clock is yours (`setTime 0` to rerun the same epoch). Spec:
 `tests/mpm_interface.md` §6.9.
 
