@@ -431,31 +431,39 @@ def test_mode_f_portal_frame_sudden_column_removal_collapse():
     assert checkpoints[-1] == total_steps
     assert abs(float(golden["dt"]) - dt) < 1e-12
 
+    # Per-checkpoint cross-platform displacement/rotation bands (~2x measured
+    # Ubuntu 24.04 GCC/glibc drift vs the Windows MSVC/libmmt golden):
+    #   cp 0 (10,666 steps), cp 1 (21,333 steps): measured <1e-10 (pre-impact)
+    #   cp 2 (31,999 steps, run 49475397306): measured max |du|=0.000377 m, max |dth|=0.001994 rad
+    #   cp 3 (42,666 steps, run 49504491599): measured max |du|=0.030994 m, max |dth|=0.062567 rad
+    linux_post_impact_bands = {
+        2: (1.0e-3, 4.5e-3),
+        3: (6.5e-2, 1.3e-1),
+    }
+
     done = 0
     for idx, cp in enumerate(checkpoints):
         assert ops.aem("analyze", cp - done, dt) == 0
         done = cp
         disp_cur = np.asarray(ops.aem("blockData", "disp"), dtype=float)
         vel_cur = np.asarray(ops.aem("blockData", "vel"), dtype=float)
-        # Golden snapshot was recorded on Windows MSVC/libmmt. Pre-impact
-        # checkpoints (0, 1: 21,333 steps) agree across MSVC and Linux GCC/glibc
-        # to <1e-10; post-impact chaotic multi-block collisions (checkpoints 2, 3)
-        # can shift a crack/contact threshold by 1 step (~2e-3 rad / ~5e-5 m).
-        # ci-coverage: local-only Windows MSVC/libmmt 1e-10 post-impact drift check runs locally; Ubuntu PR CI runs pre-impact 1e-10 and post-impact cross-platform checks.
+        # ci-coverage: local-only Windows MSVC/libmmt 1e-10 post-impact drift check runs locally; Ubuntu PR CI runs pre-impact 1e-10 and per-checkpoint ~2x measured post-impact bands.
         strict = sys.platform == "win32" or idx < 2
         if strict:
             assert np.allclose(disp_cur, golden["disps"][idx], atol=1e-10, rtol=1e-10)
             assert np.allclose(vel_cur, golden["vels"][idx], atol=1e-9, rtol=1e-9)
             assert int(ops.aem("info", "peakContacts")) == int(golden["peak_contacts"][idx])
         else:
-            # Post-impact displacements stay tightly bounded (~2e-3 m/rad at cp 2,
-            # up to ~0.03 m / ~0.06 rad sliding/rotation on tumbling debris by cp 3
-            # at step 42,666); instantaneous mid-collision bounce velocities shift
-            # with a sub-ms impact phase offset across MSVC/libmmt vs GCC/glibc, so
-            # cross-platform velocity is checked pre-impact (idx < 2) while physical
-            # invariants (SAT overlap, energy balance, resting height, reset
-            # determinism) gate the post-impact state strictly on every platform.
-            assert np.allclose(disp_cur, golden["disps"][idx], atol=0.10, rtol=0.05)
+            u_atol, th_atol = linux_post_impact_bands[idx]
+            cur_2d = disp_cur.reshape(-1, 3)
+            ref_2d = golden["disps"][idx].reshape(-1, 3)
+            assert np.allclose(cur_2d[:, :2], ref_2d[:, :2], atol=u_atol, rtol=0.0)
+            assert np.allclose(cur_2d[:, 2], ref_2d[:, 2], atol=th_atol, rtol=0.0)
+            # Instantaneous mid-collision bounce velocities shift with a sub-ms
+            # impact phase offset across MSVC/libmmt vs GCC/glibc, so cross-platform
+            # velocity is checked pre-impact (idx < 2) while physical invariants
+            # (SAT overlap, energy balance, resting height, reset determinism)
+            # gate the post-impact state strictly on every platform.
             assert abs(int(ops.aem("info", "peakContacts")) - int(golden["peak_contacts"][idx])) <= 2
         assert int(ops.aem("info", "numSeparated")) == int(golden["num_separated"][idx])
 
