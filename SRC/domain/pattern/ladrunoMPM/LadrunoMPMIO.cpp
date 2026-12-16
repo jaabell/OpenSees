@@ -579,6 +579,8 @@ struct ParticleWriter::Impl {
   hid_t dsStep = -1, dsTime = -1, dsOff = -1, dsId = -1;
   std::vector<hid_t> dsData;
   std::vector<int> ncomp;
+  std::vector<hid_t> dsGData, dsGStep, dsGTime;   // WP-309: ON_DOMAIN series
+  std::vector<int> gncomp;
   long long S = 0;
   int T = 0;
 
@@ -586,9 +588,13 @@ struct ParticleWriter::Impl {
   {
     for (hid_t d : {dsStep, dsTime, dsOff, dsId}) if (d >= 0) H5Dclose(d);
     for (hid_t d : dsData) if (d >= 0) H5Dclose(d);
+    for (const std::vector<hid_t> *v : {&dsGData, &dsGStep, &dsGTime})
+      for (hid_t d : *v) if (d >= 0) H5Dclose(d);
     dsStep = dsTime = dsOff = dsId = -1;
     dsData.clear();
     ncomp.clear();
+    dsGData.clear(); dsGStep.clear(); dsGTime.clear();
+    gncomp.clear();
     stage = false;
     S = 0;
     T = 0;
@@ -750,12 +756,14 @@ createFile(ParticleWriter::Impl *impl, std::string &err)
            << "': a reader with HDF5 file locking on that opens the file while it is "
               "written is not refused (232a section 2.5)\n";
   }
-  // INFO, as LadrunoRecorder::initialize writes it, with minor 2: this file
-  // carries particles (232a §2.1, ruling 1: only a file with particles is 2).
+  // INFO, as LadrunoRecorder::initialize writes it, with minor 5: this file
+  // carries particles (232a §2.1, ruling 1: only a file with particles is >= 2) and,
+  // WP-309, the particle stage's ON_DOMAIN global series (minor 5; minors are cumulative
+  // feature flags, 232a §2.1).
   hid_t info = H5Gcreate2(impl->file, "INFO", H5P_DEFAULT, impl->gplist, H5P_DEFAULT);
   h5w::attribute::write(info, "GENERATOR", std::string("Ladruno"));
   h5w::attribute::write(info, "FORMAT_VERSION", (int)1);
-  h5w::attribute::write(info, "FORMAT_MINOR_VERSION", (int)2);
+  h5w::attribute::write(info, "FORMAT_MINOR_VERSION", (int)5);
   h5w::attribute::write(info, "SOLVER_NAME", std::string("OpenSees"));
   std::vector<int> sv = {3, 5, 1};
   h5w::attribute::write(info, "SOLVER_VERSION", sv);
@@ -820,8 +828,12 @@ ParticleWriter::openStage(const StageMeta &m, int step, double time, std::string
   h5w::attribute::write(st, "KIND", std::string(m.mode == "quasi-static" ? "static" : "transient"));
   hid_t model = H5Gcreate2(st, "MODEL", H5P_DEFAULT, impl->gplist, H5P_DEFAULT);
   hid_t res = H5Gcreate2(st, "RESULTS", H5P_DEFAULT, impl->gplist, H5P_DEFAULT);
-  for (const char *g : {"ON_NODES", "ON_ELEMENTS", "ON_DOMAIN", "ON_REGIONS"})
-    H5Gclose(H5Gcreate2(res, g, H5P_DEFAULT, impl->gplist, H5P_DEFAULT));
+  hid_t onDomain = -1;
+  for (const char *g : {"ON_NODES", "ON_ELEMENTS", "ON_DOMAIN", "ON_REGIONS"}) {
+    hid_t h = H5Gcreate2(res, g, H5P_DEFAULT, impl->gplist, H5P_DEFAULT);
+    if (std::string(g) == "ON_DOMAIN") onDomain = h;
+    else H5Gclose(h);
+  }
   // ... and its empty-partition branch (writeModelNodes, WP-165 MP-8)
   h5w::attribute::write(st, "EMPTY_PARTITION", (int)1);
   hid_t nodes = H5Gcreate2(model, "NODES", H5P_DEFAULT, impl->gplist, H5P_DEFAULT);
@@ -929,11 +941,38 @@ ParticleWriter::openStage(const StageMeta &m, int step, double time, std::string
     H5Gclose(fg);
   }
   H5Gclose(op);
+
+  // ---- RESULTS/ON_DOMAIN global series (WP-309) ------------------------------------
+  // The recorder's result group and time-series helpers (Ladruno_Hdf5.h), the layout of
+  // its ON_DOMAIN/energyBalance: ID [[0]], DATA [T x 1 x nComp] unfiltered (a slab is a
+  // few doubles; an unfiltered chunk is rewritten in place, so earlier rows stay valid
+  // under SWMR), STEP and TIME uncompressed as ON_PARTICLES's are.
+  bool globOk = onDomain >= 0;
+  for (const GlobalSeries &gs : m.globals) {
+    int gc = 1;
+    for (char c : gs.components) if (c == ',') gc++;
+    hid_t gg = h5w::group::createResultGroup(onDomain, impl->gplist, gs.name, gs.display,
+                                             gs.components, gc, gs.dimension, gs.description,
+                                             0, gs.dataType);
+    if (gg < 0) { globOk = false; break; }
+    h5w::attribute::write(gg, "PARTITION_REDUCTION", std::string("NONE"));
+    const int domainId = 0;
+    hid_t gid = h5w::dataset::createAndWritei2(gg, "ID", &domainId, 1, 1);
+    globOk = globOk && gid >= 0;
+    if (gid >= 0) H5Dclose(gid);
+    impl->dsGData.push_back(h5w::dataset::createTimeSeries3dOpen(gg, "DATA", 1, (hsize_t)gc, H5T_IEEE_F64LE, 0));
+    impl->dsGStep.push_back(h5w::dataset::createTimeAxis1d(gg, "STEP", H5T_STD_I32LE));
+    impl->dsGTime.push_back(h5w::dataset::createTimeAxis1d(gg, "TIME", H5T_IEEE_F64LE));
+    impl->gncomp.push_back(gc);
+    globOk = globOk && impl->dsGData.back() >= 0 && impl->dsGStep.back() >= 0 && impl->dsGTime.back() >= 0;
+    H5Gclose(gg);
+  }
+  if (onDomain >= 0) H5Gclose(onDomain);
   H5Gclose(res);
   H5Gclose(model);
   H5Gclose(st);
-  if (!regOk || !offOk) {
-    err = "cannot write the particle registry or OFFSETS of " + sname;
+  if (!regOk || !offOk || !globOk) {
+    err = "cannot write the particle registry, OFFSETS or ON_DOMAIN series of " + sname;
     impl->closeStage();
     return -1;
   }
@@ -955,12 +994,28 @@ ParticleWriter::openStage(const StageMeta &m, int step, double time, std::string
 
 int
 ParticleWriter::writeOutput(int step, double time, const std::vector<long long> &ids,
-                            const std::vector<std::vector<double> > &rows, std::string &err)
+                            const std::vector<std::vector<double> > &rows,
+                            const std::vector<std::vector<double> > &grows, std::string &err)
 {
   if (!impl->stage) { err = "no stage open"; return -1; }
   if (rows.size() != impl->dsData.size()) { err = "field count mismatch"; return -1; }
+  if (grows.size() != impl->dsGData.size()) { err = "global series count mismatch"; return -1; }
+  for (size_t k = 0; k < grows.size(); k++)
+    if (grows[k].size() != (size_t)impl->gncomp[k]) { err = "global series row mismatch"; return -1; }
   const hsize_t n = (hsize_t)ids.size();
-  // append order (232a §2.5): DATA, ID, STEP and TIME, OFFSETS last
+  // every size check before the first append, so a refused output writes no row at all
+  for (size_t k = 0; k < rows.size(); k++)
+    if (rows[k].size() != n * (hsize_t)impl->ncomp[k]) { err = "field rows mismatch"; return -1; }
+  // append order (232a §2.5): DATA (WP-309: the ON_DOMAIN series rows first), ID, STEP
+  // and TIME, OFFSETS last -- the barrier below covers the series rows too
+  for (size_t k = 0; k < grows.size(); k++) {
+    if (h5w::dataset::appendSlab3d(impl->dsGData[k], grows[k].data(), 1, (hsize_t)impl->gncomp[k]) < 0 ||
+        h5w::dataset::appendInt1d(impl->dsGStep[k], step) < 0 ||
+        h5w::dataset::appendDouble1d(impl->dsGTime[k], time) < 0) {
+      err = "cannot append an ON_DOMAIN series row";
+      return -1;
+    }
+  }
   for (size_t k = 0; k < rows.size(); k++) {
     if (rows[k].size() != n * (hsize_t)impl->ncomp[k]) { err = "field rows mismatch"; return -1; }
     if (h5w::dataset::appendRows(impl->dsData[k], H5T_NATIVE_DOUBLE, rows[k].data(), n,
@@ -1041,6 +1096,7 @@ int  ParticleWriter::open(const WriterConfig &, int, std::string &err)
 int  ParticleWriter::openStage(const StageMeta &, int, double, std::string &err)
 { err = "no HDF5"; return -1; }
 int  ParticleWriter::writeOutput(int, double, const std::vector<long long> &,
+                                 const std::vector<std::vector<double> > &,
                                  const std::vector<std::vector<double> > &, std::string &err)
 { err = "no HDF5"; return -1; }
 void ParticleWriter::flush(void) {}

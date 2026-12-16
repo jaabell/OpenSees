@@ -370,6 +370,17 @@ def committed_outputs(src, stage: str | None = None) -> int:
         raise TornStageError(f"{op.name}: OFFSETS decrease before the last entry")
     # step 4: every axis must hold the output
     n = min(n_step, n_time, offs.size - 1)
+    # step 4b (WP-309, 232a §2.5a): and every global series of the stage (minor >= 5), whose
+    # rows the writer appends before the OFFSETS commit; a series shorter than the committed
+    # outputs bounds them (never the case in a file the fork wrote)
+    od = op.parent.get("ON_DOMAIN")                 # ON_PARTICLES -> RESULTS
+    if od is not None:
+        for name in od:
+            g = od[name]
+            if isinstance(g, h5py.Group):
+                for k in ("DATA", "STEP", "TIME"):
+                    if k in g:
+                        n = min(n, g[k].shape[0])
     # step 5: the output's rows must exist in ID and in every field's DATA
     bound = op["ID"].shape[0]
     for name in op:

@@ -1735,12 +1735,18 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
     snapshot = eng.P;
     haveSnapshot = true;
   }
-  if (writer != 0 && !writer->stageOpen()) {
+  // WP-309 (review): as the mode-F and mode-A paths do (232a §2.3, §2.8), a new stage at
+  // the first output and after `mpm reset` (a new epoch), with output 0 the state before
+  // this call's first step. This path used to open the stage with no output 0 and never
+  // after a reset, so post-reset outputs landed in the epoch-0 stage.
+  if (writer != 0 && writer->isConfigured() &&
+      (!writer->stageOpen() || writer->stageEpoch() != epoch)) {
     std::string err;
-    if (openOutputStage(err) < 0) {
+    if (openOutputStage(err) < 0 || writeOutputNow(err) < 0) {
       opserr << "ERROR mpm analyze -- particle output: " << err.c_str() << "\n";
       return -1;
     }
+    writer->flush();
   }
 
   const bool qs = (theMode == MODE_QUASISTATIC);
@@ -2183,6 +2189,54 @@ LadrunoMPMPattern::openOutputStage(std::string &err)
     m.numCells[d] = eng.grid.n[d];
   }
   m.basis = ladruno_mpm::basisName(eng.par.basis);   // WP-232i: K3 / F1, Contract 2 amended
+  // WP-309: the stage's global series (RESULTS/ON_DOMAIN), what the engine already sums:
+  // `mpm info summary` always; `mpm condForce` per gridvel in mode A; the `mpm debug
+  // contact` tallies in mode F with contact rows. Fixed for the stage.
+  {
+    static const char *xyz[3] = {"x", "y", "z"};
+    std::string mom;
+    for (int d = 0; d < nd; d++) mom += std::string(d ? ",P" : "P") + xyz[d];
+    m.globals.push_back({"kineticEnergy", "Kinetic energy", "KE", "F*L", "", 0});
+    m.globals.push_back({"momentum", "Momentum", mom, "F*t", "", 1});
+    m.globals.push_back({"maxSpeed", "Maximum particle speed", "vmax", "L/t", "", 0});
+    outGridVels.clear();
+    if (theMode != MODE_EXPLICIT && !gridVels.empty()) {
+      std::set<std::string> seen;
+      bool byName = true;
+      for (const GridVel &g : gridVels) {
+        byName = byName && !g.name.empty() && g.name.find(',') == std::string::npos &&
+                 g.name.find_first_of(" \t") == std::string::npos && seen.insert(g.name).second;
+        outGridVels.push_back(g.name);
+      }
+      if (!byName)
+        opserr << "WARNING mpm output -- a gridvel name is empty, repeated or holds a comma or a "
+                  "space, so gridvelForce labels its components gridvel<i> (in `mpm gridvel` order)\n";
+      std::string comps;
+      for (size_t i = 0; i < gridVels.size(); i++) {
+        const std::string label = byName ? gridVels[i].name : "gridvel" + std::to_string(i);
+        for (int d = 0; d < nd; d++) comps += (comps.empty() ? "" : ",") + label + ".F" + xyz[d];
+      }
+      m.globals.push_back({"gridvelForce", "Gridvel reaction force", comps, "F",
+                           "mpm condForce per gridvel: the force the prescribed nodes take, at the "
+                           "last accepted step (0 before the first)", 1});
+    }
+    outContact = theMode == MODE_EXPLICIT && !eng.contact.empty();
+    if (outContact) {
+      m.globals.push_back({"contactCounts", "Contact counts",
+                           "nRows,accepted,nPair,nApproach,nStick,nZeroNormal,nRefused,nSteps,nApproach2,nGapOpen",
+                           "", "mpm debug contact [0-6, 10, 14, 15]: the last step attempt, nSteps cumulative", 0});
+      m.globals.push_back({"contactImpulse", "Contact impulse", "Jn,Jt,JnCum,JtCum", "F*t",
+                           "mpm debug contact [7, 8, 11, 12]", 0});
+      m.globals.push_back({"contactWork", "Contact work", "W,WCum", "F*L",
+                           "mpm debug contact [9, 13]: kinetic energy the contact correction removes", 0});
+    }
+  }
+  outLateWarned = false;
+  if (unitL == "unspecified" || unitF == "unspecified" || unitT == "unspecified")
+    opserr << "WARNING mpm output -- no units declared, so the file says \"unspecified\" and a "
+              "viewer cannot convert: call `mpm units <L> <F> <T> -system <id>` (e.g. `mpm units "
+              "m kN s -system kN_m_s`) before the stage's first `mpm analyze`, or load a particle "
+              "set that declares them\n";
   for (const auto &kv : bodyNames) { m.bodyId.push_back(kv.first); m.bodyName.push_back(kv.second); }
   for (int q : idOrder) {
     m.id.push_back((long long)P.id[q]);
@@ -2226,7 +2280,45 @@ LadrunoMPMPattern::writeOutputNow(std::string &err)
       else if (f == "PORE_PRESSURE") r.push_back(q < (int)P.pw.size() ? P.pw[q] : 0.0);   // WP-232l
     }
   }
-  if (writer->writeOutput(dom->getCommitTag(), dom->getCurrentTime(), ids, rows, err) < 0) return -1;
+  // WP-309: the stage's ON_DOMAIN series rows, in openOutputStage's order. The series are
+  // fixed when the stage opens: a contact row or a gridvel added later is not recorded until
+  // the next stage, and that is said once rather than left silent.
+  if (!outLateWarned && ((theMode == MODE_EXPLICIT && !outContact && !eng.contact.empty()) ||
+                         (theMode != MODE_EXPLICIT && gridVels.size() > outGridVels.size()))) {
+    outLateWarned = true;
+    opserr << "WARNING mpm output -- a contact row or gridvel was added after this output stage "
+              "opened, so its global series (contact tallies / gridvelForce) is not in the file "
+              "until the next stage (`mpm reset` or a new `mpm output`)\n";
+  }
+  std::vector<std::vector<double> > grows;
+  {
+    std::vector<double> sm;
+    ladruno_mpm::summary(P, nd, sm);              // [m, P(nd), vmax, KE]: `mpm info summary`
+    grows.push_back({sm[nd + 2]});
+    grows.push_back(std::vector<double>(sm.begin() + 1, sm.begin() + 1 + nd));
+    grows.push_back({sm[nd + 1]});
+    if (!outGridVels.empty()) {
+      std::vector<double> gf;
+      for (const std::string &name : outGridVels) {
+        std::vector<double> f;
+        std::string e2;
+        if (condForce(name, f, e2) < 0 || (int)f.size() != nd) {
+          err = "gridvelForce: " + (e2.empty() ? "gridvel '" + name + "' has no force" : e2);
+          return -1;
+        }
+        gf.insert(gf.end(), f.begin(), f.end());
+      }
+      grows.push_back(gf);
+    }
+    if (outContact) {
+      std::vector<double> t;
+      eng.contactQuery(t);                         // the 16 values of `mpm debug contact`
+      grows.push_back({t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[10], t[14], t[15]});
+      grows.push_back({t[7], t[8], t[11], t[12]});
+      grows.push_back({t[9], t[13]});
+    }
+  }
+  if (writer->writeOutput(dom->getCommitTag(), dom->getCurrentTime(), ids, rows, grows, err) < 0) return -1;
   stepsSinceOutput = 0;
   if (cfg.dtOut > 0.0) {
     const double t = dom->getCurrentTime();

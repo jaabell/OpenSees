@@ -869,6 +869,28 @@ struct Particles {
   }
 };
 
+// [total mass, momentum (ndm), max |v|, kinetic energy] of the committed state: `mpm info
+// summary`, and (WP-309) the `.ladruno` ON_DOMAIN series kineticEnergy / momentum / maxSpeed,
+// one function so the two are bit-equal.
+inline void summary(const Particles &P, int nd, std::vector<double> &out)
+{
+  double mt = 0.0, mom[3] = {0, 0, 0}, vmax = 0.0, ke = 0.0;
+  for (int p = 0; p < P.size(); p++) {
+    double v2 = 0.0;
+    for (int d = 0; d < nd; d++) {
+      mom[d] += P.m[p] * P.v[nd * p + d];
+      v2 += P.v[nd * p + d] * P.v[nd * p + d];
+    }
+    mt += P.m[p];
+    ke += 0.5 * P.m[p] * v2;
+    vmax = std::max(vmax, std::sqrt(v2));
+  }
+  out.assign(1, mt);
+  for (int d = 0; d < nd; d++) out.push_back(mom[d]);
+  out.push_back(vmax);
+  out.push_back(ke);
+}
+
 // --------------------------------------------------------------------------- //
 //  The engine                                                                  //
 // --------------------------------------------------------------------------- //

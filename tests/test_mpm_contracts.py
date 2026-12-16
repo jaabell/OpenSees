@@ -594,6 +594,7 @@ def _same_epoch_reuse(h):
 
 C2_CASES = {
     "minor 1": (dict(minor=1), "C2-MINOR"),
+    "minor 5 without its ON_DOMAIN series": (dict(minor=5), "C2-GLOB"),   # WP-309 (232a §2.5a)
     "partitioned": (_h5(_partitioned), "C2-PART"),
     "SPATIAL_DIM 1": (_h5(_setattr("INFO", "SPATIAL_DIM", np.array([1], dtype="<i4"))),
                       "C2-NDM"),
