@@ -2535,6 +2535,8 @@ features:
       - SRC/element/ladrunoAEM/LadrunoAEMKernel2D.h
       - SRC/element/ladrunoAEM/OPS_LadrunoAEMInterface2D.cpp
       - SRC/element/CMakeLists.txt
+      - SRC/recorder/Ladruno_AEMResults.h
+      - SRC/recorder/Ladruno_AEMResults.cpp
       - SRC/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp
     dispatch: {tcl: true, functionMap: true}
     status: active
@@ -2564,6 +2566,8 @@ features:
       - SRC/element/ladrunoAEM/LadrunoAEMKernel3D.h
       - SRC/element/ladrunoAEM/OPS_LadrunoAEMInterface3D.cpp
       - SRC/element/CMakeLists.txt
+      - SRC/recorder/Ladruno_AEMResults.h
+      - SRC/recorder/Ladruno_AEMResults.cpp
       - SRC/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp
     dispatch: {tcl: true, functionMap: true}
     status: active
