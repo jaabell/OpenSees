@@ -4111,10 +4111,15 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     // and neither is in a database (Parameter::sendSelf is a no-op; recorders are never sent).
     // Say so once, naming what is about to go, instead of dropping it silently -- an MPM soil
     // stage switch is a Parameter. Print only; nothing else changes. Mutant RSTSILENT skips it.
+    // removeRecorder() nulls a slot without shrinking numRecorders: count the live ones.
+    int liveRecorders = 0;
+    for (int r = 0; r < numRecorders; r++)
+      if (theRecorders[r] != 0) liveRecorders++;
     if (theChannel.isDatastore() == 1 && LADRUNO_MUTATE_MPM != LADRUNO_MUT_RSTSILENT &&
-        (this->getNumParameters() > 0 || numRecorders > 0)) {
+        (this->getNumParameters() > 0 || liveRecorders > 0)) {
       opserr << "WARNING Domain::recvSelf -- this restore rebuilds the Domain as `wipe` does (the"
-                " model changed since the save, or another `database` was opened): it deletes "
+                " Domain differs from the saved one: the model changed since the save, another"
+                " `database` was opened, or this is the first restore in this process): it deletes "
              << this->getNumParameters() << " Parameter(s)";
       if (this->getNumParameters() > 0) {
         opserr << " (tags";
@@ -4124,7 +4129,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
           opserr << " " << theParam->getTag();
         opserr << ")";
       }
-      opserr << " and " << numRecorders << " recorder(s). Parameters and recorders are not in a"
+      opserr << " and " << liveRecorders << " recorder(s). Parameters and recorders are not in a"
                 " database: re-issue them after the restore (an MPM soil stage switch is a"
                 " Parameter, #1301)\n";
     }

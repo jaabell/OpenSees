@@ -703,13 +703,18 @@ LadrunoMPMPattern::GridVel::presentAt(double t) const
 }
 
 // WP-306 (#1128): `track` or `translate` with neither `profile` nor `start` (the absent start is
-// cmdGridVel's sentinel -1e300). An affine box ignores start (its v is L (x - ref)), so it is
-// never startless. Mutant GVSTARTLESS (code 11) makes it false, so both refusals go quiet.
+// cmdGridVel's sentinel -1e300), on an axis that actually moves: the axis component is prescribed
+// (not `free`) and non-zero. A box whose moving component is 0 or free never moves (0 x 1e300 =
+// 0), so it was exact before and stays accepted. An affine box ignores start (its v is
+// L (x - ref)), so it is never startless. Mutant GVSTARTLESS (code 11) makes it false, so both
+// refusals go quiet.
 bool
 LadrunoMPMPattern::GridVel::startless() const
 {
   if (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_GV_STARTLESS) return false;   // WP-306 (#1128) H5
-  return (track >= 0 || translate >= 0) && !profiled && !affine && start <= -1e299;
+  const int axis = (track >= 0) ? track : translate;
+  if (axis < 0 || axis > 2 || profiled || affine || start > -1e299) return false;
+  return !(freeMask & (1u << axis)) && v[axis] != 0.0;
 }
 
 // WP-306 (#1128): only a restored record can hold a startless gridvel (addGridVel refuses one),

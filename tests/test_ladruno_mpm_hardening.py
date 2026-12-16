@@ -90,12 +90,27 @@ def test_h2_startless_gridvel_refused(mode, kind, capfd):
 @pytest.mark.parametrize("mode", MODES)
 def test_h2c_controls_accepted(mode):
     """H2c: `translate` + `profile`, `track` + `start 0.0` and a fixed box with no `start` (no
-    `track`, no `translate`) are accepted as before."""
+    `track`, no `translate`) are accepted as before; so is a `track` box with no `start` whose
+    moving component is 0 (`track x`, v_x = 0) or free (`track y`, `v 0.0 free`): it never
+    moves (0 x 1e300 = 0), so it was exact before the refusal and is not startless."""
     ops = _ops()
     _block(ops, mode)
     ops.mpm("gridvel", "tp", *BOX, "profile", 0.1, 0.2, 1.0, "translate", "y")
     ops.mpm("gridvel", "ts", *BOX, "start", 0.0, "track", "y")
     ops.mpm("gridvel", "fx", *BOX)
+    ops.mpm("gridvel", "zx", *BOX, "track", "x")                     # v_x = 0: never moves
+    ops.mpm("gridvel", "fy", "box", -1.0, -3.0, 3.0, 3.0, "v", 0.0, "free", "track", "y")
+    ops.wipe()
+
+
+def test_h2_explicit_sentinel_start_refused():
+    """H2: an explicit `start -1e300` (the absent-start sentinel) is refused at `mpm gridvel`,
+    with the name left free; an explicit finite start such as -1e298 stays accepted."""
+    ops = _ops()
+    _block(ops, "F")
+    with pytest.raises(Exception):
+        ops.mpm("gridvel", "g", *BOX, "start", -1.0e300, "track", "y")
+    ops.mpm("gridvel", "g", *BOX, "start", -1.0e298, "track", "y")
     ops.wipe()
 
 

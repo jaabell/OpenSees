@@ -319,7 +319,8 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   Since WP-306 (#1301) that rebuild says so: on a datastore, when the Domain holds a Parameter or
   a recorder, `Domain::recvSelf` prints one `WARNING Domain::recvSelf -- this restore rebuilds
   the Domain as `wipe` does …` naming every Parameter tag and the recorder count it deletes
-  (an MPM soil stage switch is a Parameter). A `wipe` + restore, which has none left, and the
+  (an MPM soil stage switch is a Parameter); its count is of live recorders (`remove recorder`
+  empties a slot). A `wipe` + restore, which has none left, and the
   live-host path stay quiet. Nothing else changes.
   `mpm debug restoreProbe` returns [`recvSelf` calls on this host object, the own materials the
   last one released] (a test hook).
@@ -404,8 +405,10 @@ Domain `fix`, `sp` and load patterns never reach the grid (ADR §5.2 step 2).
 start time: `track <axis>` or `translate <axis>` takes `start <t0>` or `profile <t0> <Tr> <t1>`.
 Without either, the stored start is the absent sentinel −1e300, so the box would move by
 v × 1e300 and prescribe nothing; since WP-306 (#1128) `mpm gridvel` refuses that form, naming
-`start` and `profile`, and registers nothing (the name stays free). A fixed box (no `track`, no
-`translate`) without `start` is present from t = 0, as before.
+`start` and `profile`, and registers nothing (the name stays free). The refusal is for an axis
+that moves: a `track` / `translate` component that is `free` or 0 never moves (0 x 1e300 = 0) and
+is accepted without `start`, as is a fixed box (no `track`, no `translate`), present from t = 0.
+An explicit `start` must be a finite time above -1e299 (the sentinel itself is refused).
 
 ## 8. The incremental hypo-kernel entry
 

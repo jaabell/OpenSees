@@ -620,6 +620,10 @@ int cmdGridVel(LadrunoMPMPattern *h)
     const std::string opt = OPS_GetString();
     if (opt == "start") {
       if (!readDoubles(1, &start)) return fail(usage);
+      // WP-306 (#1128): an explicit start must be a time, not the absent-start sentinel
+      if (!std::isfinite(start) || start <= -1e299)
+        return fail("gridvel start must be a finite time (> -1e299; -1e300 is the absent-start"
+                    " sentinel)");
     } else if (opt == "track") {
       const std::string ax = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "";
       track = ax.empty() ? -1 : ax[0] - 'x';
