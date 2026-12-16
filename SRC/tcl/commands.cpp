@@ -813,6 +813,14 @@ ladrunoMPM(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
                                      pardisoMatType) < 0) ? TCL_ERROR : TCL_OK;   // Ladruno WP-232f / 232j
 }
 
+int OPS_LadrunoAEM(void);   // Ladruno AEM Mode-F (defined in ladrunoAEM/OPS_LadrunoAEM.cpp)
+static int
+ladrunoAEM(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)   // Ladruno AEM Mode-F
+{
+  OPS_ResetInputNoBuilder(clientData, interp, 1, argc, argv, &theDomain);   // Ladruno AEM Mode-F
+  return (OPS_LadrunoAEM() < 0) ? TCL_ERROR : TCL_OK;   // Ladruno AEM Mode-F
+}
+
 int
 getPID(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv);
 

@@ -1654,7 +1654,9 @@ namespace detail {
 					skip element classes that we don't want to record
 					*/
 					if (elem_type == ELE_TAG_Subdomain ||
-						elem_type == ELE_TAG_ASDEmbeddedNodeElement)
+						elem_type == ELE_TAG_ASDEmbeddedNodeElement ||
+						elem_type == ELE_TAG_LadrunoAEMInterface2D ||
+						elem_type == ELE_TAG_LadrunoAEMInterface3D)
 					{
 						continue;
 					}

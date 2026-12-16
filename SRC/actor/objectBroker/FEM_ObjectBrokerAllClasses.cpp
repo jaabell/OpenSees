@@ -508,6 +508,8 @@
 #include "ladrunoForceBeamColumn/LadrunoForceBeamColumn3d.h"	// N. Mora-Bowen (Ladruno)
 #include "ladrunoMPMPoint/LadrunoMPMPoint.h"	// Ladruno WP-232f: mode-A MPM particle element (restart)
 #include "ladrunoMembrane/LadrunoMembrane.h"	// N. Mora-Bowen (Ladruno) ADR 98
+#include "ladrunoAEM/LadrunoAEMInterface2D.h"	// N. Mora-Bowen (Ladruno) AEM Mode-A 2D interface
+#include "ladrunoAEM/LadrunoAEMInterface3D.h"	// N. Mora-Bowen (Ladruno) AEM Mode-A 3D SE(3) interface
 #include "joint/Joint2D.h"		// Arash
 #include "joint/Inno3DPnPJoint.h" // Cristian Miculas
 #include "twoNodeLink/TwoNodeLink.h"
@@ -786,6 +788,8 @@
 
 #include "ladrunoPorousOverlay/LadrunoPorousOverlay.h"	// N. Mora-Bowen (Ladruno) ADR 73
 #include "ladrunoMPM/LadrunoMPMPattern.h"	// Ladruno WP-232f: the MPM host (mode-A restart)
+#include "ladrunoAEM/LadrunoAEMPattern.h"	// N. Mora-Bowen (Ladruno) AEM Mode-F explicit host
+#include "ladrunoAEM/LadrunoAEMPattern3D.h"	// N. Mora-Bowen (Ladruno) AEM Mode-F 3D SE(3) explicit host
 
 #include "Parameter.h"
 #include "ElementParameter.h"
@@ -1166,6 +1170,12 @@ FEM_ObjectBrokerAllClasses::getNewElement(int classTag)
 
     case ELE_TAG_LadrunoMembrane:	// N. Mora-Bowen (Ladruno) ADR 98
       return new LadrunoMembrane();
+
+    case ELE_TAG_LadrunoAEMInterface2D:	// N. Mora-Bowen (Ladruno) AEM Mode-A
+      return new LadrunoAEMInterface2D();
+
+    case ELE_TAG_LadrunoAEMInterface3D:	// N. Mora-Bowen (Ladruno) AEM Mode-A 3D
+      return new LadrunoAEMInterface3D();
 
     case ELE_TAG_SSPquad:
       return new SSPquad();
@@ -2815,6 +2825,14 @@ FEM_ObjectBrokerAllClasses::getNewLoadPattern(int classTag)
 	// Ladruno WP-232f: the MPM host, restored in mode A (mode F still refuses a save).
 	case PATTERN_TAG_LadrunoMPM:
 	     return new LadrunoMPMPattern();
+
+	// N. Mora-Bowen (Ladruno): Mode-F explicit AEM engine host.
+	case PATTERN_TAG_LadrunoAEM:
+	     return new LadrunoAEMPattern();
+
+	// N. Mora-Bowen (Ladruno): Mode-F explicit 3D SE(3) AEM engine host.
+	case PATTERN_TAG_LadrunoAEM3D:
+	     return new LadrunoAEMPattern3D();
 
 	default:
 	     opserr << "FEM_ObjectBrokerAllClasses::getPtrLoadPattern - ";
