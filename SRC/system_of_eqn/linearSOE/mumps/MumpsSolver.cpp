@@ -106,17 +106,25 @@ MumpsSolver::initializeMumps(void)
     int *rowA = theMumpsSOE->rowA;
     int *colA = theMumpsSOE->colA;
     
-    // increment row and col A values by 1 for mumps fortran indexing
-    for (int i = 0; i < nnz; i++) {
-      rowA[i]++;
-      colA[i]++;
+    // Ladruno WP-260a (R13-2 Option B): build persistent 1-based copies once
+    // per setSize(); rowA/colA remain permanently 0-based (also safe on errors).
+    if (nnz > 0) {
+      irn1.resize(static_cast<size_t>(nnz));
+      jcn1.resize(static_cast<size_t>(nnz));
+      for (int i = 0; i < nnz; i++) {
+        irn1[i] = rowA[i] + 1;
+        jcn1[i] = colA[i] + 1;
+      }
+    } else {
+      std::vector<int>().swap(irn1);
+      std::vector<int>().swap(jcn1);
     }
     
     // analyze the matrix
     id.n = theMumpsSOE->size;
     id.nz = theMumpsSOE->nnz;
-    id.irn = theMumpsSOE->rowA;
-    id.jcn = theMumpsSOE->colA;
+    id.irn = irn1.empty() ? 0 : irn1.data();
+    id.jcn = jcn1.empty() ? 0 : jcn1.data();
     id.a = theMumpsSOE->A;
     id.rhs = theMumpsSOE->X;
     
@@ -134,12 +142,6 @@ MumpsSolver::initializeMumps(void)
       return info;
     }
     
-    // decrement row and col A values by 1 to return to C++ indexing
-    for (int i = 0; i < nnz; i++) {
-      rowA[i]--;
-      colA[i]--;
-    }
-    
     needsSetSize = false;
     
     return info;
@@ -149,32 +151,22 @@ MumpsSolver::initializeMumps(void)
 int 
 MumpsSolver::solveAfterInitialization(void)
 {
-  int nnz = theMumpsSOE->nnz;
   int n = theMumpsSOE->size;
-  int *rowA = theMumpsSOE->rowA;
-  int *colA = theMumpsSOE->colA;
 
   double *X = theMumpsSOE->X;
   double *B = theMumpsSOE->B;
 
-  // increment row and col A values by 1 for mumps fortran indexing
-  for (int i=0; i<nnz; i++) {
-    rowA[i]++;
-    colA[i]++;
-    //    opserr << rowA[i] << " " << colA[i] << " " << theMumpsSOE->A[i] << endln;
-  }
-  
   for (int i=0; i<n; i++)
     X[i] = B[i];
 
   int info = 0;
   if (theMumpsSOE->factored == false) {
 
-    // factor the matrix
+    // factor the matrix (Ladruno WP-260a: persistent 1-based irn1/jcn1)
     id.n   = theMumpsSOE->size; 
     id.nz  = theMumpsSOE->nnz; 
-    id.irn = theMumpsSOE->rowA;
-    id.jcn = theMumpsSOE->colA;
+    id.irn = irn1.empty() ? 0 : irn1.data();
+    id.jcn = jcn1.empty() ? 0 : jcn1.data();
     id.a   = theMumpsSOE->A; 
     id.rhs = theMumpsSOE->X;
 
@@ -184,19 +176,21 @@ MumpsSolver::solveAfterInitialization(void)
     id.job = 5;
     dmumps_c(&id);
 
-    theMumpsSOE->factored = true;
+    // Ladruno WP-260a (R14-4 amended, ported from OpenSees/OpenSees@5e16c31cd8):
+    // only a successful factorization may be reused by a later job 3.
+    theMumpsSOE->factored = (id.infog[0] >= 0);
   } else {
-    // factor the matrix
+    // solve with existing factors (Ladruno WP-260a: persistent 1-based irn1/jcn1)
     id.n   = theMumpsSOE->size; 
     id.nz  = theMumpsSOE->nnz; 
-    id.irn = theMumpsSOE->rowA;
-    id.jcn = theMumpsSOE->colA;
+    id.irn = irn1.empty() ? 0 : irn1.data();
+    id.jcn = jcn1.empty() ? 0 : jcn1.data();
     id.a   = theMumpsSOE->A; 
     id.rhs = theMumpsSOE->X;
 
     // No outputs 
     id.ICNTL(1)=-1; id.ICNTL(2)=-1; id.ICNTL(3)=-1; id.ICNTL(4)=0;
-    // Call the MUMPS package to factor & solve the system
+    // Call the MUMPS package to solve the system
     id.job = 3;
     dmumps_c(&id);
   }	
@@ -224,12 +218,6 @@ MumpsSolver::solveAfterInitialization(void)
 		  ;
 	}
     return info;
-  }
-
-  // decrement row and col A values by 1 to return to C++ indexing
-  for (int i=0; i<nnz; i++) {
-    rowA[i]--;
-    colA[i]--;
   }
 
   return 0;

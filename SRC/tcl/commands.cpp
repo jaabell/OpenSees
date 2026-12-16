@@ -4100,6 +4100,7 @@ ladrunoSpecifySOEImpl(ClientData clientData, Tcl_Interp *interp, int argc, TCL_C
                        // PARDISO's fill/memory/flop counters after every
                        // numeric factorization
     int krylovDigits = 0; // Ladruno ADR-75 P1e: -krylov <L>, 0 = direct only
+    int refineSteps = 2;  // Ladruno WP-260a: -refine <k> (iparm[7], default 2)
     int cnrBranch = -1;   // Ladruno WP-132: -deterministic / -cbwr <BRANCH>
     int cnrKeepEnv = 0;   // Ladruno WP-132: bare -deterministic keeps MKL_CBWR
     int strictSym = 0;    // Ladruno WP-221: -strictSymmetry
@@ -4155,6 +4156,22 @@ ladrunoSpecifySOEImpl(ClientData clientData, Tcl_Interp *interp, int argc, TCL_C
 	if (Tcl_GetInt(interp, argv[count+1], &krylovDigits) != TCL_OK)
 	  return TCL_ERROR;
 	count++;
+      } else if (strcmp(argv[count],"-refine") == 0) {
+	// Ladruno WP-260a: max iterative-refinement steps (iparm[7], default 2).
+	// Fail closed on missing, non-integer, or negative values. Note: -refine 0
+	// keeps a 2-step guard on perturbed pivots (iparm[13] > 0) but does NOT
+	// cover ill-conditioned matrices without perturbed pivots (trades solve
+	// accuracy for triangular-solve time).
+	if (count+1 >= argc) {
+	  opserr << "Pardiso Error: -refine requires an integer >= 0\n";
+	  return TCL_ERROR;
+	}
+	if (Tcl_GetInt(interp, argv[count+1], &refineSteps) != TCL_OK ||
+	    refineSteps < 0) {
+	  opserr << "Pardiso Error: -refine requires an integer >= 0\n";
+	  return TCL_ERROR;
+	}
+	count++;
       } else if (strcmp(argv[count],"-deterministic") == 0) {
 	// Ladruno WP-132 (TIMs F22): MKL CNR on the default AUTO branch; a
 	// branch the MKL_CBWR environment variable already fixed is kept. A
@@ -4192,6 +4209,7 @@ ladrunoSpecifySOEImpl(ClientData clientData, Tcl_Interp *interp, int argc, TCL_C
     PARDISOGenLinSolver *theSolver = new PARDISOGenLinSolver();
     theSolver->setStats(statsFlag);
     theSolver->setKrylov(krylovDigits);   // Ladruno ADR-75 P1e
+    theSolver->setRefine(refineSteps);    // Ladruno WP-260a
     // Ladruno WP-132: the user asked for reproducibility; if MKL refuses the
     // mode (already in use in this process) running on would silently hand
     // back non-reproducible results, so stop — the warning names the fix.

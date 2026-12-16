@@ -39,6 +39,7 @@
 #include <stdlib.h>
 #include <Channel.h>
 #include <FEM_ObjectBroker.h>
+#include <profiler/ProfilerMacros.h>  // Ladruno WP-260a: deep soe.addA scope
 
 MumpsSOE::MumpsSOE(MumpsSolver &the_Solver, int _matType)
 :LinearSOE(the_Solver, LinSOE_TAGS_MumpsSOE),
@@ -297,6 +298,9 @@ MumpsSOE::addA(const Matrix &m, const ID &id, double fact)
     // check for a quick return 
     if (fact == 0.0)  
 	return 0;
+
+    // Ladruno WP-260a: match PARDISOGenLinSOE::addA deep scatter bracket
+    OPS_PROFILE_SCOPE_DEEP("soe.addA");
 
     int idSize = id.Size();
     

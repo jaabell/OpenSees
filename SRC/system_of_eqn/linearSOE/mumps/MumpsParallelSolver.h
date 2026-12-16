@@ -45,6 +45,7 @@
 // What: "@(#) Mumps.h, revA"
 
 #include <mpi.h>
+#include <vector>   // Ladruno WP-260a: persistent 1-based irn1/jcn1
 
 #include <LinearSOESolver.h>
 extern "C" {
@@ -135,6 +136,13 @@ class MumpsParallelSolver : public LinearSOESolver
   int solveMixed(void);
 
   DMUMPS_STRUC_C id;
+
+  // Ladruno WP-260a (R13-2 Option B): persistent 1-based copies of
+  // theMumpsSOE->rowA/colA, refreshed only inside initializeMumps() after
+  // setSize(). Leaves rowA/colA permanently 0-based (safe on failed solves,
+  // compatible with ICNTL(10/11) != 0 and LadrunoMumpsMixed::residual()).
+  std::vector<int> irn1;
+  std::vector<int> jcn1;
 
   bool needsSetSize;
 };

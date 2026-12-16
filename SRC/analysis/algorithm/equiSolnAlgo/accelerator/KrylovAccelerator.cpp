@@ -197,23 +197,9 @@ KrylovAccelerator::accelerate(Vector &vStar, LinearSOE &theSOE,
 	A(j,i) = Ai(j);
     }
 
-    for (i = 0; i < k; i++) {
-      for (int j = i+1; j < k; j++) {
-	double sum = 0.0;
-	double sumi = 0.0;
-	double sumj = 0.0;
-	for (int ii = 0; ii < numEqns; ii++) {
-	  sum += A(ii,i)*A(ii,j);
-	  sumi += A(ii,i)*A(ii,i);
-	  sumj += A(ii,j)*A(ii,j);
-	}
-	sumi = sqrt(sumi);
-	sumj = sqrt(sumj);
-	sum = sum/(sumi*sumj);
-	//if (fabs(sum) > 0.99)
-	  //opserr << sum << ' ' << i << ' ' << j << "   ";
-      }
-    }
+    // Ladruno WP-260a: removed dead O(k^2 N) pairwise-cosine debug loop
+    // (lines 200-216; its only consumer was commented out, but sqrt/div kept
+    // compilers from eliding it under IEEE-precise FP modes).
 
     //AvFile << "dim: " << dimension << endln;
     //AvFile << A << endln;
