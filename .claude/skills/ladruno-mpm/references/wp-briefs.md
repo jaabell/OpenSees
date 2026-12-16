@@ -2462,3 +2462,59 @@ Each was checked in the source by the orchestrator; they supersede the text abov
 
 The observable list of note §7 is frozen with Q2 and Q4 applied. Round 3 next: code and tests in
 one batch, then one five-target build.
+
+## WP-306 — MPM hardening: three silent wrong answers (#1109, #1128, #1301; not a §9 phase)
+
+Kickoff 2026-12-15, started by the MPM orchestrator on the owner's order of 2026-12-15 (this WP,
+then a fork release, then the phase-8 brief). Branch `wp/306-mpm-hardening` from `origin/ladruno`
+@ `d86043714` (after `aa663a4cc`). One draft PR. **The standard:** each command either does what
+it says or refuses with a clear message. Nothing silent. No numerics change anywhere: every
+existing MPM gate stays bit-identical, no band moves.
+
+**Decisions, with the reason for each** (checked in the source on `d86043714`):
+
+- **#1109 (mode F ignores `gridvel`, `pforce`): already fixed, close with links.** WP-232k (#1108,
+  merged 2026-11-18) did what the issue's "Fix" says. Mode F builds `eng.presc` each step
+  (`buildPrescribed`, `LadrunoMPMSoil.cpp:416-500`) and every mode-F path applies it through
+  `Engine::applyConditions` (`LadrunoMPMCore.h:1844-1849`), which the serial core, the threaded
+  core (`LadrunoMPMThreads.h:597,677`), the contact core (`LadrunoMPMContact.h:429-811`) and route S
+  (`LadrunoMPMRouteS.h:253-542`) all call. `mpm analyze` refuses a non-zero `pforce` in mode F
+  (`LadrunoMPMPattern.cpp:1279-1286`) and `condForce` refuses in mode F
+  (`LadrunoMPMImplicit.cpp:358-361`). Pinned by `tests/test_ladruno_mpm_soil_gridvel.py`
+  (`test_modef_gridvel_moves_block_exactly`, `test_modef_refuses_pforce`). No code here, so no
+  test that fails on today's `ladruno` and no mutant: gate H1 re-runs the existing pins.
+- **#1128 (`translate`/`track` without `start` or `profile` prescribes nothing): refuse
+  (option a).** The missing `start` is stored as −1e300, so `displacementFactor` is ~1e300 and the
+  box leaves the grid (or, `track` with v < 0, covers every node below `hi`). Option (b), a
+  missing start read as 0, would give the form a meaning apeGmsh already refuses (#3067); (a)
+  matches it and is one predicate. `GridVel::startless()` = (`track` or `translate`) and no
+  `profile` and no `start`; `addGridVel` refuses it (both modes, both engines), and `mpm analyze`
+  refuses a restored record that has it (a pack written before this WP), naming the gridvel.
+- **#1301 (a mode-A restore without `wipe` after a step rebuilds the Domain and drops its
+  Parameters): WARN, no re-registration.** Re-creating the Parameters is a design decision
+  (`Parameter::sendSelf` is a no-op, so nothing of them is in the database) and not this WP's.
+  Refusal would forbid a restore whose particle state is already bit-identical to `wipe` +
+  restore (`test_g4_mode_a_restore_without_wipe_after_steps`). The warning goes where the loss
+  happens, generic rather than MPM-only: `Domain::recvSelf`'s rebuild branch, before `clearAll()`,
+  on a datastore channel, prints one WARNING naming every Parameter tag and the recorder count it
+  is about to delete, and saying to re-issue them (a soil stage switch is a Parameter). A `wipe` +
+  restore has no Parameters left, so it stays quiet; the live path never reaches the branch.
+  Nothing numeric changes, which is what the NeDo program asked of #1301.
+
+**Mutants** (family MPM, by hand — `mutation_gate.py` finds no tests, #1300): **GVSTARTLESS**
+(code 11) makes `GridVel::startless()` false; **RSTSILENT** (code 12) skips the `Domain::recvSelf`
+warning. Each must turn its own gates red.
+
+**Pre-registered gates** (fixed here, before any code). Tests in
+`tests/test_ladruno_mpm_hardening.py` unless named.
+
+| Row | Gate |
+|---|---|
+| **H1 #1109 pins** | `test_ladruno_mpm_soil_gridvel.py` passes unchanged on this branch's build. |
+| **H2 #1128 refusal** | Mode F and mode A, `translate y` and `track y`, each without `start` or `profile`: `mpm gridvel` raises and names the missing `start`/`profile`; no gridvel is registered (a second `gridvel` of the same name is accepted). Python, and the four cases in one classic-Tcl deck (`catch` returns 1). Fails on `d86043714` (accepted). |
+| H2c controls | Accepted as today: `translate` + `profile`, `track` + `start 0.0`, a fixed box (no `track`, `translate`) without `start`. |
+| **H3 #1128 old record** | A mode-F save with `track y start 1234.5678`, the stored start patched to −1e300 in the datastore files (the pre-WP-306 form), restored after `wipe`: `mpm analyze` refuses and names the gridvel. Fails on `d86043714` (accepted). |
+| **H4 #1301 warning** | The `restart_bar` mode-A case with a Parameter (`parameter 7001`) and a recorder, saved, stepped, restored without `wipe`: the output carries one `WARNING` naming 7001 and the recorder; `updateParameter 7001` then errors. Fails on `d86043714` (no warning). |
+| H4c controls | `wipe` + restore of the same save: no such WARNING. The continuation equals the uninterrupted run bit for bit (the G4 row's identity, rerun here with the Parameter present). |
+| **H5 mutants** | GVSTARTLESS turns H2 and H3 red; RSTSILENT turns H4 red. Floors recorded in the PR. |
+| **H6 no regression** | The MPM suites (`tests/test_ladruno_mpm*.py`) pass as on `ladruno`, the known #1310 capture flake excepted (rerun with `-s`); the WP-253 timing check reported (the step is untouched). |

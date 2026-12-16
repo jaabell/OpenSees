@@ -145,6 +145,13 @@
 // WP-303 (G-MUT): family MPM only -- RSTNOMF drops the restored matrix-free solver record (the
 // flag and MFConfig) after a clean restore, so the run resumes on the assembled solver (#1299).
 #define LADRUNO_MUT_RSTNOMF    10
+// WP-306 (H5): family MPM only -- GVSTARTLESS makes GridVel::startless() false, so `mpm gridvel`
+// accepts a `track` / `translate` box with no `start` or `profile` and `mpm analyze` runs a
+// restored one, and drops cmdGridVel's refusal of a non-finite or sentinel (<= -1e299)
+// explicit `start` (#1128); RSTSILENT skips Domain::recvSelf's warning that a rebuilding restore
+// deletes the Domain's Parameters and recorders (#1301, SRC/domain/domain/Domain.cpp).
+#define LADRUNO_MUT_GVSTARTLESS 11
+#define LADRUNO_MUT_RSTSILENT   12
 
 // ---- per-family selector --------------------------------------------------
 // Set by the build system, e.g. -DLADRUNO_MUTATE_CONTINUUM=1. Anything not
@@ -182,6 +189,10 @@
 // WP-232m (C10): NOAPPROACH / NORMALFLIP / NOFRICTION (4-6) sabotage the contact step.
 // WP-301 (G1m): RSTFRESH / RSTNOTALLY / RSTNOROWS (7-9) sabotage the mode-F database restore.
 // WP-303 (G-MUT): RSTNOMF (10) drops the restored matrix-free solver record.
+// WP-306 (H5): GVSTARTLESS (11) lets a startless `track` / `translate` gridvel and a sentinel
+// explicit `start` through (#1128);
+// RSTSILENT (12) silences Domain::recvSelf's rebuild warning (#1301) -- the one MPM-family gate
+// outside the MPM sources (Domain.cpp includes this header for it).
 #ifndef LADRUNO_MUTATE_MPM
 #  define LADRUNO_MUTATE_MPM LADRUNO_MUT_NONE
 #endif

@@ -313,6 +313,15 @@ LadrunoMPMPattern::addGridVel(const std::string &name, const double *lo, const d
   g.freeMask = freeMask;
   g.start = start;
   g.track = track;
+  // WP-306 (#1128): a moving box needs a start time. The absent start is the sentinel -1e300,
+  // so displacementFactor would be ~1e300 and the box would leave the grid -- or, `track` with
+  // v < 0, cover every node below `hi` -- prescribing nothing it says. Refused before push_back,
+  // so nothing is registered and the same name can be issued again (both modes, both engines).
+  if (g.startless()) {
+    err = "translate/track needs `start <t0>` or `profile <t0> <Tr> <t1>`: without them the box"
+          " moves by v x 1e300 and prescribes nothing (#1128)";
+    return -1;
+  }
   g.force.assign(nd, 0.0);
   gridVels.push_back(g);
   return 0;
@@ -691,6 +700,35 @@ LadrunoMPMPattern::GridVel::presentAt(double t) const
 {
   if (profiled) return true;
   return !(t < start - 1e-12 * std::max(1.0, std::fabs(start)));
+}
+
+// WP-306 (#1128): `track` or `translate` with neither `profile` nor `start` (the absent start is
+// cmdGridVel's sentinel -1e300), on an axis that actually moves: the axis component is prescribed
+// (not `free`) and non-zero. A box whose moving component is 0 or free never moves (0 x 1e300 =
+// 0), so it was exact before and stays accepted. An affine box ignores start (its v is
+// L (x - ref)), so it is never startless. Mutant GVSTARTLESS (code 11) makes it false, so both
+// refusals go quiet.
+bool
+LadrunoMPMPattern::GridVel::startless() const
+{
+  if (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_GV_STARTLESS) return false;   // WP-306 (#1128) H5
+  const int axis = (track >= 0) ? track : translate;
+  if (axis < 0 || axis > 2 || profiled || affine || start > -1e299) return false;
+  return !(freeMask & (1u << axis)) && v[axis] != 0.0;
+}
+
+// WP-306 (#1128): only a restored record can hold a startless gridvel (addGridVel refuses one),
+// i.e. a pack written before WP-306. `mpm analyze` refuses it with this message, naming it.
+std::string
+LadrunoMPMPattern::startlessGridVel(void) const
+{
+  for (const GridVel &g : gridVels)
+    if (g.startless())
+      return "gridvel '" + g.name + "' has " + (g.track >= 0 ? "track" : "translate") +
+             " without `start` or `profile` (a restart pack written before WP-306): the box would"
+             " move by v x 1e300 and prescribe nothing (#1128); re-issue the model with"
+             " `start <t0>` or `profile <t0> <Tr> <t1>`";
+  return std::string();
 }
 
 double

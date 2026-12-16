@@ -600,6 +600,12 @@ int cmdGridVel(LadrunoMPMPattern *h)
     const std::string opt = OPS_GetString();
     if (opt == "start") {
       if (!readDoubles(1, &start)) return fail(usage);
+      // WP-306 (#1128): an explicit start must be a time, not the absent-start sentinel
+      // (mutant GVSTARTLESS silences it, as it does GridVel::startless())
+      if (LADRUNO_MUTATE_MPM != ladruno_mpm::MUT_GV_STARTLESS &&
+          (!std::isfinite(start) || start <= -1e299))
+        return fail("gridvel start must be a finite time (> -1e299; -1e300 is the absent-start"
+                    " sentinel)");
     } else if (opt == "track") {
       const std::string ax = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "";
       track = ax.empty() ? -1 : ax[0] - 'x';
@@ -1355,6 +1361,13 @@ int OPS_LadrunoMPM(void)
     if (h->restoreRefused())                   // WP-301 round 5
       return fail("analyze -- a restore of this host failed after it began to overwrite it; the"
                   " state is not consistent: refused until a restore succeeds");
+    {                                          // WP-306 (#1128): one refusal for all three paths
+      const std::string gv = h->startlessGridVel();
+      if (!gv.empty()) {
+        opserr << "ERROR mpm analyze -- " << gv.c_str() << "\n";
+        return -1;
+      }
+    }
     if (h->mode() != LadrunoMPMPattern::MODE_EXPLICIT) {
       LadrunoMPMAnalysisRefs none;
       if (h->matrixFreeSolver()) {

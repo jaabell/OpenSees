@@ -42,6 +42,7 @@
 #include <profiler/Profiler.h>        // Ladruno WP-107: deep() gate, H6 refusal
 #include <LadrunoThreads.h>           // Ladruno WP-107: the one thread-count knob
 #include <vector>                     // Ladruno WP-107: the loop-A snapshot (H3)
+#include <Ladruno_mutation.h>         // Ladruno WP-306 (#1301): the RSTSILENT mutant gate (H5)
 
 #include <ElementIter.h>
 #include <NodeIter.h>
@@ -4104,6 +4105,34 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     // if receiving set lastGeoSendTag to be equal to currentGeoTag 
     // at time all the data was sent if not we must clear out the objects and rebuild
     lastGeoSendTag = domainData(0);
+
+    // Ladruno WP-306 (#1301): a database restore that lands here rebuilds the Domain from the
+    // record, as `wipe` + restore would: clearAll() deletes the user's Parameters and recorders,
+    // and neither is in a database (Parameter::sendSelf is a no-op; recorders are never sent).
+    // Say so once, naming what is about to go, instead of dropping it silently -- an MPM soil
+    // stage switch is a Parameter. Print only; nothing else changes. Mutant RSTSILENT skips it.
+    // removeRecorder() nulls a slot without shrinking numRecorders: count the live ones.
+    int liveRecorders = 0;
+    for (int r = 0; r < numRecorders; r++)
+      if (theRecorders[r] != 0) liveRecorders++;
+    if (theChannel.isDatastore() == 1 && LADRUNO_MUTATE_MPM != LADRUNO_MUT_RSTSILENT &&
+        (this->getNumParameters() > 0 || liveRecorders > 0)) {
+      opserr << "WARNING Domain::recvSelf -- this restore rebuilds the Domain as `wipe` does (the"
+                " Domain differs from the saved one: the model changed since the save, another"
+                " `database` was opened, or this is the first restore in this process): it deletes "
+             << this->getNumParameters() << " Parameter(s)";
+      if (this->getNumParameters() > 0) {
+        opserr << " (tags";
+        Parameter *theParam;
+        ParameterIter &theParams = this->getParameters();
+        while ((theParam = theParams()) != 0)
+          opserr << " " << theParam->getTag();
+        opserr << ")";
+      }
+      opserr << " and " << liveRecorders << " recorder(s). Parameters and recorders are not in a"
+                " database: re-issue them after the restore (an MPM soil stage switch is a"
+                " Parameter, #1301)\n";
+    }
 
     // clear out the all the components in the current domain
     this->clearAll();

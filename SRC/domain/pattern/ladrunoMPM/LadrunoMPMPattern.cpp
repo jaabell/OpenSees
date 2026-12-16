@@ -78,6 +78,9 @@ static_assert(ladruno_mpm::MUT_R_FRESH == LADRUNO_MUT_RSTFRESH, "MPM mutation co
 static_assert(ladruno_mpm::MUT_R_NOTALLY == LADRUNO_MUT_RSTNOTALLY, "MPM mutation code RSTNOTALLY drifted");
 static_assert(ladruno_mpm::MUT_R_NOROWS == LADRUNO_MUT_RSTNOROWS, "MPM mutation code RSTNOROWS drifted");
 static_assert(ladruno_mpm::MUT_R_NOMF == LADRUNO_MUT_RSTNOMF, "MPM mutation code RSTNOMF drifted");   // WP-303
+// WP-306 (H5): the gridvel and restore-warning mutants
+static_assert(ladruno_mpm::MUT_GV_STARTLESS == LADRUNO_MUT_GVSTARTLESS, "MPM mutation code GVSTARTLESS drifted");
+static_assert(ladruno_mpm::MUT_R_SILENT == LADRUNO_MUT_RSTSILENT, "MPM mutation code RSTSILENT drifted");
 
 // ---------------------------------------------------------------------------
 //  The material seam: one owned NDMaterial copy per particle
