@@ -67,6 +67,7 @@ if(HDF5_FOUND)
           Ladruno_OverlayResults.cpp
           Ladruno_AEMResults.cpp
           Ladruno_Sinks.cpp
+          Ladruno_ChunkCompress.cpp
           VTKHDF_Recorder.cpp
         PUBLIC
          MPCORecorder.h
@@ -83,9 +84,12 @@ if(HDF5_FOUND)
          Ladruno_OverlayResults.h
          Ladruno_AEMResults.h
          Ladruno_Sinks.h
+         Ladruno_ChunkCompress.h
          EnergyBalanceKernel.h
          VTKHDF_Recorder.h
       )
+      # Ladruno: off-thread chunk compression calls zlib directly (compress2).
+      target_link_libraries(OPS_Recorder PRIVATE ZLIB::ZLIB)
    endif()
 endif()
 
