@@ -31,9 +31,10 @@
 //     problem is reported with its rule code (C1-...), as the executable spec
 //     tests/mpm_contracts.py::validate_particle_set does.
 //   * ParticleWriter   — Contract 2, the particle group of a `.ladruno` file
-//     (FORMAT_VERSION 1, FORMAT_MINOR_VERSION 2), driven by `mpm output`. Its
-//     stages are particle-only, written exactly as LadrunoRecorder writes an
-//     empty stage plus MODEL/PARTICLES and RESULTS/ON_PARTICLES. Checked by
+//     (FORMAT_VERSION 1, FORMAT_MINOR_VERSION 5 since WP-309), driven by `mpm
+//     output`. Its stages are particle-only, written exactly as LadrunoRecorder
+//     writes an empty stage plus MODEL/PARTICLES and RESULTS/ON_PARTICLES, and
+//     (WP-309) the global series in RESULTS/ON_DOMAIN (232a §2.5a). Checked by
 //     Ladruno_scripts/ladruno_recorder_tests/ladruno_format.py::validate.
 //
 // Both need HDF5 (`_HDF5`, the LadrunoRecorder build condition); without it
@@ -85,6 +86,14 @@ struct WriterConfig {
   std::vector<std::string> fields;   // POSITION always first
 };
 
+// WP-309: a global series of the particle stage, RESULTS/ON_DOMAIN/<name> (schema §7.0 / §7.1,
+// the layout of the recorder's ON_DOMAIN/energyBalance): ID [[0]], DATA [T x 1 x nComp],
+// STEP [T], TIME [T], one row per particle output.
+struct GlobalSeries {
+  std::string name, display, components, dimension, description;
+  int dataType = 0;         // ResultDataType: 0 scalar, 1 vectorial
+};
+
 struct StageMeta {
   int    epoch = 0;
   int    patternTag = -1;
@@ -101,6 +110,7 @@ struct StageMeta {
   std::vector<long long> id;
   std::vector<int> body, mat;
   std::vector<double> mass;
+  std::vector<GlobalSeries> globals;   // WP-309: RESULTS/ON_DOMAIN, in this order
 };
 
 class ParticleWriter {
@@ -118,9 +128,11 @@ class ParticleWriter {
   bool stageOpen(void) const;
   int  stageEpoch(void) const;
   // One output: ids (strictly increasing), and for each configured field its
-  // rows (ids.size() x nComp, row-major, in the order of cfg.fields).
+  // rows (ids.size() x nComp, row-major, in the order of cfg.fields); WP-309: and one
+  // row (nComp values) per global series of the stage, in StageMeta::globals order.
   int  writeOutput(int step, double time, const std::vector<long long> &ids,
-                   const std::vector<std::vector<double> > &fieldRows, std::string &err);
+                   const std::vector<std::vector<double> > &fieldRows,
+                   const std::vector<std::vector<double> > &globalRows, std::string &err);
   int  numOutputs(void) const;
   void flush(void);
   // Flush when cfg.flushSeconds of wall clock passed since the last flush: a
