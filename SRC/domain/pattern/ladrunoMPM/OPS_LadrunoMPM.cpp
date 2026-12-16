@@ -621,7 +621,9 @@ int cmdGridVel(LadrunoMPMPattern *h)
     if (opt == "start") {
       if (!readDoubles(1, &start)) return fail(usage);
       // WP-306 (#1128): an explicit start must be a time, not the absent-start sentinel
-      if (!std::isfinite(start) || start <= -1e299)
+      // (mutant GVSTARTLESS silences it, as it does GridVel::startless())
+      if (LADRUNO_MUTATE_MPM != ladruno_mpm::MUT_GV_STARTLESS &&
+          (!std::isfinite(start) || start <= -1e299))
         return fail("gridvel start must be a finite time (> -1e299; -1e300 is the absent-start"
                     " sentinel)");
     } else if (opt == "track") {

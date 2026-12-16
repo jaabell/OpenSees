@@ -257,8 +257,9 @@ FAMILIES = {
                           # the floor sits just under that: 0.72.
                           "RSTNOMF": ["test_ladruno_mpm_modea_mf_restart.py"],
                           # WP-306 (H5): GVSTARTLESS makes GridVel::startless() false (#1128: a
-                          # `track` / `translate` gridvel with no `start` or `profile` is accepted
-                          # and a restored one runs), RSTSILENT skips Domain::recvSelf's rebuild
+                          # `track` / `translate` gridvel with no `start` or `profile` is accepted,
+                          # a restored one runs, and an explicit sentinel / non-finite `start` is
+                          # accepted), RSTSILENT skips Domain::recvSelf's rebuild
                           # warning (#1301). Gate rows: GVSTARTLESS turns H2 and H3 red, RSTSILENT
                           # turns H4 red. Floors provisional at one kill (0.01) until measured by
                           # hand, #1300 (mutation_gate.py run finds no tests on Windows); then
@@ -275,6 +276,7 @@ FAMILIES = {
                       "RSTNOROWS": ["test_ladruno_mpm_modef_restart::test_g1_python"],
                       "RSTNOMF": ["test_ladruno_mpm_modea_mf_restart::test_gmf_restore_"],
                       "GVSTARTLESS": ["test_ladruno_mpm_hardening::test_h2_startless_gridvel_refused",
+                                      "test_ladruno_mpm_hardening::test_h2_explicit_sentinel_start_refused",
                                       "test_ladruno_mpm_hardening::test_h3_"],
                       "RSTSILENT": ["test_ladruno_mpm_hardening::test_h4_restore_without_wipe_warns"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,

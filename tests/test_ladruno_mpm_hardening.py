@@ -103,13 +103,16 @@ def test_h2c_controls_accepted(mode):
     ops.wipe()
 
 
-def test_h2_explicit_sentinel_start_refused():
+def test_h2_explicit_sentinel_start_refused(capfd):
     """H2: an explicit `start -1e300` (the absent-start sentinel) is refused at `mpm gridvel`,
     with the name left free; an explicit finite start such as -1e298 stays accepted."""
     ops = _ops()
     _block(ops, "F")
+    capfd.readouterr()
     with pytest.raises(Exception):
         ops.mpm("gridvel", "g", *BOX, "start", -1.0e300, "track", "y")
+    err = capfd.readouterr().err
+    assert "finite time" in err, err
     ops.mpm("gridvel", "g", *BOX, "start", -1.0e298, "track", "y")
     ops.wipe()
 

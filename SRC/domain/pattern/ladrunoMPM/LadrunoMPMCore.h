@@ -91,7 +91,8 @@ const int    MUT_R_NOROWS = 9;
 // WP-303 (G-MUT): 10 drops a restored matrix-free solver record (flag and MFConfig), the #1299 bug.
 const int    MUT_R_NOMF = 10;
 // WP-306 (H5): 11 makes GridVel::startless() false, so a `track` / `translate` gridvel with no
-// `start` or `profile` is accepted again and a restored one runs (#1128); 12 skips
+// `start` or `profile` is accepted again and a restored one runs, and an explicit `start` that is
+// not finite or <= -1e299 is accepted (OPS_LadrunoMPM.cpp cmdGridVel) (#1128); 12 skips
 // Domain::recvSelf's rebuild warning about the Parameters and recorders it deletes (#1301).
 const int    MUT_GV_STARTLESS = 11;
 const int    MUT_R_SILENT = 12;
