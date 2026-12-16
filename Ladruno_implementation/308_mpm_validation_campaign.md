@@ -29,8 +29,13 @@ ready for real use, close, or blocked, and by what.
 - Runs on the next fork release binary, or on an `origin/ladruno` build with `ladrunoBuild`
   recorded in every result file. Heavy runs one at a time on this box (phase 8 and WP-306 also build
   here).
-- One script and one figure per benchmark, under `tests/mpm_validation/`; results JSON under
-  `tests/data/mpm/validation/`; the report is §8 of this file.
+- **Where things live (owner's ruling, 2026-12-16).** This report and any test code that belongs in
+  the fork stay here. The models — one folder per benchmark with its deck or script, the metric and
+  band, small figures (< 1 MB) and the notes on what was learned — live in the MPM Habitat,
+  `C:\Users\nmb\Documents\gitAPE\ladruno_mpm\Plan\validation\` (`V1-column-collapse` …
+  `V6-wave`, and `step1-notes.md`). Raw outputs go to the Seafile companion
+  `nmb\gitAPE Companion\ladruno-mpm-companion\validation`, papers to `…\references`. The results
+  are §8 of this file.
 
 **Grading.** Each benchmark reports **hit** (inside the registered band), **miss** (outside, with
 diagnosis), or **blocked** (the physics cannot be expressed today). "Reported" rows carry no band
