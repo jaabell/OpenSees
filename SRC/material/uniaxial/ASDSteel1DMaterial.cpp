@@ -2218,7 +2218,10 @@ int ASDSteel1DMaterial::setTrialStrain(double v, double r)
 	// homogenize micro response (stress/tangent)
 
 	asd_print("MAT set trial (" << (int)params.implex << ")");
-	int retval;
+	// Ladruno (WP-1312): initialized, and never redeclared below. The -implexControl branches used to
+	// declare their own `retval` (int / double), shadowing this one: the function then returned
+	// this uninitialized value and the EC_IMPLEX_Error_Control set in the block was lost.
+	int retval = 0;
 	
 	double epl = 0.0;
 	if (params.buckling) {  // se buckling farlo con l'energia ottenuta da rve (incremento spostamento * incremento forze (u - u commit)*(residuo-residuo commit) e normalizzarlo con una frazione della lunghezza* sigmay * Area
@@ -2229,7 +2232,7 @@ int ASDSteel1DMaterial::setTrialStrain(double v, double r)
 				double area = M_PI * params.radius * params.radius;
 				bool elastic_correction = params.lch_element > params.length;
 				// implicit solution
-				double retval = homogenize(false);             
+				retval = homogenize(false);   // Ladruno (WP-1312): was `double retval = ...` (shadowed the outer retval)
 				if (retval != 0) return retval;
 
 				Vector U_impl = elastic_correction && params.auto_regularization ? pdata->rve_m.sv.UG_el : pdata->rve_m.sv.UG;
@@ -2253,7 +2256,7 @@ int ASDSteel1DMaterial::setTrialStrain(double v, double r)
 				double implex_error_u = norm_dU / params.radius;
 				double implex_error_N = (sigma_expl - sigma_impl) / params.sy;
 				implex_error = std::max(implex_error_u, implex_error_N);
-				if (implex_error > params.implex_error_tolerance) {
+				if (retval == 0 && implex_error > params.implex_error_tolerance) {   // Ladruno (WP-1312): keep a failure code
 					if (dtime_n >= params.implex_time_redution_limit * dtime_0) {
 						retval = EC_IMPLEX_Error_Control;
 					}
@@ -2281,15 +2284,18 @@ int ASDSteel1DMaterial::setTrialStrain(double v, double r)
 				double sigma_macro = 0.0;
 				double tangent_macro = 0.0;
 				// implicit solution
-				int retval = pdata->steel_comp.compute(params, false, 1.0, strain, sigma_macro, tangent_macro);
+				// Ladruno (WP-1312): was `int retval = ...` (shadowed the outer retval: the function returned an
+				// uninitialized value and the control error below was lost). An implicit failure is returned.
+				retval = pdata->steel_comp.compute(params, false, 1.0, strain, sigma_macro, tangent_macro);
+				if (retval != 0) return retval;
 				double sigma_impl = sigma_macro;
 				pdata->steel_comp.revertToLastCommit();
-				// explicit solution
+				// explicit solution: its failure code is kept; the control error only replaces a success
 				retval = pdata->steel_comp.compute(params, true, time_factor, strain, stress, C);
 				double sigma_expl = stress;
 				
 				implex_error = std::abs(sigma_expl - sigma_impl) / params.sy; //semplifica
-				if (implex_error > params.implex_error_tolerance) {
+				if (retval == 0 && implex_error > params.implex_error_tolerance) {   // Ladruno (WP-1312): keep a failure code
 					if (dtime_n >= params.implex_time_redution_limit * dtime_0) {
 						retval = EC_IMPLEX_Error_Control;
 					}
