@@ -1,7 +1,7 @@
 ---
 title: "WP-308 — MPM validation campaign: published benchmarks, one per problem class"
 project: Ladruno
-status: brief — step 1, pre-registered, NO runs. Waits for the owner's approval of the list.
+status: step 2 run 2026-12-16 on build f7da6145f; results in §8
 owner: nmora
 wp: WP-308
 program: "#1075 (MPM general driver)"
@@ -248,4 +248,125 @@ be large enough to hold every reflection out of the window, which tests the box 
 
 ## 8. Results
 
-*Not run. Step 2 starts after the owner approves this list.*
+**Run.** 2026-12-16, every leg on one build of this branch: `ladrunoBuild` =
+`f7da6145f65314ef9b871f76812027491839ddd1`, which is `ladruno` eb972efdf plus docs-only commits, so
+the engine is `origin/ladruno`'s. Runs were serial, one heavy job at a time. The bands are the ones
+registered in §2–§7, none widened. Each benchmark's script, results JSON, figure, viewer still and
+learning notes live in the MPM Habitat, `gitAPE\ladruno_mpm\Plan\validation\V<n>-…\README.md`.
+The particle files (`.ladruno`, opened in apeGmshViewer as in `Plan\validation\VIEWER.md`) are in
+the Seafile companion `ladruno-mpm-companion\validation\V<n>\`.
+
+### 8.1 Verdict per class
+
+The fork can already reproduce three of the six classes:
+- **consolidation** (V4);
+- **shallow bearing capacity** (V3);
+- **onset of an undrained slope collapse** (V2).
+
+These agree with closed forms, or with the fork's own FE, to within a few percent. The other three
+are each held back by one engine behaviour, each filed:
+- **granular flow** (V1, #1339, the column dilates);
+- **contact on a surface not aligned with the grid** (V5, #1330);
+- **waves at the registered resolution** (V6, numerical dispersion at 5 cells per pulse width; it
+  passes at 10).
+
+| # | Class | Registered grade | Verdict | What it needs |
+|---|---|---|---|---|
+| V1 | Granular column collapse / runout | **miss** at a = 0.5, 1, 2, 3, 6 (volume guard: Σ V_p +9 % … +32 %) | **blocked** | #1339 (the flow dilates, bulk included); #1340 (KE of a FLIP deposit at rest) |
+| V2 | Slope collapse (undrained) | **hit**: N_s within ±1.2 % of the FE at 8/16/32 cells | **ready** for onset; runout **blocked** | runout: #1343 (no mode A → F handoff); frictional slope #1327; realistic runout needs softening (ADR-232 §1) |
+| V3 | Rigid footing, shallow | **hit**: q_lim/((2+π)k) = 0.974 at r3, band [0.97, 1.08] | **ready** (shallow); deep reported | a pinned deep-penetration reference (Hu & Randolph 1998 not pinned) |
+| V4 | Consolidation (Terzaghi, Mandel) | **hit**: 16/16 legs pass their 232l bands, both bases, routes E and S | **ready** | — (caveats #1124–#1127, #1110 stand) |
+| V5 | Frictional contact on an inclined slab | **miss**: θ 30° μ 0.3 slides 0.017 m against 0.977 m; θ 20° misses; stick passes | **blocked** off-grid; grid-aligned works (control within 0.1 %) | #1330 (staircase normals arrest the block, even at μ 0) |
+| V6 | Wave propagation | **miss** at the registered h = 1 m (arrival +3.1 %, shape L2 0.20); peak 0.954 hits; reflection misses as expected | **close**: h = 0.5 m passes every travel gate; second-order in h | ≥ 10 cells per pulse width; absorbing base #1326 |
+
+### 8.2 Per benchmark
+
+**V1 — miss (blocked by #1339).** Every column gains volume while it collapses: 1.094, 1.098, 1.140,
+1.211, 1.324 of V₀ at a = 0.5, 1, 2, 3, 6. Because the ±5 % guard fails, no runout is graded. The gain
+is made in the first ~2 s after release and then stays. About half of it sits in a few stretched toe
+particles at the base (J up to 8), and the other half is spread through the bulk, from +3.3 % at
+a = 0.5 to +15.6 % at a = 6. DruckerPrager here already returns with ρ̄ = 0 (ψ 0), so the dilation is
+not the flow rule. Its source is untraced and is filed for MPM as #1339.
+
+Measured on the particles with J < 1.5 only, the front lands on Lube's law at a ≤ 1 (0.99 and 1.01
+of it) and within 25 % above that. This is a diagnostic, not a grade. φ moves the runout the right
+way: 4.88, 4.33 and 3.11 at φ 25°, 30° and 35°, at a = 2.
+
+Under pure FLIP, the particles on the no-slip base keep the velocity they arrived with, so the
+deposit's KE never reaches zero (#1340). The a = 2, h R₀/16 leg died with exit 132 (illegal
+instruction) after 42 min, with no hardware event in the System log. It gets one re-run, and an
+issue only if it repeats.
+
+**V2 — onset hit; runout not run.** The registered case is β 45°, D 1.5, c_u 50 kPa, γ 20 kN/m³,
+H 10 m:
+
+| cells across H | N_s FE | N_s MPM | MPM vs FE |
+|---|---|---|---|
+| 8 | 5.570 | 5.615 | +0.8 % |
+| 16 | 5.528 | 5.552 | +0.4 % |
+| 32 | 5.506 | 5.441 | −1.2 % |
+
+At λ_c, σ_xy reaches c_u along a deep band under the toe. The published N_s was never pinned to a
+page: Taylor's chart reads near 5.5 for this case, but that reading is not used as a reference.
+
+The MPM ladder works much harder than the FE's: 2575 failed attempts at r16 against 58. The runout
+row is recorded as not run, as the brief requires. `mpm mode explicit` is refused after the first
+step of an epoch, and `mpm reset` would re-seed the undeformed slope. Filed as #1343.
+
+**V3 — hit.** q_lim/((2+π)k), averaged over s 0.03–0.05 m: r1 1.082, r2 1.013, **r3 0.974**. The
+registered window sits on the rising branch. The r3 curve then levels at 1.022 and, after a cell
+crossing at s ≈ 0.065 m, at 1.09, so a plateau reading straddles the band's upper edge. The window is
+232j L3's and stays. The deep r2 run climbs in one step per cell crossed, to 1.72 at s = B. It stays
+reported, because the deep reference was never pinned.
+
+**V4 — hit.** All four 232l cases (T2p, T3, T6 Terzaghi, T6 Mandel) pass at gimp and bspline2, with
+stabilization off and auto. That is 12 gated legs and 4 reported, all on the campaign build. At T_v
+0.05 the pressure at the impervious base reads 1.023 p₀, which is gone by T_v 0.10, and the gate
+passes.
+
+**V5 — miss (blocked by #1330).**
+
+| leg | slide at 1 s | closed form |
+|---|---|---|
+| θ 30°, μ 0.3 (registered) | 0.0170 m | 0.9768 m |
+| θ 20°, μ 0.3 | 0.0008 m | 0.2445 m |
+| μ 0 | 0.0426 m | 2.0333 m |
+| h/2 | 0.0253 m | 0.9768 m |
+| μ 0.7 stick | passes (0.0023 m ≤ 0.01) | — |
+| control: grid-aligned slab, tilted gravity | 0.9782 m | 0.9768 m |
+
+No leg penetrated. The block arrests on the staircase surface at every friction value, including
+μ 0. The contact normals, taken from the mass gradient, point up the steps, so each step face acts
+as a wall. Filed as #1330. The control on the grid-aligned slab slides within 0.1 % of the closed
+form.
+
+**V6 — miss at the registered resolution; passes at h/2.**
+
+| h | arrival L/4, L/2, 3L/4 | peak at 3L/4 | shape L2 at 3L/4 |
+|---|---|---|---|
+| 1 m (FLIP 0.99, registered) | +3.27 / +3.10 / +2.68 % (band ±1 %) | 0.954 (≥ 0.95, hit) | 0.196 (≤ 0.10, miss) |
+| 0.5 m | +0.82 / +0.93 / +0.76 % | 0.990 | 0.069 |
+| 0.25 m | +0.41 / +0.15 / +0.19 % | 0.997 | 0.047 |
+
+The arrival error falls as h², the signature of the basis's dispersion at 5 cells across the 5 m
+pulse. At h = 0.5 m, every travel gate passes. The reflection off the fixed base is 0.88–1.00 of the
+incident peak, the expected miss against #1326. PIC at h = 1 keeps 0.52 of the peak.
+
+### 8.3 Published references: pinned or not
+
+| Benchmark | Reference used | Pinned |
+|---|---|---|
+| V1 | Lube et al. (2005) law, 1.2a / 1.9a^(2/3), as quoted in the brief | law quoted, primary not read |
+| V2 | the fork's FE (gated); Taylor (1937) / Griffiths & Lane (1999) N_s | FE yes; published N_s **not pinned** |
+| V3 | Prandtl (2+π)k, closed form; Hu & Randolph (1998) deep | Prandtl yes; Hu & Randolph **not pinned** |
+| V4 | Terzaghi, Mandel series (232l oracles) | yes |
+| V5 | rigid-block closed form g(sinθ − μ cosθ)t²/2 | yes |
+| V6 | d'Alembert translation | yes |
+
+### 8.4 Issues opened by the campaign
+
+#1326 (absorbing boundary), #1327 (strength reduction), #1330 (contact on a staircase slope), #1332
+(LadrunoBrick `brickW` does not ramp), #1339 (column collapse dilates), #1340 (pure-FLIP KE at
+rest), #1343 (no mode A → F handoff). The viewer gaps found on the way (particle pick and history,
+colour by body) are closed on an apeGmsh branch (ADR 0134 Amendment 5, not yet on main). The global
+histories (q(s), contact tallies, KE) reach the `.ladruno` with #1335.
