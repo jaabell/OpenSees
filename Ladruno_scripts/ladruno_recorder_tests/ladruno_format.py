@@ -42,6 +42,10 @@ FORMAT_MINOR_VERSION_AEM = 3
 # CRACK_WIDTH/FORCE/STATE_CODE, optional AEM_REBARS/ON_AEM_CONTACTS/ON_DOMAIN/CONVERSIONS,
 # and canonical ON_DOMAIN/energyBalance). Additive: FORMAT_VERSION stays 1.
 FORMAT_MINOR_VERSION_AEM_V4 = 4
+# WP-309: INFO/FORMAT_MINOR_VERSION 5 = minor 4 + the particle stage's RESULTS/ON_DOMAIN
+# global series (Ladruno_implementation/309_mpm_output_gaps.md §2; 232a §2.5a). Below 5 a
+# particle-only stage's ON_DOMAIN stays empty (C2-EMPTY). Additive: FORMAT_VERSION stays 1.
+FORMAT_MINOR_VERSION_MPM_GLOBALS = 5
 
 # COLUMN_MAP/LEVELS path codes (schema §7.2)
 LEVEL_ELEMENT, LEVEL_GAUSS, LEVEL_SECTION, LEVEL_FIBER, LEVEL_MATERIAL = 0, 1, 2, 3, 4
@@ -1033,6 +1037,23 @@ def _validate_element_results(r: LadrunoReader, stage: str, err) -> None:
 H5Z_ALLOWED_FILTERS = {1: "deflate", 2: "shuffle", 3: "fletcher32"}  # H5Z_FILTER_* ids
 
 PARTICLE_INDEX = ("STEP", "TIME", "OFFSETS", "ID")
+# WP-309 (C2-GLOB): the particle stage's ON_DOMAIN series -> (COMPONENTS for ndm 2 / 3, or
+# None for gridvelForce's per-gridvel labels; DIMENSION; DATA_TYPE). Each equals an engine
+# query at the output (309 §2).
+_XYZ = ("x", "y", "z")
+PARTICLE_GLOBAL_SERIES = {
+    "kineticEnergy": (lambda nd: ["KE"], "F*L", 0),
+    "momentum": (lambda nd: [f"P{a}" for a in _XYZ[:nd]], "F*t", 1),
+    "maxSpeed": (lambda nd: ["vmax"], "L/t", 0),
+    "gridvelForce": (None, "F", 1),
+    "contactCounts": (lambda nd: ["nRows", "accepted", "nPair", "nApproach", "nStick",
+                                  "nZeroNormal", "nRefused", "nSteps", "nApproach2",
+                                  "nGapOpen"], "", 0),
+    "contactImpulse": (lambda nd: ["Jn", "Jt", "JnCum", "JtCum"], "F*t", 0),
+    "contactWork": (lambda nd: ["W", "WCum"], "F*L", 0),
+}
+PARTICLE_GLOBALS_ALWAYS = ("kineticEnergy", "momentum", "maxSpeed")
+PARTICLE_GLOBALS_CONTACT = ("contactCounts", "contactImpulse", "contactWork")
 PARTICLE_FIELD_NAME = re.compile(r"^(?:[A-Z][A-Z0-9_]*|STATE_[A-Za-z0-9_]+)$")
 UUID4 = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 MAX_SAFE_ID = 2**53 - 1
@@ -1124,7 +1145,7 @@ def _validate_particles(r: LadrunoReader, info: dict, ndim: int, err) -> None:
         if ep != epoch:            # `mpm reset` starts a new epoch: the id rules restart
             alive, removed = set(), set()
         epoch = ep
-        alive, removed = _validate_particle_stage(r, stage, ndim, err, alive, removed)
+        alive, removed = _validate_particle_stage(r, stage, ndim, err, alive, removed, minor)
 
 
 def _validate_particle_model(r, stage, ndim, err):
@@ -1249,12 +1270,14 @@ def check_bodies(bg, ctx: str, err, code: str) -> set[int]:
     return set(vals.tolist())
 
 
-def _validate_particle_stage(r, stage, ndim, err, alive, removed):
+def _validate_particle_stage(r, stage, ndim, err, alive, removed,
+                             minor=FORMAT_MINOR_VERSION_PARTICLES):
     kind = r.stage_attrs(stage).get("KIND")
     if kind not in ("transient", "static"):
         err(f"C2-KIND: {stage}: KIND {kind!r} must be transient|static for particles")
     lo, hi, reg_ids = _validate_particle_model(r, stage, ndim, err)
-    _validate_particle_only_stage(r, stage, ndim, err)
+    globals_ok = minor >= FORMAT_MINOR_VERSION_MPM_GLOBALS
+    _validate_particle_only_stage(r, stage, ndim, err, globals_ok)
 
     op = r.f[f"{stage}/RESULTS/ON_PARTICLES"]
     octx = f"{stage}/RESULTS/ON_PARTICLES"
@@ -1286,6 +1309,8 @@ def _validate_particle_stage(r, stage, ndim, err, alive, removed):
     # readers key outputs by index / STEP, never by TIME.
     if np.any(~np.isfinite(times)):
         err(f"C2-AXES: {octx}/TIME not finite")
+    if globals_ok:
+        _validate_particle_globals(r, stage, ndim, steps, times, err)
     if (offs.shape[0] != T + 1 or offs[0] != 0 or np.any(np.diff(offs) < 0)
             or offs[-1] != ids.shape[0]):
         err(f"C2-OFF: {octx}/OFFSETS must be [T+1], start at 0, never decrease, end at len(ID)")
@@ -1314,13 +1339,14 @@ def _validate_particle_stage(r, stage, ndim, err, alive, removed):
     return alive, removed
 
 
-def _validate_particle_only_stage(r, stage, ndim, err) -> None:
+def _validate_particle_only_stage(r, stage, ndim, err, globals_ok=False) -> None:
     """C2-EMPTY (232a §2.3): a particle stage with no FE nodes is written exactly as
     LadrunoRecorder writes an empty stage (LadrunoRecorder.cpp, writeModel + the WP-165
     MP-8 branch of writeModelNodes): EMPTY_PARTITION = 1, NODES/ID int32 [0 x 1],
     NODES/COORDINATES float64 [0 x ndm], an empty MODEL/ELEMENTS, and empty
     RESULTS/ON_NODES, ON_ELEMENTS, ON_DOMAIN, ON_REGIONS. Today's readers skip it as an
-    empty stage. A stage with nodes must not claim EMPTY_PARTITION."""
+    empty stage. A stage with nodes must not claim EMPTY_PARTITION. WP-309: at minor >= 5
+    ON_DOMAIN may hold the global series (C2-GLOB checks them)."""
     sg = r.f[stage]
     nodes = r.f.get(f"{stage}/MODEL/NODES")
     if nodes is None or "ID" not in nodes or "COORDINATES" not in nodes:
@@ -1344,11 +1370,91 @@ def _validate_particle_only_stage(r, stage, ndim, err) -> None:
         probs.append("MODEL/ELEMENTS missing or not empty")
     for g in EMPTY_RESULT_GROUPS:
         grp = r.f.get(f"{stage}/RESULTS/{g}")
+        if g == "ON_DOMAIN" and globals_ok and grp is not None:
+            continue
         if grp is None or len(grp):
             probs.append(f"RESULTS/{g} missing or not empty")
     if probs:
         err(f"C2-EMPTY: {stage}: particle-only stage is not the recorder's empty stage: "
             + "; ".join(probs))
+
+
+def _validate_particle_globals(r, stage, ndim, steps, times, err) -> None:
+    """C2-GLOB (WP-309, minor >= 5): RESULTS/ON_DOMAIN/<series> of a particle stage, the
+    recorder's ON_DOMAIN layout (schema §7.0 / §7.1): result-group attrs, ID int32 [[0]],
+    DATA float64 [T x 1 x nComp] finite, STEP int32 / TIME float64 equal to ON_PARTICLES's.
+    The three summary series are required; the contact series come together. In a
+    particle-only stage every ON_DOMAIN member is a series of the catalogue."""
+    path = f"{stage}/RESULTS/ON_DOMAIN"
+    od = r.f.get(path)
+    if od is None:
+        err(f"C2-GLOB: {path} missing")
+        return
+    nodes = r.f.get(f"{stage}/MODEL/NODES/ID")
+    particle_only = nodes is None or nodes.shape[0] == 0
+    T = steps.shape[0]
+    for name in PARTICLE_GLOBALS_ALWAYS:
+        if name not in od:
+            err(f"C2-GLOB: {path}/{name} missing (required at minor >= {FORMAT_MINOR_VERSION_MPM_GLOBALS})")
+    have_contact = [n for n in PARTICLE_GLOBALS_CONTACT if n in od]
+    if have_contact and len(have_contact) != len(PARTICLE_GLOBALS_CONTACT):
+        err(f"C2-GLOB: {path}: the contact series come together, found only {have_contact}")
+    for name in od:
+        ctx = f"{path}/{name}"
+        if name not in PARTICLE_GLOBAL_SERIES:
+            if particle_only:
+                err(f"C2-GLOB: {ctx}: not a particle-stage global series")
+            continue
+        g = od[name]
+        if not isinstance(g, h5py.Group):
+            err(f"C2-GLOB: {ctx}: must be a group")
+            continue
+        comps_of, dim, dtype_code = PARTICLE_GLOBAL_SERIES[name]
+        miss = [k for k in ("DISPLAY_NAME", "COMPONENTS", "TYPE", "DATA_TYPE", "PARTITION_REDUCTION")
+                if k not in g.attrs]
+        if miss:
+            err(f"C2-GLOB: {ctx}: attributes missing {miss}")
+            continue
+        if not str(_attr(g, "DISPLAY_NAME")):
+            err(f"C2-GLOB: {ctx}: DISPLAY_NAME is empty")
+        if _attr(g, "PARTITION_REDUCTION") != "NONE":
+            err(f"C2-GLOB: {ctx}: PARTITION_REDUCTION must be NONE")
+        if int(_attr(g, "TYPE")) != 0 or int(_attr(g, "DATA_TYPE")) != dtype_code:
+            err(f"C2-GLOB: {ctx}: TYPE must be 0 and DATA_TYPE {dtype_code}")
+        got_dim = str(_attr(g, "DIMENSION")) if "DIMENSION" in g.attrs else ""
+        if got_dim != dim:
+            err(f"C2-GLOB: {ctx}: DIMENSION {got_dim!r} != {dim!r}")
+        comps = str(_attr(g, "COMPONENTS")).split(",")
+        if any(not c for c in comps) or len(set(comps)) != len(comps):
+            err(f"C2-GLOB: {ctx}: COMPONENTS {comps!r} has an empty or repeated label")
+        if comps_of is not None:
+            if comps != comps_of(ndim):
+                err(f"C2-GLOB: {ctx}: COMPONENTS {comps!r} != {comps_of(ndim)!r}")
+        else:                       # gridvelForce: <label>.F<axis> per gridvel, axes in order
+            want = [f".F{a}" for a in _XYZ[:ndim]]
+            if len(comps) % ndim or any(
+                    not comps[i].endswith(want[i % ndim])
+                    or comps[i][:-3] != comps[i - i % ndim][:-3] for i in range(len(comps))):
+                err(f"C2-GLOB: {ctx}: COMPONENTS {comps!r} must be <name>.F{'/'.join(_XYZ[:ndim])} per gridvel")
+        miss = [k for k in ("ID", "DATA", "STEP", "TIME") if k not in g or not isinstance(g[k], h5py.Dataset)]
+        if miss:
+            err(f"C2-GLOB: {ctx}: datasets missing {miss}")
+            continue
+        for k in ("ID", "DATA", "STEP", "TIME"):
+            check_filters(g[k], f"{ctx}/{k}", err, "C2-FILTER")
+        if not _dtype_is(g["ID"], "<i4") or g["ID"].shape != (1, 1) or int(g["ID"][0, 0]) != 0:
+            err(f"C2-GLOB: {ctx}/ID must be int32 [[0]]")
+        d = g["DATA"]
+        if not _dtype_is(d, "<f8") or d.shape != (T, 1, len(comps)):
+            err(f"C2-GLOB: {ctx}/DATA must be float64 ({T}, 1, {len(comps)}), got {d.dtype} {d.shape}")
+        elif d.size and not np.all(np.isfinite(d[...])):
+            err(f"C2-GLOB: {ctx}/DATA has non-finite values")
+        gs = np.asarray(g["STEP"][...]).reshape(-1)
+        gt = np.asarray(g["TIME"][...]).reshape(-1)
+        if not _dtype_is(g["STEP"], "<i4") or not np.array_equal(gs, steps):
+            err(f"C2-GLOB: {ctx}/STEP must be int32 and equal ON_PARTICLES/STEP")
+        if not _dtype_is(g["TIME"], "<f8") or not np.array_equal(gt, times):
+            err(f"C2-GLOB: {ctx}/TIME must be float64 and equal ON_PARTICLES/TIME")
 
 
 def _validate_particle_field(item, name, fctx, ndim, S, lo, hi, err) -> None:

@@ -85,6 +85,14 @@ struct WriterConfig {
   std::vector<std::string> fields;   // POSITION always first
 };
 
+// WP-309: a global series of the particle stage, RESULTS/ON_DOMAIN/<name> (schema §7.0 / §7.1,
+// the layout of the recorder's ON_DOMAIN/energyBalance): ID [[0]], DATA [T x 1 x nComp],
+// STEP [T], TIME [T], one row per particle output.
+struct GlobalSeries {
+  std::string name, display, components, dimension, description;
+  int dataType = 0;         // ResultDataType: 0 scalar, 1 vectorial
+};
+
 struct StageMeta {
   int    epoch = 0;
   int    patternTag = -1;
@@ -101,6 +109,7 @@ struct StageMeta {
   std::vector<long long> id;
   std::vector<int> body, mat;
   std::vector<double> mass;
+  std::vector<GlobalSeries> globals;   // WP-309: RESULTS/ON_DOMAIN, in this order
 };
 
 class ParticleWriter {
@@ -118,9 +127,11 @@ class ParticleWriter {
   bool stageOpen(void) const;
   int  stageEpoch(void) const;
   // One output: ids (strictly increasing), and for each configured field its
-  // rows (ids.size() x nComp, row-major, in the order of cfg.fields).
+  // rows (ids.size() x nComp, row-major, in the order of cfg.fields); WP-309: and one
+  // row (nComp values) per global series of the stage, in StageMeta::globals order.
   int  writeOutput(int step, double time, const std::vector<long long> &ids,
-                   const std::vector<std::vector<double> > &fieldRows, std::string &err);
+                   const std::vector<std::vector<double> > &fieldRows,
+                   const std::vector<std::vector<double> > &globalRows, std::string &err);
   int  numOutputs(void) const;
   void flush(void);
   // Flush when cfg.flushSeconds of wall clock passed since the last flush: a

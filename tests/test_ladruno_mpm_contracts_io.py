@@ -7,7 +7,7 @@ synchrony").
   (tests/data/mpm/particle_set_v1.h5) all or nothing, opening the path as given,
   and refuses every malformed variant loudly, naming the rule;
 * `mpm output` writes the .ladruno particle group (FORMAT_VERSION 1,
-  FORMAT_MINOR_VERSION 2): every file passes ladruno_format.validate() and
+  FORMAT_MINOR_VERSION 5 since WP-309): every file passes ladruno_format.validate() and
   tests/mpm_contracts.py::validate_particle_results;
 * the round trip Contract 1 -> run -> Contract 2 keeps SET_ID, bodies, units,
   the registry and output 0 (232a §3);
@@ -210,7 +210,7 @@ def test_round_trip_contract1_run_contract2(tmp_path):
     with h5py.File(out, "r") as f:
         info = f["INFO"].attrs
         assert int(np.atleast_1d(info["FORMAT_VERSION"])[0]) == 1
-        assert int(np.atleast_1d(info["FORMAT_MINOR_VERSION"])[0]) == 2
+        assert int(np.atleast_1d(info["FORMAT_MINOR_VERSION"])[0]) == lf.FORMAT_MINOR_VERSION_MPM_GLOBALS  # WP-309
         st = f["MODEL_STAGE[0]"]
         assert lf._attr(st, "KIND") == "transient"
         assert int(lf._attr(st, "EMPTY_PARTITION")) == 1

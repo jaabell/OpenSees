@@ -23,7 +23,7 @@ WP-308 file (V1, V5, V6) holds `UNIT_LENGTH = "unspecified"`: the decks seed par
 `mpm particle` / `mpm body` and never call `mpm units`. There is also no `recorder ladruno` unit
 code to reuse: the recorder writes no unit attribute at all. An FE `.ladruno` gets its units
 from apeGmsh, which stamps `INFO/PROVENANCE@units` after the run (schema §7b.1). The fix is
-therefore one line per deck (`mpm units N m s -system N_m_s`, or whatever system the deck uses),
+therefore one line per deck (`mpm units m N s -system N_m_s`, or whatever system the deck uses),
 plus a warning, so a missing declaration is never silent again:
 - **`mpm output` warns once per stage** when the units are still `"unspecified"`, and names the
   command that fixes it.
@@ -103,8 +103,13 @@ writer always writes the three `always` series, so every new `mpm output` file i
 | **G1 round trip** | A 2D mode-F two-body contact deck and a 2D mode-A gridvel deck, `-every 1`, one `mpm analyze 1 dt` per output. After each step, the queries in the table's last column are captured. | Every series row `k` is **bit-equal** to the query at output `k` (and output 0 to the queries before the first step); series `STEP` / `TIME` equal `ON_PARTICLES`'s. Each of the seven series is checked. |
 | **G2 old-file read** | The three committed minor-2 fixtures (`tests/data/mpm/particles_{v1m2,mixed_v1m2,torn_v1m2}.ladruno`); a new minor-5 file. | The fixtures validate with the new validator and read through `tests/mpm_contracts.py` (`committed_outputs`, `particle_output`) exactly as before. The minor-5 file reads through the same unchanged reader paths, with the same `ON_PARTICLES` content as a run written without the series could hold. apeGmsh's viewer opening a minor-5 file is the viewer session's evidence, not this gate. |
 | **G3 bit-identical** | Each G1 deck run twice, with and without `mpm output`. | `particleData x v sig` and `mpm info summary` byte-equal at every step. |
-| **G4 mutants** | One per series: a copy of the G1 file with one element of that series' `DATA` moved by one ulp, and one with the group removed. One per C2-GLOB rule: a malformed copy. | G1's check fails on every value mutant; the validator refuses every group-removed mutant and every C2-GLOB mutant, with its rule code. |
-| **G5 units** | A deck with no `mpm units`; the same deck with `mpm units N m s -system N_m_s`. | The first prints the warning once per stage; the second writes `UNIT_SYSTEM = "N_m_s"` and no warning. |
+| **G4 mutants** | One per series: a copy of the G1 file with one element of that series' `DATA` moved by one ulp, and one with the group removed. One per C2-GLOB rule: a malformed copy. | G1's check fails on every value mutant and every group-removed mutant; the validator also refuses a removed required series (`kineticEnergy`, `momentum`, `maxSpeed`) or a partial contact set, and every C2-GLOB mutant, with its rule code. |
+| **G5 units** | A deck with no `mpm units`; the same deck with `mpm units m N s -system N_m_s`. | The first prints the warning once per stage; the second writes `UNIT_SYSTEM = "N_m_s"` and no warning. |
+
+*Amended before any run (2026-12-16):* G4 first said the validator refuses every
+group-removed mutant. It cannot for `gridvelForce` or a whole contact set, whose presence
+depends on the deck (gridvels, contact rows), not on anything in the file; G1's check catches
+those removals instead.
 
 G4's mutants are file-level, not source-level: the box shares one MSVC with other WPs, and a
 rebuild per source mutant would cost seven full builds. A file mutant shows that G1 and the
