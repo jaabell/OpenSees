@@ -220,6 +220,17 @@ bodies are seen whole).
                 constant after construction is waived with a reason:
                     // ladruno-lint: thread-class-ok <reason>
 
+  tcl-integrator-install  (no alias; WP-171 follow-up) A branch of the
+                classic-Tcl `integrator` command (`ladrunoSpecifyIntegratorImpl`
+                in SRC/tcl/commands.cpp) that assigns theStatic/Transient-
+                Integrator but never calls `ladrunoSetIntegratorIfAny`. Stock
+                TRBDF2, TRBDF3, Houbolt, BackwardEuler and GimmeMCK did this:
+                switched after `analysis Transient`, the command returned TCL_OK
+                and the analysis kept integrating with the OLD integrator. The
+                install must stay per branch: `setIntegrator` deletes the
+                integrator it holds, so a second install of the same pointer is
+                a use-after-free. No waiver.
+
 A waiver needs a reason of at least 12 characters, and a waiver that no longer
 suppresses anything is itself a finding (stale).
 
@@ -1733,6 +1744,52 @@ def check_thread_class_static(root, rel, used_waivers=None):
     return findings
 
 
+TCL_INTEGRATOR_FILE = "SRC/tcl/commands.cpp"
+TCL_INTEGRATOR_IMPL = re.compile(r"^ladrunoSpecifyIntegratorImpl\s*\(", re.M)
+TCL_INTEGRATOR_BRANCH = re.compile(r"\bif\s*\(\s*\(?\s*strcmp\s*\(\s*argv\s*\[\s*1\s*\]")
+TCL_INTEGRATOR_ASSIGN = re.compile(r"\bthe(Static|Transient)Integrator\s*=(?!=)(?!\s*0\s*;)")
+TCL_INTEGRATOR_NAME = re.compile(r'strcmp\s*\(\s*argv\s*\[\s*1\s*\]\s*,\s*"([^"]+)"')
+
+
+def check_tcl_integrator_install(root, rel):
+    """tcl-integrator-install (WP-171 follow-up): every `argv[1]` branch of the classic-Tcl
+    `integrator` command that builds an integrator must hand it to an existing analysis through
+    `ladrunoSetIntegratorIfAny`. Stock TRBDF2/TRBDF3/Houbolt/BackwardEuler/GimmeMCK did not:
+    switched after `analysis Transient`, the command returned TCL_OK and the analysis kept the
+    old integrator. A double install is no fix -- `setIntegrator` deletes the integrator it
+    holds -- so the install stays per branch and this rule checks each one."""
+    path = root / TCL_INTEGRATOR_FILE
+    if not path.is_file():
+        return []
+    raw_text = path.read_text(encoding="utf-8", errors="replace")
+    raw = raw_text.split("\n")
+    cl = clean(raw_text)
+    text = "\n".join(cl)
+    m = TCL_INTEGRATOR_IMPL.search(text)
+    if not m:
+        return [f"tcl-integrator-install {rel(path)}: `ladrunoSpecifyIntegratorImpl` not found; "
+                "update the rule if the function was renamed"]
+    body_open = text.index("{", m.end())
+    depth, body_close = 0, len(text)
+    for k in range(body_open, len(text)):          # brace match (`_balanced_end` is parens only)
+        depth += {"{": 1, "}": -1}.get(text[k], 0)
+        if depth == 0:
+            body_close = k
+            break
+    starts = [body_open + b.start() for b in TCL_INTEGRATOR_BRANCH.finditer(text[body_open:body_close])]
+    findings = []
+    for k, st in enumerate(starts):
+        seg = text[st:starts[k + 1] if k + 1 < len(starts) else body_close]
+        if TCL_INTEGRATOR_ASSIGN.search(seg) and "ladrunoSetIntegratorIfAny" not in seg:
+            line = text.count("\n", 0, st) + 1
+            nm = TCL_INTEGRATOR_NAME.search(raw[line - 1])
+            findings.append(
+                f"tcl-integrator-install {rel(path)}:{line}: branch "
+                f"'{nm.group(1) if nm else '?'}' builds an integrator but never calls "
+                "ladrunoSetIntegratorIfAny, so switching to it on a live analysis is a silent no-op")
+    return findings
+
+
 # --------------------------------------------------------------------------
 # the rule registry (WP-162). One entry per rule, named by slug. `alias` is the
 # pre-WP-162 L-number, accepted by --only for one release.
@@ -1795,6 +1852,9 @@ _RULE_LIST = [
     Rule("reaction-scatter", None, check_reaction_scatter, None, "element headers",
          "an element that overrides `addResistingForceToNodalReaction` without "
          "`ladrunoThreadSafeReaction() == false`: the threaded reaction loop would skip its override"),
+    Rule("tcl-integrator-install", None, check_tcl_integrator_install, None, "classic-Tcl integrator",
+         "a classic-Tcl `integrator` branch that builds an integrator without `ladrunoSetIntegratorIfAny`: "
+         "switching to it on a live analysis was a silent no-op (WP-171 follow-up)"),
 ]
 RULES = {r.slug: r for r in _RULE_LIST}
 ALIASES = {r.alias: r.slug for r in _RULE_LIST if r.alias}

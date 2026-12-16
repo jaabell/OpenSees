@@ -5943,14 +5943,17 @@ ladrunoSpecifyIntegratorImpl(ClientData clientData, Tcl_Interp *interp, int argc
 
   else if ((strcmp(argv[1],"TRBDF2") == 0) || (strcmp(argv[1],"Bathe") == 0)) {
     theTransientIntegrator = new TRBDF2();           
+      ladrunoSetIntegratorIfAny(theTransientAnalysis, theTransientIntegrator);   // Ladruno WP-171 follow-up
   }
 
   else if ((strcmp(argv[1],"TRBDF3") == 0) || (strcmp(argv[1],"Bathe3") == 0)) {
       theTransientIntegrator = new TRBDF3();     
+      ladrunoSetIntegratorIfAny(theTransientAnalysis, theTransientIntegrator);   // Ladruno WP-171 follow-up
   }
 
   else if (strcmp(argv[1],"Houbolt") == 0) {
       theTransientIntegrator = new Houbolt();     
+      ladrunoSetIntegratorIfAny(theTransientAnalysis, theTransientIntegrator);   // Ladruno WP-171 follow-up
   }
   
   /*else if (strcmp(argv[1],"ParkLMS3") == 0) {
@@ -5966,6 +5969,7 @@ ladrunoSpecifyIntegratorImpl(ClientData clientData, Tcl_Interp *interp, int argc
           }
       }
       theTransientIntegrator = new BackwardEuler(optn);     
+      ladrunoSetIntegratorIfAny(theTransientAnalysis, theTransientIntegrator);   // Ladruno WP-171 follow-up
   }
 
   
@@ -5979,6 +5983,7 @@ ladrunoSpecifyIntegratorImpl(ClientData clientData, Tcl_Interp *interp, int argc
   
   else if (strcmp(argv[1],"GimmeMCK") == 0 || strcmp(argv[1],"ZZTop") == 0) {
     theTransientIntegrator = (TransientIntegrator*)OPS_GimmeMCK();
+      ladrunoSetIntegratorIfAny(theTransientAnalysis, theTransientIntegrator);   // Ladruno WP-171 follow-up
    }
   else if (strcmp(argv[1],"StagedNewmark") == 0) {
     theTransientIntegrator = (TransientIntegrator*)OPS_StagedNewmark();

@@ -70,4 +70,5 @@ Named by slug (WP-162): a new rule takes a new slug in `RULES` (`ci/check_quirk_
 | `thread-static` | — | `// ladruno-lint: thread-ok <reason>` | threaded materials | a plain function-scope `static` in a material that opts into the WP-107/WP-192 threaded element loops: one object shared by every instance on every thread (WP-239) |
 | `thread-class-static` | — | `// ladruno-lint: thread-class-ok <reason>` | threaded materials | a class-scope static data member in a material that opts into the threaded loops: the getStress/getTangent class-static return buffer, shared by every thread (WP-258) |
 | `reaction-scatter` | — | — | element headers | an element that overrides `addResistingForceToNodalReaction` without `ladrunoThreadSafeReaction() == false`: the threaded reaction loop would skip its override |
+| `tcl-integrator-install` | — | — | classic-Tcl integrator | a classic-Tcl `integrator` branch that builds an integrator without `ladrunoSetIntegratorIfAny`: switching to it on a live analysis was a silent no-op (WP-171 follow-up) |
 <!-- quirk-rules:end -->
