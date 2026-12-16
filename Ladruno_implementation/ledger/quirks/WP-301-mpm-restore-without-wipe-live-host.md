@@ -28,3 +28,8 @@ Parameters that point into the replaced particle materials are cleaned and regis
 the restored ones from their kept argv. A `Parameter::clean()` on a Parameter that stays in the
 Domain leaves a tag that `updateParameter` reaches nothing through and that a re-issue refuses as
 a duplicate: never clean a Parameter whose target survives.
+
+#### Follow-up (WP-306)
+
+The rebuild is no longer silent: on a datastore, `Domain::recvSelf` prints one WARNING naming the
+Parameter tags and the recorder count it deletes (#1301); they still have to be re-issued.

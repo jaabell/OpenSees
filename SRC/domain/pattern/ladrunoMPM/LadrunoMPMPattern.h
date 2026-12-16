@@ -198,6 +198,9 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // no step may read: `mpm analyze`, `mpm reset` and `criticalTimeStep` refuse until a restore
   // succeeds (or the host is removed / the model wiped).
   bool restoreRefused(void) const { return restoreRefusedFlag; }
+  // WP-306 (#1128): empty, or a message naming the first gridvel that is startless() -- only a
+  // restored record can hold one (a pack written before WP-306); `mpm analyze` refuses it.
+  std::string startlessGridVel(void) const;
 
   double criticalTimeStep(void);
   // Run nSteps explicit steps of dt. 0 on success; -1 on a refusal or failure
@@ -387,6 +390,10 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
     // the prescribed component a at a node with coordinates c, at step factor fac
     double valueAt(int a, const double *c, int nd, double fac) const;
     bool   presentAt(double t) const;
+    // WP-306 (#1128): a moving box (`track` / `translate`) with neither `start` nor `profile`.
+    // Its start is the absent sentinel -1e300, so displacementFactor is ~1e300 and the box
+    // prescribes nothing: addGridVel refuses it, and `mpm analyze` refuses a restored one.
+    bool   startless() const;
     double displacementFactor(double t) const;      // Phi(t) (profile) or max(t - start, 0)
     double stepFactor(double t, double h) const;    // (Phi(t+h) - Phi(t)) / h, or 1
     void   boxAt(double t, double lo_[3], double hi_[3]) const;

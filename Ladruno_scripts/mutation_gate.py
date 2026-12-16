@@ -255,7 +255,16 @@ FAMILIES = {
                           # at 1 and 4 threads, G-X (b) and G-OLD (a), which restore no
                           # matrix-free pack. Below 4 cores the t4 arms skip (8/11 = 0.727), so
                           # the floor sits just under that: 0.72.
-                          "RSTNOMF": ["test_ladruno_mpm_modea_mf_restart.py"]},
+                          "RSTNOMF": ["test_ladruno_mpm_modea_mf_restart.py"],
+                          # WP-306 (H5): GVSTARTLESS makes GridVel::startless() false (#1128: a
+                          # `track` / `translate` gridvel with no `start` or `profile` is accepted
+                          # and a restored one runs), RSTSILENT skips Domain::recvSelf's rebuild
+                          # warning (#1301). Gate rows: GVSTARTLESS turns H2 and H3 red, RSTSILENT
+                          # turns H4 red. Floors provisional at one kill (0.01) until measured by
+                          # hand, #1300 (mutation_gate.py run finds no tests on Windows); then
+                          # ratchet to just under the score, never lower.
+                          "GVSTARTLESS": ["test_ladruno_mpm_hardening.py"],
+                          "RSTSILENT": ["test_ladruno_mpm_hardening.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
         # (232l_mpm_two_phase.md, T11), re-measured 14/14 on the WP-265 tree (9487ef843,
         # 2026-11-29); the floor stays under it like the others. Every one of them must die.
@@ -264,11 +273,15 @@ FAMILIES = {
                       "RSTFRESH": ["test_ladruno_mpm_modef_restart::test_g1_python"],
                       "RSTNOTALLY": ["test_ladruno_mpm_modef_restart::test_g1_python"],
                       "RSTNOROWS": ["test_ladruno_mpm_modef_restart::test_g1_python"],
-                      "RSTNOMF": ["test_ladruno_mpm_modea_mf_restart::test_gmf_restore_"]},
+                      "RSTNOMF": ["test_ladruno_mpm_modea_mf_restart::test_gmf_restore_"],
+                      "GVSTARTLESS": ["test_ladruno_mpm_hardening::test_h2_startless_gridvel_refused",
+                                      "test_ladruno_mpm_hardening::test_h3_"],
+                      "RSTSILENT": ["test_ladruno_mpm_hardening::test_h4_restore_without_wipe_warns"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
                       "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42,
                       "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17,
-                      "RSTNOMF": 0.72},   # WP-303: measured, see paths_by_mode
+                      "RSTNOMF": 0.72,   # WP-303: measured, see paths_by_mode
+                      "GVSTARTLESS": 0.01, "RSTSILENT": 0.01},   # WP-306: provisional, measured by hand, #1300
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended

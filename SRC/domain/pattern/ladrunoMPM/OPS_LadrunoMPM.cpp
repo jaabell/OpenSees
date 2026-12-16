@@ -1375,6 +1375,13 @@ int OPS_LadrunoMPM(void)
     if (h->restoreRefused())                   // WP-301 round 5
       return fail("analyze -- a restore of this host failed after it began to overwrite it; the"
                   " state is not consistent: refused until a restore succeeds");
+    {                                          // WP-306 (#1128): one refusal for all three paths
+      const std::string gv = h->startlessGridVel();
+      if (!gv.empty()) {
+        opserr << "ERROR mpm analyze -- " << gv.c_str() << "\n";
+        return -1;
+      }
+    }
     if (h->mode() != LadrunoMPMPattern::MODE_EXPLICIT) {
       LadrunoMPMAnalysisRefs none;
       if (h->matrixFreeSolver()) {

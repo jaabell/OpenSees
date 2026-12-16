@@ -316,6 +316,11 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   `database` command, a new channel, or after a mode-A step, whose re-seed is a change) Domain
   rebuilds everything instead (`Domain::clearAll`): the continuation equals `wipe` + restore bit
   for bit, and, as with `wipe`, the user's recorders and Parameters are gone (re-issue them).
+  Since WP-306 (#1301) that rebuild says so: on a datastore, when the Domain holds a Parameter or
+  a recorder, `Domain::recvSelf` prints one `WARNING Domain::recvSelf -- this restore rebuilds
+  the Domain as `wipe` does …` naming every Parameter tag and the recorder count it deletes
+  (an MPM soil stage switch is a Parameter). A `wipe` + restore, which has none left, and the
+  live-host path stay quiet. Nothing else changes.
   `mpm debug restoreProbe` returns [`recvSelf` calls on this host object, the own materials the
   last one released] (a test hook).
 - **A record that fails** (a material that does not arrive, a broker miss, a particle with no
@@ -324,6 +329,11 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   null material. A restore that fails after it began to overwrite the host (anything after the
   version and mode check, e.g. an invalid contact row) marks the host restore-refused: `mpm
   analyze`, `mpm reset` and `mpm criticalTimeStep` refuse until a restore succeeds (or `wipe`).
+- **A startless gridvel in an old pack** (WP-306, #1128). A pack written before WP-306 can hold
+  a `track` / `translate` gridvel with neither `start` nor `profile` (its start the absent
+  sentinel −1e300, §7). It restores, and `mpm analyze` refuses it in either mode with `ERROR mpm
+  analyze -- gridvel '<name>' has track|translate without `start` or `profile` …`: re-issue the
+  model with a start.
 - **Pack version 6** (both modes) = version 5 + the `mpm contact` rows (A, B, mu, in key order),
   the 15 tallies of `mpm debug contact` (indices 1–15: the last step's and the cumulative ones),
   and the anti-locking flags of the last step and the epoch's counts. A pack below 6 restores
@@ -389,6 +399,13 @@ zmin, zmax`, then every `fix` (a fixed component wins). Second-projection operat
 tangential part untouched — friction is applied once per step), then every `fix`.
 
 Domain `fix`, `sp` and load patterns never reach the grid (ADR §5.2 step 2).
+
+**`gridvel` (both modes; grammar: `tests/mpm_implicit_interface.md` §5 and the guide).** A moving box needs a
+start time: `track <axis>` or `translate <axis>` takes `start <t0>` or `profile <t0> <Tr> <t1>`.
+Without either, the stored start is the absent sentinel −1e300, so the box would move by
+v × 1e300 and prescribe nothing; since WP-306 (#1128) `mpm gridvel` refuses that form, naming
+`start` and `profile`, and registers nothing (the name stays free). A fixed box (no `track`, no
+`translate`) without `start` is present from t = 0, as before.
 
 ## 8. The incremental hypo-kernel entry
 
