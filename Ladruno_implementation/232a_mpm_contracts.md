@@ -608,6 +608,41 @@ row  = np.searchsorted(PARTICLES["ID"][...], ids)  # registry rows: body, materi
 A field's full history for one particle is a gather over outputs. A dense `[T, M, nComp]` view, with
 NaN where a particle is absent, is a reader convenience, not the stored layout.
 
+### 2.5a `RESULTS/ON_DOMAIN` — global series of the particle stage (minor 5, WP-309)
+
+> **Amendment (WP-309, PR #1335, 2026-12-16).** At `FORMAT_MINOR_VERSION >= 5` a particle stage's
+> `RESULTS/ON_DOMAIN` holds global series, one row per particle output. Below 5 it stays empty
+> (C2-EMPTY unchanged). Design and gates: `309_mpm_output_gaps.md`.
+
+- **Layout: the recorder's `ON_DOMAIN` group** (schema §7.0 / §7.1, the layout of AEM minor 4's
+  `ON_DOMAIN/energyBalance`). Each series `<name>/` has the attrs `DISPLAY_NAME`, `COMPONENTS`,
+  `DIMENSION` (absent ≡ `""`), `DESCRIPTION`, `TYPE = 0`, `DATA_TYPE` and
+  `PARTITION_REDUCTION = "NONE"`; `ID` int32 `[1 × 1] = [[0]]`; `DATA` float64
+  `[T × 1 × nComp]`; `STEP` int32 `[T]` and `TIME` float64 `[T]`, equal to `ON_PARTICLES`'s.
+- **The catalogue**, each one equal to an engine query at the output:
+
+  | Series | `COMPONENTS` | `DIMENSION` | `DATA_TYPE` | Present | Equals |
+  |---|---|---|---|---|---|
+  | `kineticEnergy` | `KE` | `F*L` | 0 | always | `mpm info summary`[ndm+2] |
+  | `momentum` | `Px,Py[,Pz]` | `F*t` | 1 | always | `mpm info summary`[1…ndm] |
+  | `maxSpeed` | `vmax` | `L/t` | 0 | always | `mpm info summary`[ndm+1] |
+  | `gridvelForce` | `<name>.Fx,<name>.Fy[,<name>.Fz]` per gridvel | `F` | 1 | mode A with gridvels when the stage opens | `mpm condForce <name>` |
+  | `contactCounts` | `nRows,accepted,nPair,nApproach,nStick,nZeroNormal,nRefused,nSteps,nApproach2,nGapOpen` | absent | 0 | mode F with contact rows when the stage opens | `mpm debug contact` [0–6, 10, 14, 15] |
+  | `contactImpulse` | `Jn,Jt,JnCum,JtCum` | `F*t` | 0 | with `contactCounts` | `mpm debug contact` [7, 8, 11, 12] |
+  | `contactWork` | `W,WCum` | `F*L` | 0 | with `contactCounts` | `mpm debug contact` [9, 13] |
+
+  A gridvel name that is empty, repeated, or holds a comma or a space is labelled
+  `gridvel<i>` (in `mpm gridvel` order).
+- **Append order and crash rule.** The series rows are appended first in an output, with the
+  field `DATA` rows (§2.5 step 1), so the write barrier and the `OFFSETS` commit cover them. A
+  reader takes the first `T'` rows of each series; rows beyond `T'` belong to the torn output.
+- **C2-GLOB** (`ladruno_format._validate_particle_globals`): the three summary series are
+  required; the contact series come together; in a particle-only stage every `ON_DOMAIN` member
+  is in the catalogue; attrs, dtypes, shapes, `ID = [[0]]`, finite `DATA`, and `STEP` / `TIME`
+  equal to `ON_PARTICLES`'s.
+- **Older readers** key on minor `>= 2`, read `ON_PARTICLES`, and skip `ON_DOMAIN` (the stage is
+  still `EMPTY_PARTITION = 1`). apeGmshViewer main opened a minor-5 file this way on 2026-12-16.
+
 ### 2.6 The field catalogue
 
 The names below are reserved. When one of these fields is written, its `COMPONENTS` must be exactly
@@ -791,6 +826,8 @@ after loading `particle_set_v1.h5`; `tests/test_mpm_contracts.py` checks the map
   SWMR-read open (`mpm_contracts.particle_stage_report`);
   that a live run refuses a locking reader; and the two writer fixes ported from WP-233 (a
   presized root, HDF5 locking off with the guard lock), with the reset-window replay.
+- **2026-12-16, WP-309 (PR #1335):** §2.5a, the particle stage's `ON_DOMAIN` global series,
+  `FORMAT_MINOR_VERSION = 5`; C2-EMPTY admits them at minor `>= 5`; rule C2-GLOB.
 - **Gate before code.** The owner must ratify apeGmsh ADR 0134 (`232a_apegmsh_adr_draft.md`, through
   apeGmsh's T coordinator and maintainer) before 232c's particle-set reader and `.ladruno` writer,
   and before 232d, start (ADR §9, "Gate before code (232a)").

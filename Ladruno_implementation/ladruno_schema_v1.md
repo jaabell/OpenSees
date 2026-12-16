@@ -621,7 +621,9 @@ ENVELOPES/ON_ELEMENTS/<display>/<bucket>/           (element: nested + COLUMN_MA
 
 `MODEL_STAGE[*]/MODEL/PARTICLES` and `RESULTS/ON_PARTICLES` add MPM particle output.
 The change is additive. `FORMAT_VERSION` stays 1, and a file that holds a particle group writes
-`FORMAT_MINOR_VERSION = 2`.
+`FORMAT_MINOR_VERSION = 2`. WP-309 adds the particle stage's `RESULTS/ON_DOMAIN` global
+series at `FORMAT_MINOR_VERSION = 5` ([[232a_mpm_contracts]] §2.5a), laid out as §7.3's
+`ON_DOMAIN` groups.
 
 **The full contract is
 [[232a_mpm_contracts]] §2. It is the only copy until the move into this document, which is
