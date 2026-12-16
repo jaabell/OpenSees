@@ -20,6 +20,7 @@ target_sources(OPS_Material
     MultiYieldSurfaceClay.h
     PressureDependMultiYield.h
     PressureIndependMultiYield.h
+    SoilTensor6.h
     T2Vector.h
     PressureDependMultiYield02.h
     PressureDependMultiYield03.h
