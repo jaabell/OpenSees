@@ -1585,20 +1585,24 @@ int BezierTet10::sendSelf(int commitTag, Channel &theChannel)
 {
     int res = 0;
 
-    // tag + 10 nodes + matClassTag + matDbTag + useBbar + cMass + geomID + fbarMode = 17
+    // tag + 10 nodes + matClassTag + matDbTag + useBbar + cMass + geomID + fbarMode = 17,
+    // then the dbTags of the materials of Gauss points 2..NGAUSS. Each material needs its
+    // own: a datastore keys records on the tag, and a shared one keeps only the last point.
     // Ladruno: slot 15 carries the geometry-method id; slot 16 the F-bar variant.
-    static ID iData(17);
+    static ID iData(17 + NGAUSS - 1);
     iData(0) = this->getTag();
     for (int i = 0; i < NEN; i++)
         iData(i + 1) = connectedExternalNodes(i);
     iData(11) = theMaterial[0]->getClassTag();
-    int matDbTag = theMaterial[0]->getDbTag();
-    if (matDbTag == 0) {
-        matDbTag = theChannel.getDbTag();
-        for (int i = 0; i < NGAUSS; i++)
-            theMaterial[i]->setDbTag(matDbTag);
+    for (int i = 0; i < NGAUSS; i++) {
+        int matDbTag = theMaterial[i]->getDbTag();
+        if (matDbTag == 0) {
+            matDbTag = theChannel.getDbTag();
+            if (matDbTag != 0)
+                theMaterial[i]->setDbTag(matDbTag);
+        }
+        iData(i == 0 ? 12 : 16 + i) = matDbTag;
     }
-    iData(12) = matDbTag;
     iData(13) = useBbar ? 1 : 0;
     iData(14) = cMass ? 1 : 0;
     iData(15) = theGeom->getMethodID();   // Ladruno — geometry method
@@ -1628,14 +1632,13 @@ int BezierTet10::recvSelf(int commitTag, Channel &theChannel,
 {
     int res = 0;
 
-    static ID iData(17);
+    static ID iData(17 + NGAUSS - 1);
     res += theChannel.recvID(this->getDbTag(), commitTag, iData);
 
     this->setTag(iData(0));
     for (int i = 0; i < NEN; i++)
         connectedExternalNodes(i) = iData(i + 1);
     int matClassTag = iData(11);
-    int matDbTag = iData(12);
     useBbar = (iData(13) == 1);
     cMass = (iData(14) == 1);
     fbarMode = iData(16);                 // Ladruno — F-bar variant
@@ -1672,7 +1675,7 @@ int BezierTet10::recvSelf(int commitTag, Channel &theChannel,
                 return -1;
             }
         }
-        theMaterial[i]->setDbTag(matDbTag);
+        theMaterial[i]->setDbTag(iData(i == 0 ? 12 : 16 + i));
         res += theMaterial[i]->recvSelf(commitTag, theChannel, theBroker);
     }
 
