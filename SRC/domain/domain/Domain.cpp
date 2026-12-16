@@ -4109,8 +4109,9 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     // Ladruno WP-306 (#1301): a database restore that lands here rebuilds the Domain from the
     // record, as `wipe` + restore would: clearAll() deletes the user's Parameters and recorders,
     // and neither is in a database (Parameter::sendSelf is a no-op; recorders are never sent).
-    // Say so once, naming what is about to go, instead of dropping it silently -- an MPM soil
-    // stage switch is a Parameter. Print only; nothing else changes. Mutant RSTSILENT skips it.
+    // Say so once, naming what is about to go, instead of dropping it silently. The text is
+    // FE-neutral (any deck can land here); the MPM consequence -- a soil stage switch is a
+    // Parameter -- is in the MPM guide. Print only; nothing else changes. Mutant RSTSILENT skips it.
     // removeRecorder() nulls a slot without shrinking numRecorders: count the live ones.
     int liveRecorders = 0;
     for (int r = 0; r < numRecorders; r++)
@@ -4130,8 +4131,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
         opserr << ")";
       }
       opserr << " and " << liveRecorders << " recorder(s). Parameters and recorders are not in a"
-                " database: re-issue them after the restore (an MPM soil stage switch is a"
-                " Parameter, #1301)\n";
+                " database: re-issue them after the restore\n";
     }
 
     // clear out the all the components in the current domain
