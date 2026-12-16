@@ -81,9 +81,16 @@ Rough base (no-slip `fix ymin xy`, as 232k found the μ 0.4 wall lets a base par
 A7). 232k's gate staging (gravity and a smooth lateral gate, stage 0 damped, flip, release, undamped).
 Aspect ratios a ∈ {0.5, 1, 2, 3, 6}.
 
-*Why ψ = 0.* 232k's reported collapse with associated DP (records `collapse/collapse_dp.json`) ended
-with Σ V_p 2.454 of 2.0 and det F up to 4.77: a 23 % volume gain, where Lube's packing loosens only
-slightly. A dilating continuum spreads further for a reason the experiment does not have.
+*Why ψ = 0, and the volume guard.* A dilating continuum spreads further for a reason the experiment
+does not have, so the flow rule is non-associated with no dilatancy. **Correction (2026-12-16, after
+approval, before any run; no band changed):** step 1 of this brief said 232k's 23 % volume gain
+(records `collapse/collapse_dp.json`: Σ V_p 2.454 of 2.0, det F up to 4.77) came from associated
+flow. It did not: 232k's gated DP deck is already `rho_bar 0` (`tests/mpm_soil_cases.txt`, "DP GATED
+leg"). With no plastic dilatancy, that volume gain has another source — candidates are particles
+separating at the free surface and DruckerPrager's apex/tension return (ADR-95 found vanilla DP's
+tension branch dead) — and V1 must find out which. The ±5 % guard therefore stands as registered,
+and it may well fail: a guard failure is reported as a miss with its diagnosis, and a code defect,
+if that is what it is, goes to the `MPM` orchestrator as an issue.
 
 **Pre-registered metrics.**
 | Metric | Band | Status |
