@@ -20,6 +20,10 @@ Covers:
     between -lodeShape mc (lower bound) and -lodeShape mn (upper bound).
   * Gate T2-C: Central finite-difference check of the 6x6 consistent algorithmic
     tangent C_alg across all active-set regimes for both mc and mn.
+  * WP-285 (G08): the HSsmall extended-Masing rejoin measures the deviatoric strain
+    since the last small-strain reset (HSState.e_dev_ref): a staged point equals its
+    -sig03 twin, and the Masing closed form holds after the 0 -> 1 flip and after
+    resetSmallStrain.
 """
 from __future__ import annotations
 
@@ -408,6 +412,36 @@ def test_t2b_plane_strain_compression_bounding_mc_vs_mn() -> None:
 # --------------------------------------------------------------------------- #
 #  Gate T2-C: Central Finite-Difference Algorithmic Tangent Across All Regimes#
 # --------------------------------------------------------------------------- #
+def _trial_deviator(p, st, eps):
+    """The deviator of return_map_3d's elastic trial stress (its own Ge: s_n at the committed
+    stress, then the HSsmall predictor), Voigt as the stress."""
+    if float(np.dot(st.sig, st.sig)) <= 1.0e-24:
+        s_n, _, _ = hs._stiffness_scale_and_derivs(p, 0.0, 0.0)
+    else:
+        p_n, q_n, x_n, _, _, _ = hs.invariants_and_lode_grad(p, st.sig)
+        _, _, k3_n, _, _, _ = hs.lode_factors_and_derivs(p, x_n)
+        s_n, _, _ = hs._stiffness_scale_and_derivs(p, p_n, q_n, k3_n)
+    Ge = hs._hssmall_predictor(p, st, np.asarray(eps, dtype=float), s_n)[0]
+    d = np.asarray(eps, dtype=float) - st.eps
+    dv = d[:3].sum()
+    p_n = st.sig[:3].mean()
+    s_n_dev = st.sig - p_n * np.array([1, 1, 1, 0, 0, 0.0])
+    return s_n_dev + 2.0 * Ge * np.array([d[0] - dv / 3, d[1] - dv / 3, d[2] - dv / 3,
+                                          0.5 * d[3], 0.5 * d[4], 0.5 * d[5]])
+
+
+def _trial_Ce(p, st, eps):
+    """return_map_3d's predictor tangent C_e (its own s_n, then the HSsmall predictor): the matrix of
+    the WP-285 G07 tension-tangent floor."""
+    if float(np.dot(st.sig, st.sig)) <= 1.0e-24:
+        s_n, _, _ = hs._stiffness_scale_and_derivs(p, 0.0, 0.0)
+    else:
+        p_n, q_n, x_n, _, _, _ = hs.invariants_and_lode_grad(p, st.sig)
+        _, _, k3_n, _, _, _ = hs.lode_factors_and_derivs(p, x_n)
+        s_n, _, _ = hs._stiffness_scale_and_derivs(p, p_n, q_n, k3_n)
+    return hs._hssmall_predictor(p, st, np.asarray(eps, dtype=float), s_n)[5]
+
+
 @pytest.mark.parametrize("lode", ["mc", "mn"])
 def test_t2c_consistent_tangent_fd_all_regimes(lode: str) -> None:
     p = hs.HSParams(
@@ -445,19 +479,58 @@ def test_t2c_consistent_tangent_fd_all_regimes(lode: str) -> None:
         ("tension", st_ocr, np.array([-1.3e-3, -1.0e-3, -1.1e-3, 2.0e-3, -5.0e-4, 4.0e-4])),
     ]
 
-    # Tension cutoff AT the apex (sigma_t >= c cot phi): the stress map is exactly constant
-    # (sigma = p_cut I), so its FD derivative is zero; the tangent is the residual 1e-3 C_e.
+    # Tension cutoff AT the floored apex (WP-285 G07): p_cut = p_min - a whenever sigma_t >= a - p_min
+    # (here sigma_t = 10 c cot phi; also every c = 0 deck and every c cot phi <= p_min). The
+    # admissible set there is the disc q <= M_c p_min / Theta, not a point: the return goes through
+    # solve_tension_corner like the case above the apex, p = p_cut with q kept on the failure line
+    # (deep trials), the deviator along the trial deviator. Before WP-285 these trials collapsed to
+    # sigma = p_cut I (q = 0, f_fail = -0.155 here) with a 1e-3 C_e tangent and no lambda_t test.
+    # Bars fixed 2026-12-10 before the run: p on p_cut and the deviator direction to 1e-10 / 1e-9
+    # (the reconstruction is p_cut I + (q / q_tr) s_tr), the failure line to 1e-9 (|M_c (p + a)| ~ 0.2).
     pa = hs.HSParams(
         37000.0, 29600.0, 90000.0, 0.50, 5.0, 38.0, 10.0, K0nc=0.38, lode_shape=lode,
         sigma_t=10.0 * 5.0 / math.tan(math.radians(38.0)),
     )
-    sig_t, C_t, reg_t = hs.return_map_3d(pa, st_ocr, np.array([-2.0e-2, -2.0e-2, -2.0e-2, 0.0, 0.0, 0.0]))
-    assert reg_t == "tension"
     p_cut_a = max(pa.p_min - pa.a_apex, -pa.sigma_t)
-    assert np.allclose(sig_t.sig, p_cut_a * np.array([1, 1, 1, 0, 0, 0.0]), atol=1e-12)
-    s_t2, _, _ = hs.return_map_3d(pa, st_ocr, np.array([-2.1e-2, -1.9e-2, -2.0e-2, 1e-3, 0.0, 0.0]))
-    assert np.allclose(s_t2.sig, sig_t.sig, atol=1e-12), "apex return must not depend on the trial deviator"
-    assert sig_t.gamma_p > st_ocr.gamma_p
+    assert p_cut_a == pa.p_min - pa.a_apex
+    for e_a in (np.array([-2.0e-2, -2.0e-2, -2.0e-2, 0.0, 0.0, 0.0]),
+                np.array([-2.1e-2, -1.9e-2, -2.0e-2, 1e-3, 0.0, 0.0])):
+        s_a, _, reg_a = hs.return_map_3d(pa, st_ocr, e_a)
+        assert reg_a == "tension"
+        p_a, q_a, _, th_a, _, _ = hs.invariants_and_lode_grad(pa, s_a.sig)
+        assert abs(p_a - p_cut_a) < 1e-10, (p_a, p_cut_a)
+        assert q_a > 0.0 and abs(th_a * q_a - pa.M_c * (p_a + pa.a_apex)) <= 1e-9, (q_a, th_a)
+        s_tr = _trial_deviator(pa, st_ocr, e_a)
+        dev_a = s_a.sig - p_a * np.array([1, 1, 1, 0, 0, 0.0])
+        assert np.linalg.norm(dev_a / np.linalg.norm(dev_a) - s_tr / np.linalg.norm(s_tr)) < 1e-9
+    # (WP-285 G07) No jump across p_tr = p_cut at the floored apex: the T5 deck (c 0.02, phi 27.47,
+    # c cot phi = 0.0385 < p_min = 0.1) and c = 0, psi = phi, one return per point from isotropic
+    # p0 = 0.5 (pop 1000) with q_tr = 20 fixed and p_tr swept to -0.3 (801 points); the bar is the
+    # case-(b) scan's below (max < 20 x mean). Before: 12.19 against a mean of 0.0153; after, with
+    # psi = phi the dilatancy keeps p above p_cut (lambda_t < 0) and the whole scan returns to the
+    # cone. With psi = 0 (lambda_t >= 0) the scan enters tension and q does not collapse there
+    # (>= 0.5 x q at the last cone point; before: 0.080 -> 0).
+    for c5, psi5 in ((0.02, 27.47), (0.0, 27.47), (0.02, 0.0)):
+        p5 = hs.HSParams(45000.0, 45000.0, 135000.0, 0.0, c5, 27.47, psi5, nu_ur=0.45, Rf=0.9,
+                         lode_shape=lode, pop=1000.0)
+        st5 = hs.initialize_state_from_stress(p5, np.array([0.5, 0.5, 0.5, 0.0, 0.0, 0.0]))
+        g5 = 20.0 / (math.sqrt(3.0) * p5.Gur_ref)
+        sigs5, regs5 = [], []
+        for t in np.linspace(0.0, 1.0, 801):
+            ev = (t * (-0.3 - 0.5)) / p5.Kur_ref
+            s_k, _, r_k = hs.return_map_3d(p5, st5, np.array([ev / 2 + g5 / 2, ev / 2 - g5 / 2, 0, 0, 0, 0.0]))
+            sigs5.append(s_k.sig.copy())
+            regs5.append(r_k)
+        steps5 = np.linalg.norm(np.diff(np.array(sigs5), axis=0), axis=1)
+        assert steps5.max() < 20.0 * steps5.mean(), (c5, psi5, steps5.max(), steps5.mean())
+        if psi5 == 0.0:
+            assert "tension" in regs5 and regs5[0] != "tension", (c5, psi5, sorted(set(regs5)))
+            k5 = regs5.index("tension")
+            q_ten = hs.invariants_and_lode_grad(p5, sigs5[k5])[1]
+            q_cone = hs.invariants_and_lode_grad(p5, sigs5[k5 - 1])[1]
+            assert q_ten >= 0.5 * q_cone, (c5, psi5, q_cone, q_ten)
+    # the FD tangent at a floored-apex tension return (the kernel check's e_ta), the FD loop below
+    cases.append(("tension", st_ocr, np.array([-2.0e-2, -1.9e-2, -2.1e-2, 2.0e-3, -5.0e-4, 4.0e-4]), pa))
 
     # Above the apex: p sits on p_cut, and sigma(eps) has no jump across p_tr = p_cut.
     p_cut = max(p.p_min - p.a_apex, -p.sigma_t)
@@ -474,8 +547,13 @@ def test_t2c_consistent_tangent_fd_all_regimes(lode: str) -> None:
     assert steps.max() < 20.0 * steps.mean(), "stress jump across the tension cutoff"
 
     delta = 1.0e-7
-    for expected_reg, st_base, eps_target in cases:
-        _, C_alg, reg = hs.return_map_3d(p, st_base, eps_target)
+    for expected_reg, st_base, eps_target, *prm in cases:
+        pc = prm[0] if prm else p   # WP-285 (G07): the floored-apex case carries its own params
+        # WP-285 (G07 floor, owner decision 2026-12-10): a central FD of the stress measures the
+        # consistent tangent; at a fully detached tension return (the floored-apex case: q on the
+        # failure line at p_cut) the shipped tangent adds 1e-3 C_e, checked exactly after this loop.
+        # Every other case returns the same tangent with or without the floor.
+        _, C_alg, reg = hs.return_map_3d(pc, st_base, eps_target, tension_floor=False)
         assert reg == expected_reg
         if expected_reg == "cap" and abs(eps_target[3]) == 0.0:
             G_shear = C_alg[3, 3]
@@ -486,11 +564,24 @@ def test_t2c_consistent_tangent_fd_all_regimes(lode: str) -> None:
             ep[j] += delta
             em = eps_target.copy()
             em[j] -= delta
-            sp, _, _ = hs.return_map_3d(p, st_base, ep)
-            sm, _, _ = hs.return_map_3d(p, st_base, em)
+            sp, _, _ = hs.return_map_3d(pc, st_base, ep)
+            sm, _, _ = hs.return_map_3d(pc, st_base, em)
             C_fd[:, j] = (sp.sig - sm.sig) / (2.0 * delta)
         rel_err = np.linalg.norm(C_alg - C_fd) / max(1.0, np.linalg.norm(C_fd))
         assert rel_err < 1.0e-7, f"lode={lode} regime={reg}: FD rel_err={rel_err:.2e}"
+
+    # WP-285 (G07 floor): the shipped tangent at the floored-apex return is the consistent one plus
+    # 1e-3 C_e exactly (C_e the predictor tangent, _trial_Ce), and differs from it (detached); at the
+    # case-(b) tension return of the loop (the shear-root mode) the two are the same.
+    for pc, st_base, eps_target, detached in ((pa, st_ocr, cases[-1][2], True), (p, st_ocr, e_tc, False)):
+        _, C_ship, r1 = hs.return_map_3d(pc, st_base, eps_target)
+        _, C_cons, r2 = hs.return_map_3d(pc, st_base, eps_target, tension_floor=False)
+        assert r1 == r2 == "tension"
+        if detached:
+            assert np.array_equal(C_ship, C_cons + 1.0e-3 * _trial_Ce(pc, st_base, eps_target))
+            assert not np.array_equal(C_ship, C_cons)
+        else:
+            assert np.array_equal(C_ship, C_cons)
 
     # Also check HSsmall elastoplastic tangent:
     p_hss = hs.HSParams(
@@ -571,6 +662,68 @@ def test_t2c_consistent_tangent_fd_all_regimes(lode: str) -> None:
     assert abs(dg_hi2d - dg_hi1d) / dg_hi2d < 1.0e-11
     assert abs(pp_hi2d - pp_hi1d) / pp_hi2d < 1.0e-11
     assert np.max(np.abs(sens_hi2d - sens_hi1d) / np.maximum(1.0, np.abs(sens_hi2d))) < 1.0e-6  # FD-built sens: relative
+
+
+@pytest.mark.parametrize("lode", ["mc", "mn"])
+def test_g07_floor_at_the_stress_free_cohesionless_apex_point(lode: str) -> None:
+    """WP-285 G07 floor at the stress-free c' = 0 apex point (owner decision 2026-12-10, part 3:
+    "Floor it: floor mode 0 only where q_lim = 0, the stress-free c' = 0 point. That keeps the old
+    apex floor as 'keep' said."). A tension-corner return in mode 0 whose q_lim (the solver's own
+    min(q_fail, q_cap)) is exactly 0.0 -- the cap collapsed to the apex at p_cut (c' = 0, p_p = p_min)
+    -- is detached like modes 2/3: C_alg = C_consistent + 1e-3 C_e, the consistent part being the
+    mode-0 I_dev C_e, so the bulk m^T C m / 9 is 1e-3 K_e (the pre-G07 apex tangent's bulk part)
+    instead of ~0. Mode 0 with q_lim > 0 (c' = 1; c' = 0.02, the T5 cohesion, whose cap at the floored
+    apex has not collapsed) keeps its tangent exactly. Tangent only: state and regime equal with and
+    without the floor. Bars, fixed before the first run (commit dbba1d893): the G14 sand
+    (30000/30000/90000 m 0.5 phi 35 psi 5) from the stress-free state at zero strain (the first
+    tangent of a stress-free stage-1 point): c' = 0 C_ship == C_cons + 1e-3 C_e (array_equal) and
+    != C_cons, |bulk / (1e-3 K_e) - 1| <= 1e-6 (the I_dev part's m-projection is round-off, 2.1e-13
+    measured); c' = 1 and 0.02 C_ship == C_cons. Before part 3 the c' = 0 row returns the unfloored
+    I_dev C_e (bulk 2.1e-13). The boundary of the rule (review round 1, bars fixed before the run):
+    the c' = 0 point at sigma = (3/32) I (exactly isotropic, below p_cut = p_min) with the cap NOT
+    collapsed, p_p = p_min (1 + 1e-12) ("hard") or nextafter(p_min) ("ulp", the deck's smallest
+    positive q_lim), zero increment: the corner's mode 0 with 0 < q_lim < 1e-6 / 1e-8 and
+    C_ship == C_cons; a toleranced trigger (q_lim < 1e-6: both; < 1e-8: "ulp") floors them."""
+    for c, floored in ((0.0, True), (1.0, False), (0.02, False)):
+        p = hs.HSParams(30000.0, 30000.0, 90000.0, 0.5, c, 35.0, 5.0, lode_shape=lode)
+        st = hs.initialize_state_with_history(p, np.zeros(6))
+        eps = st.eps.copy()   # zero increment
+        s_on, C_on, r_on = hs.return_map_3d(p, st, eps)
+        s_off, C_off, r_off = hs.return_map_3d(p, st, eps, tension_floor=False)
+        assert r_on == r_off == "tension", (c, r_on, r_off)
+        for f in ("sig", "eps", "e_dev", "H_hist", "e_dev_ref"):
+            assert np.array_equal(getattr(s_on, f), getattr(s_off, f)), (c, f)
+        for f in ("gamma_p", "p_p", "void_ratio", "gamma_hist_max", "is_virgin"):
+            assert getattr(s_on, f) == getattr(s_off, f), (c, f)
+        Ce = _trial_Ce(p, st, eps)
+        if floored:
+            assert np.array_equal(C_on, C_off + 1.0e-3 * Ce), c
+            assert not np.array_equal(C_on, C_off), c
+            bulk = np.ones(3) @ C_on[:3, :3] @ np.ones(3) / 9.0
+            K_e = np.ones(3) @ Ce[:3, :3] @ np.ones(3) / 9.0
+            assert abs(bulk / (1.0e-3 * K_e) - 1.0) <= 1.0e-6, (c, bulk, K_e)
+        else:
+            assert np.array_equal(C_on, C_off), c
+    p = hs.HSParams(30000.0, 30000.0, 90000.0, 0.5, 0.0, 35.0, 5.0, lode_shape=lode)
+    p_cut = max(p.p_min - p.a_apex, -p.sigma_t)
+    for row, p_p, q_bar in (("hard", p.p_min * (1.0 + 1.0e-12), 1.0e-6),
+                            ("ulp", math.nextafter(p.p_min, math.inf), 1.0e-8)):
+        st = hs.initialize_state_with_history(p, np.zeros(6))
+        st.sig = np.array([0.09375, 0.09375, 0.09375, 0.0, 0.0, 0.0])
+        st.p_p = p_p
+        eps = st.eps.copy()   # zero increment: the trial is sig_n, q_tr == 0, p_tr < p_cut
+        p_tr, q_tr, x_tr, _, _, _ = hs.invariants_and_lode_grad(p, st.sig)
+        ok, _, _, _, mode, q_lim = hs._solve_tension_corner(
+            p, p_cut, p_tr, q_tr, x_tr, p.Kur_ref, p.Gur_ref, st.gamma_p, st.p_p, st.void_ratio)
+        assert ok and q_tr == 0.0 and p_tr < p_cut and mode == 0 and 0.0 < q_lim < q_bar, (row, mode, q_lim)
+        s_on, C_on, r_on = hs.return_map_3d(p, st, eps)
+        s_off, C_off, r_off = hs.return_map_3d(p, st, eps, tension_floor=False)
+        assert r_on == r_off == "tension", (row, r_on, r_off)
+        for f in ("sig", "eps", "e_dev", "H_hist", "e_dev_ref"):
+            assert np.array_equal(getattr(s_on, f), getattr(s_off, f)), (row, f)
+        for f in ("gamma_p", "p_p", "void_ratio", "gamma_hist_max", "is_virgin"):
+            assert getattr(s_on, f) == getattr(s_off, f), (row, f)
+        assert np.array_equal(C_on, C_off), (row, q_lim)
 
 
 def test_t1b_cide_triaxial_extension_hyperbolic_backbone_and_dilatancy() -> None:
@@ -816,3 +969,198 @@ def test_t1f_plastic_shear_strain_is_plaxis_principal_measure(label, sig0, deps)
     # misses the TXE case by 100 % and the intermediate case by tens of per cent.
     tol = 1.0e-8 if label in ("txc_dilating", "txe") else 5.0e-4
     assert abs(dgam_booked - dgam_principal) <= tol * abs(dgam_booked), (label, dgam_booked, dgam_principal)
+
+
+# --------------------------------------------------------------------------- #
+#  WP-282 (G03): OCR/POP initial state on the PLAXIS K0nc line                #
+# --------------------------------------------------------------------------- #
+def _g03_plaxis_pair(p: hs.HSParams, sigma_p: float):
+    """PLAXIS 2015 MMM Eqs 2.45-2.46 (c = 0): cap through sigma_1 = sigma_p, sigma_2 = sigma_3 =
+    K0nc sigma_p; hyperbolic cone in TXC at that state (Schanz et al. 1999)."""
+    K = p.K0nc
+    p_pre = (1.0 + 2.0 * K) / 3.0 * sigma_p
+    q_pre = (1.0 - K) * sigma_p
+    s3 = K * sigma_p
+    pp = math.sqrt(p_pre * p_pre + (q_pre / p.alpha_cap) ** 2)
+    qa = (2.0 * p.sin_phi / (1.0 - p.sin_phi)) * s3 / p.Rf
+    s = (s3 / p.p_ref) ** p.m
+    gam = (2.0 / (p.Ei_ref * s)) * q_pre / (1.0 - q_pre / qa) - 2.0 * q_pre / (p.Eur_ref * s)
+    return pp, gam
+
+
+def test_g03_initialize_with_history_closed_form() -> None:
+    """The oracle's initialize_state_with_history (mirror of LadrunoHSKernel.h) against the PLAXIS
+    closed forms of the G03 cases (HOST, K0nc 0.5, sigma_1 = 100, OCR 1.5 or POP 50), the route
+    rules (radial = the memory-free primitive with lam = OCR; stage flip = the start route), and
+    bit-identity on the normally consolidated path. Tolerances: rel 1e-12 on p_p (closed form,
+    ~1e-16 apart), abs 1e-12 on gamma_p (the material test's stage-flip bar)."""
+    def P(**kw):
+        return hs.HSParams(35000.0, 35000.0, 105000.0, 0.5, 0.0, 42.0, 12.0, K0nc=0.5, **kw)
+
+    def s6(*v):
+        return np.array([*map(float, v), 0.0, 0.0, 0.0][:6])
+
+    def close(st, pair, label):
+        assert abs(st.p_p - pair[0]) <= 1.0e-12 * pair[0], (label, st.p_p, pair[0])
+        assert abs(st.gamma_p - pair[1]) <= 1.0e-12, (label, st.gamma_p, pair[1])
+
+    pair150 = _g03_plaxis_pair(P(), 150.0)
+    assert abs(pair150[0] - 126.3817) < 1.0e-4 and abs(pair150[1] - 0.0018512) < 1.0e-7
+    close(hs.initialize_state_with_history(P(pop=50.0), s6(100, 50, 50)), pair150, "A")
+    close(hs.initialize_state_with_history(P(OCR=1.5), s6(100, 50, 50)), pair150, "B")
+    close(hs.initialize_state_with_history(P(OCR=1.5), s6(100, 70, 70)), pair150, "D")
+    close(hs.initialize_state_with_history(P(OCR=1.5), s6(100, 100, 100), path="k0nc"), pair150, "F'")
+    close(hs.stage_transition_state(P(pop=50.0), s6(100, 50, 50)), pair150, "C")
+    # E: stress-free POP 50 -> sigma_p = 50; radial falls back to k0nc (no stress to scale)
+    pair50 = _g03_plaxis_pair(P(), 50.0)
+    close(hs.initialize_state_with_history(P(pop=50.0), np.zeros(6)), pair50, "E")
+    close(hs.initialize_state_with_history(P(pop=50.0), np.zeros(6), path="radial"), pair50, "E radial")
+
+    # The stage route is the start route with the flip's path (k0nc unless -ocrPath radial):
+    for kw, sig in ((dict(OCR=2.5), s6(100, 100, 100, 21.875)), (dict(pop=50.0), s6(95, 40.5, 40.5))):
+        a = hs.initialize_state_with_history(P(**kw), sig, path="k0nc")
+        b = hs.stage_transition_state(P(**kw), sig)
+        assert (a.p_p, a.gamma_p) == (b.p_p, b.gamma_p), kw
+        b = hs.stage_transition_state(P(ocr_path="auto_iso", **kw), sig)
+        assert (a.p_p, a.gamma_p) == (b.p_p, b.gamma_p), ("auto_iso flip", kw)
+
+    # Radial (POP = 0) is the pre-G03 arithmetic exactly: the primitive with the default OCR.
+    for sig in (s6(100, 70, 70), s6(120, 60, 60), s6(100, 100, 100, 21.875)):
+        a = hs.initialize_state_with_history(P(OCR=1.5), sig, path="radial")
+        b = hs.initialize_state_from_stress(P(OCR=1.5), sig)
+        assert (a.p_p, a.gamma_p) == (b.p_p, b.gamma_p), sig
+    # auto_iso; the parse rule picks it only for an isotropic -sig0/-sig03:
+    assert hs.ocr_path_default(True, s6(100, 100, 100)) == "auto_iso"
+    assert hs.ocr_path_default(True, s6(100, 100, 99.9)) == "k0nc"
+    assert hs.ocr_path_default(False, np.zeros(6)) == "k0nc"
+    st = hs.initialize_state_with_history(P(OCR=1.5, ocr_path="auto_iso"), s6(100, 100, 100))
+    assert st.p_p == 150.0 and st.gamma_p == 0.0
+    # WP-282 review (finding 3): auto_iso at the START is the pre-WP-282 -sig0 arithmetic exactly,
+    # the primitive with OCR and POP, also with POP > 0 (radial's lam p_eq is p_eq + POP only in
+    # exact arithmetic: 73.1 + 50 came out 123.09999999999998), on a condensed view's (s, s, 0)
+    # start stress and below p_min (radial fell back to the K0nc line there); k0nc at the flip.
+    assert hs.ocr_path_for_route("auto_iso", False) == "auto_iso"
+    assert hs.ocr_path_for_route("auto_iso", True) == "k0nc"
+    for kw in (dict(pop=50.0), dict(OCR=1.2, pop=50.0), dict(OCR=1.7)):
+        for sig in (s6(73.1, 73.1, 73.1), s6(73.1, 73.1, 0.0), np.zeros(6)):
+            a = hs.initialize_state_with_history(P(ocr_path="auto_iso", **kw), sig)
+            b = hs.initialize_state_from_stress(P(**kw), sig)
+            assert (a.p_p, a.gamma_p) == (b.p_p, b.gamma_p) and np.array_equal(a.sig, b.sig), (kw, sig)
+    # ... and a named vertical axis with zero vertical stress is sigma_v = 0 (sigma_p = POP = 0, no
+    # OC memory: the primitive at OCR 1, POP 0), not a fallback to sigma_1 (review finding 1):
+    a = hs.initialize_state_with_history(P(OCR=4.0), s6(100, 0, 100), path="k0nc", sig_v=0.0)
+    b = hs.initialize_state_from_stress(P(OCR=4.0), s6(100, 0, 100), ocr=1.0, pop=0.0)
+    assert (a.p_p, a.gamma_p) == (b.p_p, b.gamma_p), (a.p_p, b.p_p)
+
+    # Normally consolidated: the new function IS the primitive, on every route.
+    for sig in (s6(100, 50, 50), s6(100, 70, 70, 10.0), np.zeros(6)):
+        for path in ("k0nc", "radial"):
+            a = hs.initialize_state_with_history(P(), sig, path=path)
+            b = hs.initialize_state_from_stress(P(), sig)
+            assert (a.p_p, a.gamma_p) == (b.p_p, b.gamma_p) and np.array_equal(a.sig, b.sig), (sig, path)
+
+
+# --------------------------------------------------------------------------- #
+#  WP-285 (G08): the HSsmall Masing rejoin measures from the last reset       #
+# --------------------------------------------------------------------------- #
+# The oracle mirror of tests/test_wp285_g08_hssmall_strain_origin.py (T1 and T4), in the kernel's
+# sign convention (compression positive; gamma = eps[3]). The G08 column set; a K0 stage-0 stress
+# at eps_yy = 1e-3 (szz = sxx: uniaxial strain), rounded.
+_G08_CORE = (40000.0, 40000.0, 120000.0, 0.5, 1.0, 35.0, 5.0)
+_G08_SIG = np.array([74.3447, 174.3447, 74.3447, 0.0, 0.0, 0.0])
+_G08_EPS0 = np.array([0.0, 1.0e-3, 0.0, 0.0, 0.0, 0.0])
+# Tolerances, fixed 2026-12-10 before the first run:
+#  twin: the same increments from origins that differ by a constant strain; round-off of (eps0 + d)
+#    against d is ~1e-19, so 1e-12 relative leaves 6 orders (the F1 prototype measured 0 and 4.8e-14);
+#  closed form: test_t1d's 1e-11 kPa absolute (tau ~ 25 kPa: 4e-13 relative).
+_G08_TOL_TWIN = 1.0e-12
+_G08_TOL_CF = 1.0e-11
+
+
+def _g08_params(**kw):
+    return hs.HSParams(*_G08_CORE, nu_ur=0.2, use_small_strain=True, G0_ref=150000.0, gamma_07=2.0e-4,
+                       **kw)
+
+
+def _g08_cycle(n_up, n_down, n_re, amp, amp_re):
+    return (list(np.linspace(0.0, amp, n_up + 1)[1:]) + list(np.linspace(amp, -amp, n_down + 1)[1:])
+            + list(np.linspace(-amp, amp_re, n_re + 1)[1:]))
+
+
+def _g08_eps(ev, g):
+    return np.array([0.0, ev, 0.0, g, 0.0, 0.0])
+
+
+@pytest.mark.parametrize("C", [0.0, 0.2])
+def test_g08_strain_origin_twin(C) -> None:
+    """A staged point (stage_transition_state with the stage-0 strain eps0) and its -sig03 twin
+    (the start route, eps = 0) at the same stress take the same stage-1 increments: gamma 0 ->
+    +1e-4 (10) -> -1e-4 (20) -> +1.5e-4 (25), eps_yy += C cumulative |dgamma|. With the rejoin
+    measured from the last reset they agree; measured from the origin (before WP-285) A rejoins
+    with the gravity strain in H (compiled: 6.9e-3 relative at C = 0, 6.2e-2 at C = 0.2)."""
+    P = _g08_params()
+    a = hs.stage_transition_state(P, _G08_SIG, eps0=_G08_EPS0)
+    b = hs.initialize_state_with_history(P, _G08_SIG, path=hs.ocr_path_for_route(
+        hs.ocr_path_default(True, _G08_SIG), False))
+    # the same committed start (the NC route is the primitive at the flip and at -sig03)
+    assert np.array_equal(a.sig, b.sig) and (a.p_p, a.gamma_p) == (b.p_p, b.gamma_p)
+    assert np.array_equal(a.e_dev_ref, a.e_dev) and not np.any(b.e_dev_ref) and np.any(a.e_dev_ref)
+    sa, sb, cum, gp = [], [], 0.0, 0.0
+    for g in _g08_cycle(10, 20, 25, 1.0e-4, 1.5e-4):
+        cum += abs(g - gp)
+        gp = g
+        a, _, _ = hs.return_map_3d(P, a, _g08_eps(_G08_EPS0[1] + C * cum, g))
+        b, _, _ = hs.return_map_3d(P, b, _g08_eps(C * cum, g))
+        sa.append(a.sig.copy())
+        sb.append(b.sig.copy())
+    smax = max(np.abs(s).max() for s in sa)
+    d = max(np.abs(x - y).max() for x, y in zip(sa, sb))
+    assert d <= _G08_TOL_TWIN * smax, (C, d, d / smax)
+
+
+@pytest.mark.parametrize("leg", ["sig03", "flip", "reset"])
+def test_g08_strain_origin_masing_closed_form(leg) -> None:
+    """OCR 20, stiff_stress p (paraelastic, constant p under pure shear): gamma 0 -> +1e-4 (10) ->
+    -1e-4 (20) -> +2e-4 (30) from the last small-strain reset follows the extended-Masing closed form
+    (Benz 2007, the fork's rule): virgin backbone to +ga, Masing (2 gamma_07) back to -ga and up to
+    +ga, the backbone beyond. Legs: -sig03 start (no reset), the 0 -> 1 flip with eps0, and
+    resetSmallStrain (reset_small_strain) after a stage-1 eps_yy of 3e-4."""
+    P = _g08_params(OCR=20.0, stiff_stress="p")
+    ga = 1.0e-4
+    if leg == "flip":
+        st = hs.stage_transition_state(P, _G08_SIG, eps0=_G08_EPS0)
+        ev = _G08_EPS0[1]
+    else:
+        st = hs.initialize_state_with_history(P, _G08_SIG, path="k0nc")
+        ev = 0.0
+        if leg == "reset":
+            for k in range(1, 6):
+                st, _, reg = hs.return_map_3d(P, st, _g08_eps(3.0e-4 * k / 5, 0.0))
+                assert reg == "elastic", reg
+            ev = 3.0e-4
+            hs.reset_small_strain(st)
+            assert np.array_equal(st.e_dev_ref, st.e_dev) and np.any(st.e_dev_ref)
+    p0 = float(np.mean(st.sig[:3]))
+    G0 = P.G0_ref * hs._stiffness_scale_and_derivs(P, p0, 0.0)[0]
+    g7 = P.gamma_07
+
+    def tv(g):
+        return G0 * g / (1.0 + 0.385 * abs(g) / g7)
+
+    def tm(dg):
+        return G0 * dg / (1.0 + 0.385 * abs(dg) / (2.0 * g7))
+
+    err = 0.0
+    for k, g in enumerate(_g08_cycle(10, 20, 30, ga, 2.0 * ga)):
+        st, _, reg = hs.return_map_3d(P, st, _g08_eps(ev, g))
+        assert reg == "elastic", (leg, k, reg)
+        if k < 10:
+            cf = tv(g)
+        elif k < 30:
+            cf = tv(ga) + tm(g - ga)
+        elif g <= ga:
+            cf = -tv(ga) + tm(g + ga)
+        else:
+            cf = tv(g)
+        err = max(err, abs(st.sig[3] - cf))
+    assert err <= _G08_TOL_CF, (leg, err)

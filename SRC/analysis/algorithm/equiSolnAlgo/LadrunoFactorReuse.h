@@ -65,6 +65,7 @@
 #define LadrunoFactorReuse_h
 
 class AcceleratedNewton;
+class Channel;          // Ladruno WP-260a
 class LinearSOE;
 class IncrementalIntegrator;
 class OPS_Stream;
@@ -98,6 +99,13 @@ class LadrunoFactorReuse
   // on a missing/invalid value (the caller refuses the command).
   static int parseOPS(const char *flag, LadrunoFactorReuseOptions &opts);             // OPS_Get* stream
   static int parseArgv(int argc, const char **argv, int &i, LadrunoFactorReuseOptions &opts);  // classic Tcl
+
+  // Ladruno WP-260a: serialize/deserialize LadrunoFactorReuseOptions across a
+  // Channel for AcceleratedNewton::sendSelf/recvSelf (OpenSeesSP subdomains).
+  static int sendOptions(int commitTag, Channel &theChannel,
+                         const LadrunoFactorReuseOptions &opts);
+  static int recvOptions(int commitTag, Channel &theChannel,
+                         LadrunoFactorReuseOptions &opts);
 
   // The step driver (replaces AcceleratedNewton::solveCurrentStep when enabled).
   int solveCurrentStep(AcceleratedNewton &algo);

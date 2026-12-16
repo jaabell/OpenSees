@@ -19,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bench as Bn          # noqa: E402
 import benchlib as B        # noqa: E402
+import models as Mo         # noqa: E402  (the mode-A solver, WP-232m)
 import summarize as S       # noqa: E402
 
 C = B.C
@@ -100,13 +101,17 @@ def main():
             print("baseline NOT written: no successful run for " + ", ".join(missing))
             return 1
         rec = {"recorded": doc["conditions"]["started"], "builds": doc["builds"], "machine": doc["machine"],
-               "repeats": args.repeats, "rows": {B.key_str(r): {
+               "repeats": args.repeats, "solver_A": Mo.SOLVER_A, "rows": {B.key_str(r): {
                    "T_median": agg[r]["T"]["median"], "spread": agg[r]["T"]["spread"],
                    "N": agg[r].get("N"), "n_ok": agg[r]["n_ok"]} for r in ROWS}}
         C.write_json(base_path, rec)
         print(f"baseline written to {base_path}")
         return 0
     base = json.loads(base_path.read_text(encoding="utf-8"))
+    if base.get("solver_A", "Pardiso") != Mo.SOLVER_A:   # WP-232m: never divide across solvers
+        print(f"the baseline's mode-A solver is {base.get('solver_A', 'Pardiso')}, this run's is "
+              f"{Mo.SOLVER_A}: set LADRUNO_MPM_BENCH_SOLVER_A to match, or --record a new baseline")
+        return 2
     res, bad = judge(base["rows"], agg)
     print(f"\nbaseline build {base['builds']['exe']}  now {doc['builds']['exe']}\n")
     print(f"{'row':44s} {'baseline T':>12s} {'now T':>12s} {'change':>8s} {'allowed':>8s}  verdict")

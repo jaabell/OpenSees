@@ -186,6 +186,18 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // WP-253: 1 when the OpenMP quiet span can act (libiomp's kmp_set_blocktime resolved)
   int quietSpanAvailable(void) const;
   bool isAborted(void) const { return aborted; }
+  // WP-301 (round 4): `mpm debug restoreProbe` -> [recvSelf calls on THIS object, the own
+  // materials the last one released]. A restore without `wipe` reaches the live host and
+  // releases its N materials; a rebuilt host reports 0.
+  int restoreCalls(void) const { return restoreCount; }
+  int restoreReleasedLast(void) const { return restoreReleased; }
+  // WP-301 (round 4): false when mode F's per-particle materials are incomplete (a failed
+  // restore releases them): the material-reading queries refuse instead of dereferencing.
+  bool materialsComplete(void) const;
+  // WP-301 round 5: a restore that failed after it began to overwrite this host leaves a state
+  // no step may read: `mpm analyze`, `mpm reset` and `criticalTimeStep` refuse until a restore
+  // succeeds (or the host is removed / the model wiped).
+  bool restoreRefused(void) const { return restoreRefusedFlag; }
 
   double criticalTimeStep(void);
   // Run nSteps explicit steps of dt. 0 on success; -1 on a refusal or failure
@@ -196,6 +208,16 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   enum Mode { MODE_EXPLICIT = 0, MODE_IMPLICIT = 1, MODE_QUASISTATIC = 2 };
   int    setMode(Mode m, std::string &err);
   Mode   mode(void) const { return theMode; }
+  // Ladruno WP-298: matrix-free Newton-Krylov implicit MPM solver
+  int    setMatrixFreeSolver(bool on, const ladruno_mpm::MFConfig &cfg, std::string &err);
+  bool   matrixFreeSolver(void) const { return useMatrixFree; }
+  const ladruno_mpm::MFConfig &matrixFreeConfig(void) const { return mfCfg; }
+  // Ladruno WP-303 (#1299): who holds the particle materials across a save. Mode F and a
+  // matrix-free mode-A host (which never creates particle elements) keep them in `mats`, so the
+  // host's sendSelf sends them after its payload (WP-301 D1); an assembled mode-A host's
+  // materials travel in its particle elements.
+  bool   hostSendsMaterials(void) const { return theMode == MODE_EXPLICIT || useMatrixFree; }
+  int    analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnalysisRefs &A);
   // `mpm analyze` in mode A (interface §3): nSteps of dt through the user's analysis
   int    analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalysisRefs &A);
   // `mpm gridvel <name> box <lo> <hi> v <value|free ..> [start t0] [track axis]
@@ -229,6 +251,8 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // alOverride: -1 the deck's setting, 0 anti-locking suppressed for the check (WP-232j L2)
   int    debugTangentCheck(double scale, double eps, std::vector<double> &out, std::string &err,
                            int alOverride = -1);
+  // Ladruno WP-298: statelessness audit — setTrialStrain(e1)->(e2)->(e1) without revert
+  int    debugTrialStateless(int p, double scale, std::vector<double> &out, std::string &err);
   // WP-232j (L1): `mpm debug affineCheck <A> <b>`, both modes
   int    debugAffineCheck(const double *A, const double *b, std::vector<double> &out, std::string &err);
   // WP-232j (K3): `mpm antiLocking off|fbar`, fixed for an epoch like the mode
@@ -370,6 +394,12 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
     std::vector<double> force;  // cond_force at the last accepted step
   };
   Mode                    theMode;
+  bool                    useMatrixFree = false;   // Ladruno WP-298
+  ladruno_mpm::MFConfig   mfCfg;
+  long                    mfNewtonTotal = 0, mfKrylovTotal = 0, mfResEvalsTotal = 0;
+  long                    mfMatVecsTotal = 0, mfFdFallbackTotal = 0, mfNonMonotoneTotal = 0;
+  long                    mfWallP2GUs = 0, mfWallResUs = 0, mfWallMatVecUs = 0;
+  int                     mfLastActiveNodes = 0;
   bool                    masscutUser;     // `mpm massCutoff` given: wins in both modes
   double                  ghostGamma;      // < 0 exclude (phase 1), else ghost spring factor γ
   double                  cutFactor;
@@ -469,10 +499,22 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int    writeAfterStep(std::string &err);
   int    packState(Vector &v);
   int    unpackState(const Vector &v);
-  struct ParamRef { Domain *domain; int tag; Parameter *param; };
+  int    peekPack(const Vector &v) const;   // WP-301 round 5: version and mode, before any write
+  // WP-301 round 5: `host` marks a soil-stage registration (the Parameter points at this host,
+  // which a restore without `wipe` keeps); the others point into the particle materials and
+  // keep their argv, so a restore can register the restored materials again.
+  struct ParamRef { Domain *domain; int tag; Parameter *param; bool host; std::vector<std::string> args; };
   std::vector<ParamRef>   paramRefs;       // Parameters that hold our materials (F2)
+  std::vector<ParamRef>   paramsToRebind;  // WP-301 round 5: material-bound, cleaned by a restore
 
   void detachParameters(void);
+  void detachMaterialParameters(void);  // WP-301 round 5: material-bound only -> paramsToRebind
+  void rebindParameters(void);          // WP-301 round 5: after a restore read cleanly
+  int  releaseOwnMaterials(void);       // WP-301 (Q1): before a restore re-assigns `mats`; returns the count deleted
+  int  restoreCount = 0;                // WP-301 (round 4): restoreProbe
+  int  restoreReleased = -1;            // WP-301 (round 4): restoreProbe
+  bool restoreRefusedFlag = false;      // WP-301 round 5: a restore failed after it began to write
+  int  recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBroker &theBroker, bool &began);
   // WP-232k (D9, D10, D13)
   struct StageReg { int matTag; bool intPath; };
   std::vector<StageReg>   stageRegs;       // Parameter ids STAGE_PARAM_BASE + index

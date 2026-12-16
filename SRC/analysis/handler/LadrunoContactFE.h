@@ -47,10 +47,37 @@
 #include <FE_Element.h>
 #include <Vector.h>
 #include <Matrix.h>
+#include <memory>
+#include <vector>
 
 class Integrator;
 class Node;
 class Domain;
+class LadrunoContactDomain;
+
+// #1227 / #1229 -- 3D faceted NTS ORDERED OWNERSHIP. One group per (contact, slave node), shared by
+// the slave's per-(slave, candidate facet) adapters: it resolves the slave's single owner facet
+// (LadrunoContactProjection::resolveOwner3D) and every adapter but the owner stands down. The
+// handler fills it at handle(); it caches one resolution per trial state (key = the slave and
+// candidate-node trial positions + the committed owner), so the m adapters of a slave cost one
+// projection pass, not m. NOT thread-safe: the cache is shared by the slave's adapters, so a
+// threaded contact assembly (WP-260j) must resolve owners in a serial pre-pass or lock per group.
+struct LadrunoNtsOwnerGroup {
+    int    contactTag = 0;
+    int    slaveTag   = 0;
+    int    nps        = 4;
+    double lref       = 0.0;          // surface-wide reference length (median facet diagonal)
+    std::vector<int>    segIdx;       // the candidate facets' GLOBAL segment ordinals
+    std::vector<Node *> nodes;        // their nodes, nps per facet, same order
+    // resolution cache
+    std::vector<double> key, scratch;
+    bool   valid    = false;
+    int    ownerSlot = -1;
+    double xi = 0.0, eta = 0.0;
+    bool   inBounds = false;
+    // the owner's slot in segIdx (-1 = none) + its footpoint; records the trial owner on cd
+    int resolve(Node *slave, LadrunoContactDomain *cd, double &xiO, double &etaO, bool &inbO);
+};
 
 class LadrunoContactFE : public FE_Element
 {
@@ -269,6 +296,14 @@ class LadrunoContactFE : public FE_Element
     // gated P3). NOT called ⇒ useSmoothNormal stays false ⇒ the faceted path ⇒ byte-identical.
     // se = this segment's nps shared-edge flags (ADR-63 P2.1 facet-ownership guard); 0 ⇒ no guard.
     void setSmoothNormals(const double *nn, const int *se = 0);
+
+    // #1227 (SEGMENT mode, 3D): bind this adapter to its slave's ownership group at slot `slot`
+    // (its index in group->segIdx). Bound ⇒ segmentActive() evaluates only when this facet OWNS
+    // the slave, at the owner footpoint (the in-bounds projection or the clamped end-cap). The
+    // -smoothNormal shared-edge mask (ADR-63 P2.1) is then superseded by the same ownership rule
+    // (#1229: an edge/vertex slave always has exactly one owner). Unbound ⇒ the pre-#1227 path.
+    void setOwnerGroup(const std::shared_ptr<LadrunoNtsOwnerGroup> &g, int slot)
+    { ownerGroup = g; ownerSlot = slot; }
 
     // ADR-157 (MORTAR mode): the GLOBAL master-facet ordinal of this (slave facet, master facet)
     // pair. With slaveFacetIndex it keys the per-(slave node, facet pair) friction state on the
@@ -508,6 +543,9 @@ class LadrunoContactFE : public FE_Element
     // from the engine's topological mask. Default all-zero ⇒ the facet-ownership guard never fires
     // (P1 behaviour); setSmoothNormals installs the real mask. See evalSegmentSmooth().
     int    sharedEdge[4] = {0, 0, 0, 0};
+    // #1227: the slave's ownership group + this adapter's slot in it (see setOwnerGroup)
+    std::shared_ptr<LadrunoNtsOwnerGroup> ownerGroup;
+    int    ownerSlot = -1;
 
     // P3 friction binding (active only in SEGMENT mode with mu>0)
     double kt;          // tangential penalty

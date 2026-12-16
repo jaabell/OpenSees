@@ -42,6 +42,8 @@
 //   mpm stress <body> uniform <nv values> | geostatic <yTop> <rho> <g> <K0>   (2D)
 //   mpm fix <face> <components>          face xmin..zmax, components a string over xyz
 //   mpm wall <face> <mu>                  stationary Coulomb wall
+//   mpm contact <bodyA> <bodyB> -mu <mu> | -clear   WP-232m: a frictional contact row between
+//                                         two bodies (mode F; tests/mpm_contact_interface.md)
 //   mpm gravity <g..>
 //   mpm timeSeries <tsTag>                load factor of the body force (default 1)
 //   mpm damping local <alpha>
@@ -63,6 +65,8 @@
 //   mpm debug failTrial|failCommit <id ..> | off   WP-253: those particles' trial fails / commit
 //                                         refuses at every step, until off
 //   mpm debug quietSpan                   -> 1 when the OpenMP quiet span can act (libiomp)
+//   mpm debug contact [rows | nodes | grid | record on|off]   WP-232m: the 16 contact tallies,
+//                                         the rows, the last attempt's C0 dumps (§7)
 //
 // Mode A (WP-232f, tests/mpm_implicit_interface.md §5):
 //   mpm mode explicit|implicit|quasiStatic
@@ -361,6 +365,87 @@ int cmdFix(LadrunoMPMPattern *h, bool wall)
   return 0;
 }
 
+// WP-232m (tests/mpm_contact_interface.md §2): mpm contact <bodyA> <bodyB> -mu <mu> | -clear.
+// One row per unordered pair, stored (min, max); a repeated pair replaces mu. Nothing is stored
+// on a refusal.
+// The next argument as text; "" when it is not a string (the Python interpreter's
+// OPS_GetString returns null for a number) or when none is left.
+std::string nextText()
+{
+  if (OPS_GetNumRemainingInputArgs() < 1) return std::string();
+  const char *s = OPS_GetString();
+  return s != 0 ? std::string(s) : std::string();
+}
+
+int cmdContact(LadrunoMPMPattern *h)
+{
+  const char *usage = "contact <bodyA> <bodyB> -mu <mu> | -clear";
+  ladruno_mpm::Engine &E = h->engine();
+  if (OPS_GetNumRemainingInputArgs() < 1) return fail(usage);
+  const std::string first = nextText();
+  if (first == "-clear") {
+    if (OPS_GetNumRemainingInputArgs() > 0)
+      return fail("contact -- unknown option '" + nextText() + "'");
+    E.contact.clear();
+    E.ctRefused = false;                 // the K6 / K6a step suffix belongs to a row
+    return 0;
+  }
+  if (!first.empty() && first[0] == '-' &&
+      !(first.size() > 1 && std::isdigit((unsigned char)first[1])))
+    return fail("contact -- unknown option '" + first + "'");
+  OPS_ResetCurrentInputArg(-1);
+  int A, B;
+  if (!readInt(A) || !readInt(B)) return fail(usage);
+  bool haveMu = false;
+  double mu = 0.0;
+  while (OPS_GetNumRemainingInputArgs() > 0) {
+    const std::string opt = nextText();
+    if (opt == "-mu") {
+      if (!readDoubles(1, &mu)) return fail(usage);
+      haveMu = true;
+    } else if (opt.empty()) {              // Python hands a number as no string: a stray value
+      return fail(usage);
+    } else {
+      return fail("contact -- unknown option '" + opt + "'");
+    }
+  }
+  if (!haveMu) return fail(usage);
+  // the refusal order of §2.2: an unknown body, then A = B, then mu
+  for (int bb : {A, B}) {
+    bool known = false;
+    for (int pb : E.P.body)
+      if (pb == bb) { known = true; break; }
+    if (!known)
+      return fail("contact -- body " + std::to_string(bb) +
+                  " is unknown: no particle carries it (seed, add or load the body first)");
+  }
+  if (A == B)
+    return fail("contact -- body " + std::to_string(A) +
+                " is paired with itself: a contact row joins two different bodies");
+  if (!std::isfinite(mu) || mu < 0.0) return fail("contact -- -mu must be a finite number >= 0");
+  E.contact[std::make_pair(std::min(A, B), std::max(A, B))] = mu;
+  return 0;
+}
+
+// WP-232m (§7): the double-valued `mpm debug contact [rows | nodes | grid]`. which = "" for the
+// 16 tallies (index 15 nGapOpen, Amendment 1). Returns false for an unknown sub-query.
+bool contactDebugQuery(const ladruno_mpm::Engine &E, const std::string &which, std::vector<double> &out)
+{
+  out.clear();
+  if (which.empty()) { E.contactQuery(out); return true; }
+  if (which == "rows") {
+    for (const auto &r : E.contact) {
+      out.push_back(r.first.first);
+      out.push_back(r.first.second);
+      out.push_back(r.second);
+    }
+    return true;
+  }
+  if (which == "nodes") { out = E.contactNodesDump; return true; }
+  if (which == "grid") { out = E.contactGridDump; return true; }
+  return false;
+}
+
 // WP-232l (tests/mpm_twophase_interface.md P1): LadrunoUP's flags and defaults, unknown flags
 // fatal. mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rf> (-perm <k..> | -permH <k..> -gammaW <gw>)
 //   [-alpha <a>] [-Ks <Ks>] [-stab auto [<a0>] | off | <alpha>] [-fluidBody <b..>] [-dynSeepage off]
@@ -645,6 +730,24 @@ int cmdDebug(LadrunoMPMPattern *h)
   if (what == "injectRefusal") { h->injectCommitRefusal(); return 0; }   // W17 test hook
   if (what == "staleRefusal") { h->injectStaleRefusal(); return 0; }     // W17 test hook
   if (what == "aborted") return outInt(h->isAborted() ? 1 : 0);
+  if (what == "matrixFreeConfig") {                                    // WP-303 (#1299): G-MF reads it
+    // [useMatrixFree, quasiStatic, newmarkGamma, newmarkBeta, newmarkExplicit, rayAlphaM,
+    //  ghostGamma, massCutoff, tol, absTol, maxNewton, gmresRestart, maxRestarts, linTol,
+    //  useExactTangent, useBlockJacobi, useOpenMP, runTaylorTest] -- the packed order (v7)
+    const ladruno_mpm::MFConfig &c = h->matrixFreeConfig();
+    std::vector<double> out = {
+        h->matrixFreeSolver() ? 1.0 : 0.0, c.quasiStatic ? 1.0 : 0.0, c.newmarkGamma, c.newmarkBeta,
+        c.newmarkExplicit ? 1.0 : 0.0, c.rayAlphaM, c.ghostGamma, c.massCutoff, c.tol, c.absTol,
+        (double)c.maxNewton, (double)c.gmresRestart, (double)c.maxRestarts, c.linTol,
+        c.useExactTangent ? 1.0 : 0.0, c.useBlockJacobi ? 1.0 : 0.0, c.useOpenMP ? 1.0 : 0.0,
+        c.runTaylorTest ? 1.0 : 0.0};
+    return outDoubles(out);
+  }
+  if (what == "restoreProbe") {                                        // WP-301 (round 4) test hook
+    int v[2] = {h->restoreCalls(), h->restoreReleasedLast()};
+    int two = 2;
+    return OPS_SetIntOutput(&two, v, false);
+  }
   if (what == "failAttempt") {                                         // WP-232f retry test hook
     int k, m = 1;
     bool after = false;
@@ -687,7 +790,7 @@ int cmdDebug(LadrunoMPMPattern *h)
   }
   if (what == "packVersion") {                                         // WP-232j (L8)
     int v;
-    if (!readInt(v) || h->setPackVersion(v) < 0) return fail("debug packVersion 1|2|3|4|5");
+    if (!readInt(v) || h->setPackVersion(v) < 0) return fail("debug packVersion 1|2|3|4|5|6|7");   // WP-301: + 6; WP-303: + 7
     return 0;
   }
   if (what == "affineCheck") {                                         // WP-232j (L1)
@@ -742,6 +845,30 @@ int cmdDebug(LadrunoMPMPattern *h)
     std::vector<double> out(act.begin(), act.end());
     return outDoubles(out);
   }
+  if (what == "contact") {                                             // WP-232m (§7)
+    const std::string which = nextText();
+    if (which == "record") {
+      const std::string onoff = nextText();
+      if (onoff != "on" && onoff != "off") return fail("debug contact record on|off");
+      E.contactRecord = onoff == "on";
+      return 0;
+    }
+    std::vector<double> out;
+    if (!contactDebugQuery(E, which, out))
+      return fail("debug contact [rows | nodes | grid | record on|off]");
+    return outDoubles(out);
+  }
+  if (what == "trialStateless") {
+    int p = 0;
+    double scale = 1e-3;
+    if (!readInt(p) || !readDoubles(1, &scale))
+      return fail("debug trialStateless <particleIdx> <strainScale>");
+    std::vector<double> out;
+    std::string err;
+    if (h->debugTrialStateless(p, scale, out, err) < 0)
+      return fail("debug trialStateless -- " + err);
+    return outDoubles(out);
+  }
   return fail("debug -- unknown query '" + what + "'");
 }
 
@@ -763,14 +890,28 @@ int ladrunoMPMDoubleQuery(Domain *dom, const std::vector<std::string> &a, std::v
                  (sub == "info" && a.size() > 1 && (a[1] == "time" || a[1] == "summary" ||
                                                      a[1] == "dtHistory" || a[1] == "gridNodeTags" ||
                                                      a[1] == "materials" ||
-                                                     a[1] == "gridPressure"));   // WP-232l route S
+                                                     a[1] == "gridPressure")) ||  // WP-232l route S
+                 (sub == "debug" && a.size() > 1 && a[1] == "contact" &&       // WP-232m (§7)
+                  (a.size() == 2 || (a.size() == 3 && (a[2] == "rows" || a[2] == "nodes" ||
+                                                       a[2] == "grid"))));
   if (!q) return 0;
   if (ladruno_parallelBuild())
     return fail("-- refused in OpenSeesSP / OpenSeesMP: v1 MPM is serial (ADR 232 §5.1)");
   LadrunoMPMPattern *h = host(dom, sub.c_str());
   if (h == 0) return -1;
   ladruno_mpm::Engine &E = h->engine();
+  if (sub == "debug") {                  // WP-232m: `mpm debug contact [rows | nodes | grid]`
+    contactDebugQuery(E, a.size() > 2 ? a[2] : std::string(), out);
+    return 1;
+  }
   if (sub == "criticalTimeStep") {
+    if (h->restoreRefused())                   // WP-301 round 5
+      return fail("criticalTimeStep -- a restore of this host failed after it began to overwrite"
+                  " it; refused until a restore succeeds");
+    // WP-301 (round 4): a failed mode-F restore leaves no particle materials to read
+    if (!h->materialsComplete())
+      return fail("criticalTimeStep -- the particle materials are incomplete (a failed restore?);"
+                  " refused");
     // WP-232l (interface §5, A6): the discrete drained / undrained pencil, 2 / omega_max
     if (a.size() > 1 && (a[1] == "drainedPencil" || a[1] == "undrainedPencil")) {
       std::string err;
@@ -857,7 +998,7 @@ int OPS_LadrunoMPM(void)
   if (dom == 0) return fail("-- no Domain");
   if (OPS_GetNumRemainingInputArgs() < 1)
     return fail("<grid|body|particles|units|output|shift|particle|velocity|particleVelocity|particleBodyForce|"
-                "stress|fix|wall|gravity|timeSeries|damping|flip|"
+                "stress|fix|wall|contact|gravity|timeSeries|damping|flip|"
                 "massCutoff|safety|criticalTimeStep|analyze|reset|info|particleData|debug|mode|gridvel|"
                 "condForce|pforce|emptyNodes|cut|tagBase|rayleigh|antiLocking|stage|particleResponse|"
                 "particleAcceleration|kinematics|plate|traction|twoPhase|particlePressure|porePressure|"
@@ -967,6 +1108,7 @@ int OPS_LadrunoMPM(void)
   if (sub == "stress") return cmdStress(h);
   if (sub == "fix") return cmdFix(h, false);
   if (sub == "wall") return cmdFix(h, true);
+  if (sub == "contact") return cmdContact(h);         // WP-232m
   if (sub == "gravity") {
     double g[3] = {0, 0, 0};
     if (!readDoubles(nd, g)) return fail("gravity needs ndm values");
@@ -1007,9 +1149,69 @@ int OPS_LadrunoMPM(void)
     if (m == "explicit") md = LadrunoMPMPattern::MODE_EXPLICIT;
     else if (m == "implicit") md = LadrunoMPMPattern::MODE_IMPLICIT;
     else if (m == "quasiStatic") md = LadrunoMPMPattern::MODE_QUASISTATIC;
-    else return fail("mode explicit|implicit|quasiStatic");
+    else return fail("mode explicit|implicit|quasiStatic [-matrixFree]");
+    bool reqMF = false;
+    if (OPS_GetNumRemainingInputArgs() > 0) {
+      const std::string opt = OPS_GetString();
+      if (opt == "-matrixFree") {
+        if (md == LadrunoMPMPattern::MODE_EXPLICIT)
+          return fail("mode explicit cannot take -matrixFree");
+        reqMF = true;
+      } else {
+        return fail("mode -- unknown option '" + opt + "' (expected -matrixFree)");
+      }
+    }
     std::string err;
     if (h->setMode(md, err) < 0) return fail("mode -- " + err);
+    if (reqMF) {
+      ladruno_mpm::MFConfig cfg = h->matrixFreeConfig();
+      if (h->setMatrixFreeSolver(true, cfg, err) < 0) return fail("mode -matrixFree -- " + err);
+    }
+    return 0;
+  }
+  if (sub == "solver") {
+    const std::string s = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "";
+    if (s != "direct" && s != "matrixFree")
+      return fail("solver direct|matrixFree [-tol t] [-maxIter n] [-krylov m] [-restarts r] [-newmark g b] [-jvp tangent|fd] [-precond block|diag] [-openmp 0|1]");
+    ladruno_mpm::MFConfig cfg = h->matrixFreeConfig();
+    while (OPS_GetNumRemainingInputArgs() > 0) {
+      const std::string opt = OPS_GetString();
+      if (opt == "-tol") {
+        if (!readDoubles(1, &cfg.tol) || !(cfg.tol > 0.0)) return fail("solver -tol needs > 0");
+      } else if (opt == "-maxIter") {
+        if (!readInt(cfg.maxNewton) || cfg.maxNewton < 1) return fail("solver -maxIter needs >= 1");
+      } else if (opt == "-krylov") {
+        if (!readInt(cfg.gmresRestart) || cfg.gmresRestart < 1) return fail("solver -krylov needs >= 1");
+      } else if (opt == "-restarts") {
+        if (!readInt(cfg.maxRestarts) || cfg.maxRestarts < 1) return fail("solver -restarts needs >= 1");
+      } else if (opt == "-newmark") {
+        double gb[2];
+        if (!readDoubles(2, gb) || !(gb[1] > 0.0)) return fail("solver -newmark <gamma> <beta > 0>");
+        cfg.newmarkGamma = gb[0];
+        cfg.newmarkBeta  = gb[1];
+        cfg.newmarkExplicit = true;
+      } else if (opt == "-jvp") {
+        if (OPS_GetNumRemainingInputArgs() < 1) return fail("solver -jvp tangent|fd");
+        const std::string m = OPS_GetString();
+        if (m == "tangent") cfg.useExactTangent = true;
+        else if (m == "fd") cfg.useExactTangent = false;
+        else return fail("solver -jvp expects tangent or fd");
+      } else if (opt == "-precond") {
+        if (OPS_GetNumRemainingInputArgs() < 1) return fail("solver -precond block|diag");
+        const std::string m = OPS_GetString();
+        if (m == "block") cfg.useBlockJacobi = true;
+        else if (m == "diag") cfg.useBlockJacobi = false;
+        else return fail("solver -precond expects block or diag");
+      } else if (opt == "-openmp") {
+        int flag = 0;
+        if (!readInt(flag)) return fail("solver -openmp 0|1");
+        cfg.useOpenMP = (flag != 0);
+      } else {
+        return fail("solver -- unknown option '" + opt + "'");
+      }
+    }
+    std::string err;
+    if (h->setMatrixFreeSolver(s == "matrixFree", cfg, err) < 0) return fail("solver -- " + err);
     return 0;
   }
   if (sub == "gridvel") return cmdGridVel(h);
@@ -1170,15 +1372,27 @@ int OPS_LadrunoMPM(void)
     int n;
     double dt;
     if (!readInt(n) || !readDoubles(1, &dt)) return fail("analyze <nSteps> <dt>");
+    if (h->restoreRefused())                   // WP-301 round 5
+      return fail("analyze -- a restore of this host failed after it began to overwrite it; the"
+                  " state is not consistent: refused until a restore succeeds");
     if (h->mode() != LadrunoMPMPattern::MODE_EXPLICIT) {
       LadrunoMPMAnalysisRefs none;
+      if (h->matrixFreeSolver()) {
+        if (h->analyzeMatrixFree(n, dt, g_refs != 0 ? *g_refs : none) < 0) return -1;
+        return outInt(0);
+      }
       if (h->analyzeImplicit(n, dt, g_refs != 0 ? *g_refs : none) < 0) return -1;
       return outInt(0);
     }
     if (h->analyze(n, dt) < 0) return -1;
     return outInt(0);
   }
-  if (sub == "reset") return h->reset();
+  if (sub == "reset") {
+    if (h->restoreRefused())                   // WP-301 round 5
+      return fail("reset -- a restore of this host failed after it began to overwrite it;"
+                  " refused until a restore succeeds");
+    return h->reset();
+  }
   if (sub == "info") {
     const std::string what = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "numParticles";
     if (what == "numParticles") return outInt(E.P.size());

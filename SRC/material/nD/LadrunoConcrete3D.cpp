@@ -42,6 +42,9 @@
 #include <string.h>
 #include <math.h>
 #include <elementAPI.h>
+#include <LadrunoThreads.h>   // Ladruno WP-259: LadrunoOutputGuard (opserr from a threaded loop)
+#include <atomic>             // Ladruno WP-259: the return-map warning budget
+#include <limits>             // Ladruno WP-289: the explicit commit's +inf error estimate
 
 using Ladruno::Concrete3D::Params;
 using Ladruno::Concrete3D::State;
@@ -54,9 +57,15 @@ using Ladruno::Concrete3D::State;
 // builds, wipes, and rebuilds several models IN ONE PROCESS (measured: apeGmsh live tests, pytest
 // modules) does not have an early model's spam silently swallow a later model's real diagnostics --
 // same failure mode WP-104 fixed for LadrunoSANISAND's implexRefusals census.
-static long s_returnMapWarnPrinted = 0;
+// WP-259: atomic, claimed with fetch_add in integrate(), so threaded instances (the WP-107 / WP-192
+// element loops) neither race on it nor overshoot the 20-line budget; serially the printed lines
+// and their order are exactly the pre-WP-259 ones. The claim saturates once the budget is spent
+// (no fetch_add past 20), so the count cannot wrap on a 32-bit long however many returns fail.
+static std::atomic<long> s_returnMapWarnPrinted(0);
+// WP-289 (ADR-288 D2): the explicit-commit warning, same budget design (20 lines, then one suppression line).
+static std::atomic<long> s_implexFallbackWarnPrinted(0);
 
-void ladrunoConcrete3dResetWarningBudget(void) { s_returnMapWarnPrinted = 0; }
+void ladrunoConcrete3dResetWarningBudget(void) { s_returnMapWarnPrinted.store(0); s_implexFallbackWarnPrinted.store(0); }
 
 // ===========================================================================
 //  OPS parser
@@ -66,6 +75,7 @@ void ladrunoConcrete3dResetWarningBudget(void) { s_returnMapWarnPrinted = 0; }
 //       <-lch lch?> <-autoRegularization>
 //       <-tensionLaw bilinear|exp> <-epsFc epsFc? | -gcLegacy> <-flowPotential cdpm2|legacy>
 //       <-compressionDrive cdpm2|legacy> <-tcTemper proj|none> <-subIncr deterministic|adaptive|refuse> <-deadThreshold omega?|-noDead> <-verbose>
+//       <-implex | -implexControl tol? tmin?>
 //  (fc, ft are POSITIVE magnitudes; compression is negative in the model.)
 //  Gf = tensile fracture energy (CDPM2 bilinear law, wf = 4.444 Gf/ft, regularized as wf/lch);
 //  Gc = PHYSICAL compressive fracture energy per unit area (eps_fc calibrated so that uniaxial compression
@@ -78,7 +88,7 @@ void* OPS_LadrunoConcrete3D(void)
     opserr << "Want: nDMaterial LadrunoConcrete3D tag? E? nu? fc? ft? Gf? Gc? "
            << "<-e e? | -kupfer ratio?> <-Df Df?> <-As As?> <-rho rho?> "
            << "<-hardening qh0? Hp?> <-ductility Ah? Bh? Ch? Dh?> <-lch lch?> <-autoRegularization> "
-           << "<-implex> <-eta eta?> <-ctTemper none|alphat|proj> <-hoop K? <-hoopFy fy?>> "
+           << "<-implex | -implexControl tol? tmin?> <-eta eta?> <-ctTemper none|alphat|proj> <-hoop K? <-hoopFy fy?>> "
            << "<-tensionLaw bilinear|exp> <-epsFc epsFc? | -gcLegacy> <-flowPotential cdpm2|legacy> "
            << "<-compressionDrive cdpm2|legacy> <-tcTemper proj|none> <-verbose>\n";
     return 0;
@@ -123,6 +133,10 @@ void* OPS_LadrunoConcrete3D(void)
   int subIncrMode = 0;         // return-map sub-incrementation: 0 deterministic (DEFAULT), 1 adaptive
   double omegaDead = 0.998;    // dead-point threshold on the committed damage: a point with omega_t (omega_c) >= this is a fully open crack (crushed)
   int tcTemper = 2;            // PV20: tension->compression damage temper — proj DEFAULT; 0 = none (literal CDPM2)
+  bool eagerTangent = false;   // WP-260c2 test switch: form the tangent in every trial (the pre-WP path)
+  bool implexControl = false;  // WP-289 (ADR-288 D4): -implexControl tol tmin = the trial-time companion + the error rule
+  double implexTol = 0.05, implexTmin = 0.0;
+  int implexTestFallback = 0;  // WP-289 test hook: every k-th deferred commit falls back to the explicit commit
 
   while (OPS_GetNumRemainingInputArgs() > 0) {
     const char* flag = OPS_GetString();
@@ -166,6 +180,20 @@ void* OPS_LadrunoConcrete3D(void)
     }
     else if (strcmp(flag, "-implex") == 0) {
       implex = true;
+    }
+    else if (strcmp(flag, "-implexControl") == 0) {
+      // ADR-288 D4: IMPL-EX with the implicit companion in EVERY trial (the pre-WP-289 path) plus ASDConcrete3D's error
+      // rule: the trial refuses when max|omega_impl - omega~| > tol while dt >= tmin * dt0 (dt0 = the first step's dt),
+      // and when the companion fails. Every refusal is at the trial, where the step cut recovers. Implies -implex.
+      double t2[2]; numData = 2;
+      if (OPS_GetNumRemainingInputArgs() < 2 || OPS_GetDoubleInput(&numData, t2) < 0 || !(t2[0] > 0.0) || t2[1] < 0.0) {
+        opserr << "WARNING LadrunoConcrete3D: -implexControl wants tol > 0 and tmin >= 0\n"; return 0; }
+      implex = true; implexControl = true; implexTol = t2[0]; implexTmin = t2[1];
+    }
+    else if (strcmp(flag, "-implexTestFallback") == 0) {
+      numData = 1;
+      if (OPS_GetIntInput(&numData, &implexTestFallback) < 0 || implexTestFallback < 0) {
+        opserr << "WARNING LadrunoConcrete3D: -implexTestFallback wants k >= 0\n"; return 0; }
     }
     else if (strcmp(flag, "-eta") == 0) {
       numData = 1;
@@ -241,6 +269,9 @@ void* OPS_LadrunoConcrete3D(void)
       numData = 1;
       if (OPS_GetDoubleInput(&numData, &epsFcUser) < 0 || epsFcUser <= 0.0) { opserr << "WARNING LadrunoConcrete3D: -epsFc wants eps_fc > 0\n"; return 0; }
     }
+    else if (strcmp(flag, "-eagerTangent") == 0) {
+      eagerTangent = true;
+    }
     else if (strcmp(flag, "-hoopFy") == 0) {
       numData = 1;
       if (OPS_GetDoubleInput(&numData, &hoopFy) < 0 || hoopFy <= 0.0) { opserr << "WARNING LadrunoConcrete3D: -hoopFy wants fy > 0\n"; return 0; }
@@ -277,7 +308,11 @@ void* OPS_LadrunoConcrete3D(void)
   if (implex)
     opserr << "LadrunoConcrete3D (tag " << tag << "): -implex (Tier-2) — the secant is the degraded-elastic "
            << "D_dam(w~):C0, symmetric-part SPD on single-sign states; an unsymmetric solver is still "
-           << "the safe default (mixed-sign high-omega can lose definiteness).\n";
+           << "the safe default (mixed-sign high-omega can lose definiteness). "
+           << (implexControl ? "-implexControl: the implicit companion runs in every trial and the trial refuses on "
+                               "the IMPL-EX error rule.\n"
+                             : "The implicit companion runs once per step, at commit; a companion that fails there "
+                               "commits the extrapolated state (counted in \"implexFallbacks\"), never a refusal.\n");
   else
     opserr << "LadrunoConcrete3D (tag " << tag << "): the consistent tangent is NON-SYMMETRIC; "
            << "use an unsymmetric solver (e.g. `system FullGeneral` or `system UmfPack`).\n";
@@ -335,11 +370,13 @@ void* OPS_LadrunoConcrete3D(void)
   NDMaterial* mat = new LadrunoConcrete3D(tag, E, nu, fc, ft, Gf, Gc, ecc, Df, As,
                                           qh0, Hp, Ah, Bh, Ch, Dh, rho, lch, autoReg, implex, eta, ctTemper,
                                           hoopK, hoopFy, LadrunoConcrete3D::DIM_3D, tensionLaw, epsFcUser,
-                                          flowPotential, compDrive, verbose, tcTemper, subIncrMode, omegaDead);
+                                          flowPotential, compDrive, verbose, tcTemper, subIncrMode, omegaDead,
+                                          eagerTangent);
   if (mat == 0) {
     opserr << "WARNING LadrunoConcrete3D: failed to allocate material\n";
     return 0;
   }
+  static_cast<LadrunoConcrete3D*>(mat)->setImplexOptions(implexControl, implexTol, implexTmin, implexTestFallback);
   return mat;
 }
 
@@ -363,6 +400,11 @@ LadrunoConcrete3D::LadrunoConcrete3D()
     sigtmax_t(0.0), sigcmax_t(0.0),
     wt_t(0.0), wc_t(0.0), dwt_t(0.0), dwc_t(0.0), dtn_t(0.0),
     omegaT(0.0), omegaC(0.0), lastStatus(0), trialRefused(false),
+    eagerTangent(false), tanValid(true), trialLch(1.0), trialEpsFc(0.0),
+    nKernelTrial(0.0), nTanForm(0.0), tanPlan(new Ladruno::Concrete3D::TangentPlan()),
+    implexControl(false), implexTol(0.05), implexTmin(0.0), implexTestFallback(0), implexDt0(0.0),
+    implexCommitted(false), cmpPending(false), cmpDt(0.0), nImplexFallback(0.0), nImplexCommit(0.0),
+    nImplexErrRefusal(0.0), implexErr(0.0), implexErr_t(0.0),
     stressOut(6), strainOut(6), tangentOut(6, 6)
 {
   this->setupDim();
@@ -375,7 +417,8 @@ LadrunoConcrete3D::LadrunoConcrete3D(int tag, double E_, double nu_, double fc_,
                                      double rho_, double lch_, bool autoReg_, bool implex_, double eta_,
                                      int ctTemper_, double hoopK_, double hoopFy_, int dimMode,
                                      int tensionLaw_, double epsFcUser_, int flowPotential_, int compDrive_,
-                                     bool verbose_, int tcTemper_, int subIncrMode_, double omegaDead_)
+                                     bool verbose_, int tcTemper_, int subIncrMode_, double omegaDead_,
+                                     bool eagerTangent_)
   : NDMaterial(tag, ND_TAG_LadrunoConcrete3D),
     E(E_), nu(nu_), fc(fc_), ft(ft_), Gf(Gf_), Gc(Gc_), ecc(e_),
     m0(Ladruno::Concrete3D::m0Of(fc_, ft_, e_)),
@@ -393,13 +436,23 @@ LadrunoConcrete3D::LadrunoConcrete3D(int tag, double E_, double nu_, double fc_,
     sigtmax_t(0.0), sigcmax_t(0.0),
     wt_t(0.0), wc_t(0.0), dwt_t(0.0), dwc_t(0.0), dtn_t(0.0),
     omegaT(0.0), omegaC(0.0), lastStatus(0), trialRefused(false),
+    eagerTangent(eagerTangent_), tanValid(true), trialLch(lch_), trialEpsFc(0.0),
+    nKernelTrial(0.0), nTanForm(0.0), tanPlan(new Ladruno::Concrete3D::TangentPlan()),
+    implexControl(false), implexTol(0.05), implexTmin(0.0), implexTestFallback(0), implexDt0(0.0),
+    implexCommitted(false), cmpPending(false), cmpDt(0.0), nImplexFallback(0.0), nImplexCommit(0.0),
+    nImplexErrRefusal(0.0), implexErr(0.0), implexErr_t(0.0),
     stressOut(6), strainOut(6), tangentOut(6, 6)
 {
   this->setupDim();
   this->revertToStart();
 }
 
-LadrunoConcrete3D::~LadrunoConcrete3D() {}
+LadrunoConcrete3D::~LadrunoConcrete3D() { delete tanPlan; }
+
+void LadrunoConcrete3D::setImplexOptions(bool control, double tol, double tmin, int testFallbackEvery)
+{
+  implexControl = control; implexTol = tol; implexTmin = tmin; implexTestFallback = testFallbackEvery;
+}
 
 // ===========================================================================
 //  dimensional view setup: reduced-vector order -> full 6-comp tensor index
@@ -445,9 +498,10 @@ void LadrunoConcrete3D::condenseTangent(void)
 // ===========================================================================
 //  parameter pack + the kernel call
 // ===========================================================================
-int LadrunoConcrete3D::integrate(bool doTangent)
+// Ladruno WP-260c2: the Params of a trial, from the members and the (lch, eps_fc) the trial resolved. integrate() and
+// the lazy tangent both build it here, so they see the same Params bit for bit.
+void LadrunoConcrete3D::fillParams(Params& p, double lch, double epsFc) const
 {
-  Params p;
   p.E = E; p.nu = nu; p.rho = rho;
   p.fc = fc; p.ft = ft;
   p.e = ecc; p.m0 = m0;
@@ -456,14 +510,6 @@ int LadrunoConcrete3D::integrate(bool doTangent)
   p.qh0 = qh0; p.Hp = Hp; p.Ah = Ah; p.Bh = Bh; p.Ch = Ch; p.Dh = Dh;
   p.eta = eta; p.implex = implex;                 // Tier-1 (default, +Duvaut-Lions -eta) / Tier-2 IMPL-EX (-implex)
   p.ctTemper = ctTemper;                          // P2h compression->tension damage temper (none/alphat/proj)
-
-  // crack-band: lch from the active element (mesh-objective) when -autoRegularization is on,
-  // else the fixed -lch the input was calibrated for.
-  double lch = lchFixed;
-  if (autoReg && ops_TheActiveElement != 0) {
-    double l = ops_TheActiveElement->getCharacteristicLength();
-    if (l > 0.0) lch = l;
-  }
   p.lch = lch; p.lch_ref = lch;
   p.tensionLaw = tensionLaw;                      // CDPM2 bilinear (default) / legacy exponential
   p.flowPotential = flowPotential;                // B1: CDPM2 Eq.22-29 potential (default) / legacy v1 flow
@@ -472,9 +518,11 @@ int LadrunoConcrete3D::integrate(bool doTangent)
   p.subIncrMode = subIncrMode;                    // deterministic (0, default) / adaptive (1) sub-incrementation
   p.omegaDead = omegaDead;                        // dead-point threshold (tension cutoff on the plastic flow / crushed freeze)
   p.tcTemper = tcTemper;                          // PV20: tension->compression damage temper (proj default / none)
-  p.epsFc = this->compressiveEpsFc(lch);          // -epsFc, or Gc (physical energy) -> eps_fc at this lch
+  p.epsFc = epsFc;                                // -epsFc, or Gc (physical energy) -> eps_fc at this lch
+}
 
-  State in;
+void LadrunoConcrete3D::fillCommitted(State& in) const
+{
   for (int i = 0; i < 6; i++) { in.eps[i] = eps_n[i]; in.sig[i] = sig_n[i]; in.sigEff[i] = sigEff_n[i]; }
   in.kp = kp_n; in.et_max = etmax_n;
   in.kdt1 = kdt1_n; in.kdt2 = kdt2_n;
@@ -484,11 +532,98 @@ int LadrunoConcrete3D::integrate(bool doTangent)
   // IMPL-EX committed bookkeeping (the extrapolation source); harmless when !implex
   in.wt = wt_n; in.wc = wc_n; in.dwt = dwt_n; in.dwc = dwc_n; in.dt_n = dtn_n;
   for (int i = 0; i < 6; i++) in.depl[i] = depl_n[i];
+}
+
+void LadrunoConcrete3D::absorbKernelOut(const State& out)
+{
+  for (int i = 0; i < 6; i++) sigEff6[i] = out.sigEff[i];
+  kp_t = out.kp; etmax_t = out.et_max;
+  kdt1_t = out.kdt1; kdt2_t = out.kdt2;
+  kdc_t = out.kdc; kdc1_t = out.kdc1; kdc2_t = out.kdc2;
+  sigtmax_t = out.sigtMax; sigcmax_t = out.sigcMax;   // P2g monotone drive history
+  eqc_t = out.eqc; etp_t = out.etPrev;                // B2 compressive drive history
+  // trial IMPL-EX bookkeeping (committed on commitState)
+  wt_t = out.wt; wc_t = out.wc; dwt_t = out.dwt; dwc_t = out.dwc; dtn_t = out.dt_n;
+  for (int i = 0; i < 6; i++) depl_t[i] = out.depl[i];
+}
+
+void LadrunoConcrete3D::noteReturnStatus(int subInfo)
+{
+  // B2 diagnostics: count sub-incremented rescues and FINAL failures; warn only on a FINAL failure (the
+  // elastic-trial fallback), rate-limited across ALL instances unless -verbose (the L&W beam printed 572k lines).
+  //
+  // WP concrete3d-hang-diagnosis review (defect 1): this per-call message reports the KERNEL's own
+  // return-map outcome for THIS integrate() call, which is NOT necessarily the material's final word --
+  // the condensed (PlaneStress/PlateFiber) sigma_22 Newton in setTrialStrain calls integrate() up to 30
+  // times per trial, and an early failing call there can still be superseded by a later converging one.
+  // So this message must not claim "step-cut": whether the STEP is actually cut is decided once, by
+  // setTrialStrain's return value (see below), not by every intermediate kernel call.
+  if (subInfo >= 2) { nSub += 1.0; nSubStep += 1.0; }
+  if (lastStatus != 0) {
+    nFail += 1.0; nFailStep += 1.0;
+    // WP-259: one atomic claim k (the old count) replaces the check-then-increment; k < 20 prints and
+    // k + 1 == 20 prints the suppression line, which is the serial sequence exactly. A spent budget
+    // is not claimed again (saturation: nothing prints past 20 either way). -verbose never touches
+    // the budget, as before. One LadrunoOutputGuard holds both lines, so under threads the
+    // suppression line directly follows the 20th warning.
+    long k = 0;
+    if (!verbose) {
+      k = s_returnMapWarnPrinted.load(std::memory_order_relaxed);
+      if (k < 20) k = s_returnMapWarnPrinted.fetch_add(1);
+    }
+    if (verbose || k < 20) {
+      LadrunoOutputGuard ladrunoOut;
+      opserr << "WARNING LadrunoConcrete3D: return map did not converge (tag "
+             << this->getTag() << ") - elastic-trial fallback this call\n";
+      if (!verbose && k + 1 == 20)
+        opserr << "WARNING LadrunoConcrete3D: further return-map warnings suppressed (use -verbose, or "
+               << "getResponse \"returnFailures\" / \"substeps\" per material point)\n";
+    }
+  }
+}
+
+int LadrunoConcrete3D::integrate(bool doTangent)
+{
+  // crack-band: lch from the active element (mesh-objective) when -autoRegularization is on,
+  // else the fixed -lch the input was calibrated for.
+  double lch = lchFixed;
+  if (autoReg && ops_TheActiveElement != 0) {
+    double l = ops_TheActiveElement->getCharacteristicLength();
+    if (l > 0.0) lch = l;
+  }
+  const double epsFc = this->compressiveEpsFc(lch);   // -epsFc, or Gc (physical energy) -> eps_fc at this lch
+  Params p;
+  this->fillParams(p, lch, epsFc);
+  State in;
+  this->fillCommitted(in);
 
   // current time increment: the IMPL-EX extrapolation ratio r = dt/dt_n (-implex) AND the Duvaut-Lions
   // relaxation factor beta = dt/(eta+dt) (-eta) both read it (ASDConcrete3D uses the same global).
   // Ignored when neither -implex nor -eta is active (inviscid Tier-1).
   double dt = ops_Dt;
+  if (implex && !implexCommitted) implexDt0 = dt;   // WP-289: -implexControl's tmin reference (ASD's dtime_0)
+
+  // WP-260c2: remember the trial's Params inputs (the lazy tangent rebuilds Params from them, so it never reads
+  // ops_TheActiveElement again), and decide whether this trial defers its tangent.
+  trialLch = lch; trialEpsFc = epsFc;
+  nKernelTrial += 1.0;
+  const bool lazy = doTangent && !eagerTangent && !condense && !confined;
+
+  // WP-289 (ADR-288 D1): the deferred IMPL-EX trial. The reported stress and secant come from the committed state alone,
+  // so the trial runs no return map: it records the strain and dt the companion will need, and commitState runs the
+  // companion there. The trial (_t) internals keep their values until then; omegaT/omegaC report the extrapolated
+  // damage during the trial (recorders, which run after the commit, see the companion's). A CRUSHED point takes
+  // returnMap's crushed branch below (no return map either) and commits as before.
+  if (this->implexDeferred() && in.wc < p.omegaDead) {
+    lastStatus = Ladruno::Concrete3D::implexDeferredTrial(p, strain6, in, dt, stress6, Dtan6, doTangent,
+                                                          lazy ? tanPlan : nullptr, &omegaT, &omegaC);
+    for (int i = 0; i < 6; i++) cmpStrain[i] = strain6[i];
+    cmpDt = dt; cmpPending = true;
+    if (lazy) tanValid = false;
+    else if (doTangent) { tanValid = true; nTanForm += 1.0; }
+    return lastStatus;
+  }
+  cmpPending = false;
 
   State out;
   double sigEffImpl[6];
@@ -502,39 +637,81 @@ int LadrunoConcrete3D::integrate(bool doTangent)
     omegaT = out.wt; omegaC = out.wc;
   } else {
     lastStatus = Ladruno::Concrete3D::returnMap(p, strain6, in, out, stress6, sigEffImpl, Dtan6,
-                                                doTangent, dt, /*hardening=*/true, &omegaT, &omegaC);
+                                                doTangent, dt, /*hardening=*/true, &omegaT, &omegaC,
+                                                lazy ? tanPlan : nullptr);
   }
+  if (lazy) tanValid = false;
+  else if (doTangent) { tanValid = true; nTanForm += 1.0; }
 
-  for (int i = 0; i < 6; i++) sigEff6[i] = out.sigEff[i];
-  kp_t = out.kp; etmax_t = out.et_max;
-  kdt1_t = out.kdt1; kdt2_t = out.kdt2;
-  kdc_t = out.kdc; kdc1_t = out.kdc1; kdc2_t = out.kdc2;
-  sigtmax_t = out.sigtMax; sigcmax_t = out.sigcMax;   // P2g monotone drive history
-  eqc_t = out.eqc; etp_t = out.etPrev;                // B2 compressive drive history
-  // trial IMPL-EX bookkeeping (committed on commitState)
-  wt_t = out.wt; wc_t = out.wc; dwt_t = out.dwt; dwc_t = out.dwc; dtn_t = out.dt_n;
-  for (int i = 0; i < 6; i++) depl_t[i] = out.depl[i];
-
-  // B2 diagnostics: count sub-incremented rescues and FINAL failures; warn only on a FINAL failure (the
-  // elastic-trial fallback), rate-limited across ALL instances unless -verbose (the L&W beam printed 572k lines).
-  //
-  // WP concrete3d-hang-diagnosis review (defect 1): this per-call message reports the KERNEL's own
-  // return-map outcome for THIS integrate() call, which is NOT necessarily the material's final word --
-  // the condensed (PlaneStress/PlateFiber) sigma_22 Newton in setTrialStrain calls integrate() up to 30
-  // times per trial, and an early failing call there can still be superseded by a later converging one.
-  // So this message must not claim "step-cut": whether the STEP is actually cut is decided once, by
-  // setTrialStrain's return value (see below), not by every intermediate kernel call.
-  if (out.subInfo >= 2) { nSub += 1.0; nSubStep += 1.0; }
-  if (lastStatus != 0) {
-    nFail += 1.0; nFailStep += 1.0;
-    if (verbose || s_returnMapWarnPrinted < 20)
-      opserr << "WARNING LadrunoConcrete3D: return map did not converge (tag "
-             << this->getTag() << ") - elastic-trial fallback this call\n";
-    if (!verbose && ++s_returnMapWarnPrinted == 20)
-      opserr << "WARNING LadrunoConcrete3D: further return-map warnings suppressed (use -verbose, or "
-             << "getResponse \"returnFailures\" / \"substeps\" per material point)\n";
+  this->absorbKernelOut(out);
+  this->noteReturnStatus(out.subInfo);
+  // WP-289 (ADR-288 D3/D4): the trial-time companion's IMPL-EX error (max |omega_impl - omega~|; 0 on a crushed point),
+  // and -implexControl's rule: refuse the trial when it exceeds tol while dt >= tmin dt0 (ASDConcrete3D's
+  // -implexControl). Checked after noteReturnStatus, so an error refusal is not counted as a return failure.
+  if (implex && !confined) {
+    implexErr_t = 0.0;
+    if (in.wc < p.omegaDead) {
+      double wtX = 0.0, wcX = 0.0;
+      Ladruno::Concrete3D::implexDamageX(Ladruno::Concrete3D::implexRatio(p, in, dt), in, wtX, wcX);
+      const double et = fabs(omegaT - wtX), ec = fabs(omegaC - wcX);
+      implexErr_t = et > ec ? et : ec;
+    }
+    if (implexControl && lastStatus == 0 && implexErr_t > implexTol && dt >= implexTmin * implexDt0) {
+      lastStatus = 3;
+      nImplexErrRefusal += 1.0;
+    }
   }
   return lastStatus;
+}
+
+// WP-289 (ADR-288 D1-D3): the deferred commit. Runs the implicit companion once, from the committed state to the strain
+// and dt the last trial recorded, with that trial's Params (its lch / eps_fc: ops_TheActiveElement is not this element's
+// at commit). The companion is a pure function of those inputs, so wherever it converges the committed state is the one
+// the pre-WP-289 trial-time companion produced, bit for bit. A failed companion (every -subIncr rung) commits the
+// extrapolated state instead (implexExplicitCommit): counted, warned on a budget, error estimate +inf. Never refuses.
+int LadrunoConcrete3D::commitImplexCompanion(void)
+{
+  Params p;
+  this->fillParams(p, trialLch, trialEpsFc);
+  State in;
+  this->fillCommitted(in);
+  State out;
+  double sig[6], sigE[6], D[6][6], wtI = 0.0, wcI = 0.0;
+  int st = Ladruno::Concrete3D::returnMap(p, cmpStrain, in, out, sig, sigE, D, false, cmpDt, /*hardening=*/true,
+                                          &wtI, &wcI);
+  nImplexCommit += 1.0;
+  if (implexTestFallback > 0 && fmod(nImplexCommit, (double)implexTestFallback) == 0.0) st = 2;   // test hook
+  if (out.subInfo >= 2) { nSub += 1.0; nSubStep += 1.0; }
+  double wtX = 0.0, wcX = 0.0;
+  if (st == 0) {
+    this->absorbKernelOut(out);
+    omegaT = wtI; omegaC = wcI;
+    Ladruno::Concrete3D::implexDamageX(Ladruno::Concrete3D::implexRatio(p, in, cmpDt), in, wtX, wcX);
+    const double et = fabs(wtI - wtX), ec = fabs(wcI - wcX);
+    implexErr = et > ec ? et : ec;
+  } else {
+    Ladruno::Concrete3D::implexExplicitCommit(p, cmpStrain, in, cmpDt, out, &wtX, &wcX);
+    this->absorbKernelOut(out);
+    omegaT = wtX; omegaC = wcX;
+    nImplexFallback += 1.0;
+    implexErr = std::numeric_limits<double>::infinity();
+    long k = 0;
+    if (!verbose) {
+      k = s_implexFallbackWarnPrinted.load(std::memory_order_relaxed);
+      if (k < 20) k = s_implexFallbackWarnPrinted.fetch_add(1);
+    }
+    if (verbose || k < 20) {
+      LadrunoOutputGuard ladrunoOut;
+      opserr << "WARNING LadrunoConcrete3D: IMPL-EX companion did not converge at commit (tag " << this->getTag()
+             << ") - explicit commit (the extrapolated state the step used is committed)\n";
+      if (!verbose && k + 1 == 20)
+        opserr << "WARNING LadrunoConcrete3D: further explicit-commit warnings suppressed (use -verbose, or "
+               << "getResponse \"implexFallbacks\" per material point)\n";
+    }
+  }
+  implexErr_t = implexErr;
+  cmpPending = false;
+  return 0;
 }
 
 // apeGmsh #2617 (#2602 route 2): the code setTrialStrain hands its element. A failed integrate()
@@ -624,14 +801,17 @@ int LadrunoConcrete3D::setTrialStrain(const Vector& e)
     double tol22 = 1.0e-9 * (smag > 1.0 ? smag : 1.0);
     if (fabs(stress6[2]) <= tol22) { s22Converged = true; break; }
     if (fabs(d22) < 1.0e-300) {        // a near-zero pivot with sigma_22 != 0: unconverged, refuse
+      LadrunoOutputGuard ladrunoOut;   // WP-259: opserr is shared under threads
       opserr << "WARNING LadrunoConcrete3D: sigma_22 condensation pivot vanished (tag "
              << this->getTag() << ", |s22|=" << fabs(stress6[2]) << ")\n";
       break;
     }
     strain6[2] -= stress6[2] / d22;
-    if (it == maxIt - 1)
+    if (it == maxIt - 1) {
+      LadrunoOutputGuard ladrunoOut;   // WP-259
       opserr << "WARNING LadrunoConcrete3D: sigma_22 condensation did not converge (tag "
              << this->getTag() << ", |s22|=" << fabs(stress6[2]) << ")\n";
+    }
   }
   this->condenseTangent();
   // #877 x #1038 reconciliation (r4 merge): refusal rule B is the base truth -- the call refuses when the
@@ -675,6 +855,17 @@ double LadrunoConcrete3D::getStressZZ(void)
   return NDMaterial::getStressZZ();   // NaN = not applicable
 }
 
+// WP-289 (#1257, ADR-31 §4.4 R3): the committed EFFECTIVE stress sigma_eff. The material's plastic strain is
+// eps - C^-1 : sigma_eff, so its elastic strain is C^-1 : sigma_eff, not C^-1 : sigma (the nominal stress is shrunk by the
+// damage, and under IMPL-EX it is the explicit extrapolation). Under the deferred IMPL-EX this is the companion's return
+// (or the explicit commit's sig_bar_x, consistent with the plastic strain that commit advanced). Read it after commitState.
+int LadrunoConcrete3D::getElasticStrainStress(Vector& s)
+{
+  if (s.Size() != ncomp) return -1;
+  for (int a = 0; a < ncomp; a++) s(a) = sigEff_n[vmap[a]];
+  return 0;
+}
+
 const Vector& LadrunoConcrete3D::getStrain(void)
 {
   for (int a = 0; a < ncomp; a++) {
@@ -686,6 +877,16 @@ const Vector& LadrunoConcrete3D::getStrain(void)
 
 const Matrix& LadrunoConcrete3D::getTangent(void)
 {
+  // Ladruno WP-260c2: a trial that deferred its tangent forms it here, once, from what the trial recorded (tanPlan +
+  // the trial's Params inputs): a pure function of that record -- no return map, no committed state, no global --
+  // so it is the tangent the eager trial formed, bit for bit, and a second request returns the same bits.
+  if (!tanValid) {
+    Params p;
+    this->fillParams(p, trialLch, trialEpsFc);
+    Ladruno::Concrete3D::planTangent(p, *tanPlan, Dtan6);
+    tanValid = true;
+    nTanForm += 1.0;
+  }
   // kernel tangent is in the TENSOR convention (dsig_ij = 2G deps_ij); the element wants
   // d(sigma)/d(engineering strain), so the shear COLUMNS (deps_eng = 2 deps_tensor) are halved.
   // For condensed modes Dtan6 is already statically condensed (sigma_22 = 0) by setTrialStrain.
@@ -769,6 +970,11 @@ int LadrunoConcrete3D::commitState(void)
     lastStatus = 0; trialRefused = false;
     return LADRUNO_MATERIAL_REFUSED;
   }
+  // WP-289 (ADR-288): the deferred IMPL-EX companion runs here, once, and never refuses (D2). The refusal above is the
+  // WP-99 latch of a TRIAL refusal (a non-finite explicit stress, a sigma_22 miss), which the trial already reported.
+  if (this->implexDeferred() && cmpPending) this->commitImplexCompanion();
+  else if (implex) implexErr = implexErr_t;
+  implexCommitted = true;
 
   for (int i = 0; i < 6; i++) { eps_n[i] = strain6[i]; sig_n[i] = stress6[i]; sigEff_n[i] = sigEff6[i]; }
   kp_n = kp_t; etmax_n = etmax_t;
@@ -776,9 +982,11 @@ int LadrunoConcrete3D::commitState(void)
   kdc_n = kdc_t; kdc1_n = kdc1_t; kdc2_n = kdc2_t;
   sigtmax_n = sigtmax_t; sigcmax_n = sigcmax_t;   // P2g monotone drive history
   eqc_n = eqc_t; etp_n = etp_t;                   // B2 compressive drive history
-  if (verbose && (nSubStep > 0.0 || nFailStep > 0.0))
+  if (verbose && (nSubStep > 0.0 || nFailStep > 0.0)) {
+    LadrunoOutputGuard ladrunoOut;   // WP-259: the commit loop threads (stdBrick, ASDShellQ4)
     opserr << "LadrunoConcrete3D (tag " << this->getTag() << ") commit: " << nSubStep
            << " sub-incremented returns, " << nFailStep << " final return failures since the last commit\n";
+  }
   nSubStep = nFailStep = 0.0;
   wt_n = wt_t; wc_n = wc_t; dwt_n = dwt_t; dwc_n = dwc_t; dtn_n = dtn_t;
   for (int i = 0; i < 6; i++) depl_n[i] = depl_t[i];
@@ -800,9 +1008,11 @@ int LadrunoConcrete3D::revertToLastCommit(void)
   for (int i = 0; i < 6; i++) depl_t[i] = depl_n[i];
   omegaT = 0.0; omegaC = 0.0;
   lastStatus = 0; trialRefused = false;    // review #877 minor 4: a reverted trial's refusal must not survive into the next commitState()
+  cmpPending = false; implexErr_t = implexErr;   // WP-289: a reverted trial's companion inputs are discarded
   Params p; p.E = E; p.nu = nu;
   Ladruno::Concrete3D::elasticC(p, Dtan6);
   if (condense) this->condenseTangent();
+  tanValid = true;                         // WP-260c2: the elastic tangent above is the current one
   return 0;
 }
 
@@ -821,9 +1031,12 @@ int LadrunoConcrete3D::revertToStart(void)
   wt_t = wc_t = dwt_t = dwc_t = dtn_t = 0.0;
   omegaT = 0.0; omegaC = 0.0; lastStatus = 0; trialRefused = false;
   cEps22 = 0.0;
+  for (int i = 0; i < 6; i++) cmpStrain[i] = 0.0;   // WP-289
+  cmpDt = 0.0; cmpPending = false; implexDt0 = 0.0; implexCommitted = false; implexErr = implexErr_t = 0.0;
   Params p; p.E = E; p.nu = nu;
   Ladruno::Concrete3D::elasticC(p, Dtan6);
   if (condense) this->condenseTangent();
+  tanValid = true;                         // WP-260c2
   return 0;
 }
 
@@ -869,6 +1082,7 @@ double LadrunoConcrete3D::compressiveEpsFc(double lch)
     gcEpsFc = Ladruno::Concrete3D::epsFcFromGc(gcEfc, gcG, Gc, lch, &st);
     gcLch = lch;
     if (st != 0 && !gcWarned) {
+      LadrunoOutputGuard ladrunoOut;   // WP-259: reached from integrate() on a worker
       opserr << "WARNING LadrunoConcrete3D (tag " << this->getTag() << "): Gc/lch = " << Gc / lch
              << " is " << (st < 0 ? "BELOW" : "ABOVE") << " the calibrated range [" << gcG[0] << ", "
              << gcG[7] << "] (energy per unit volume); eps_fc clamped to " << gcEpsFc
@@ -885,9 +1099,10 @@ NDMaterial* LadrunoConcrete3D::getCopy(void)
   LadrunoConcrete3D* c = new LadrunoConcrete3D(this->getTag(), E, nu, fc, ft, Gf, Gc, ecc, Df, As,
                                qh0, Hp, Ah, Bh, Ch, Dh, rho, lchFixed, autoReg, implex, eta, ctTemper,
                                hoopK, hoopFy, dim, tensionLaw, epsFcUser, flowPotential, compDrive, verbose,
-                               tcTemper, subIncrMode, omegaDead);
+                               tcTemper, subIncrMode, omegaDead, eagerTangent);
   for (int k = 0; k < 8; k++) { c->gcEfc[k] = gcEfc[k]; c->gcG[k] = gcG[k]; }
   c->gcTabReady = gcTabReady;
+  c->setImplexOptions(implexControl, implexTol, implexTmin, implexTestFallback);   // WP-289
   return c;
 }
 
@@ -908,16 +1123,18 @@ NDMaterial* LadrunoConcrete3D::getCopy(const char* type)
   LadrunoConcrete3D* c = new LadrunoConcrete3D(this->getTag(), E, nu, fc, ft, Gf, Gc, ecc, Df, As,
                                qh0, Hp, Ah, Bh, Ch, Dh, rho, lchFixed, autoReg, implex, eta, ctTemper,
                                hoopK, hoopFy, d, tensionLaw, epsFcUser, flowPotential, compDrive, verbose,
-                               tcTemper, subIncrMode, omegaDead);
+                               tcTemper, subIncrMode, omegaDead, eagerTangent);
   for (int k = 0; k < 8; k++) { c->gcEfc[k] = gcEfc[k]; c->gcG[k] = gcG[k]; }
   c->gcTabReady = gcTabReady;
+  c->setImplexOptions(implexControl, implexTol, implexTmin, implexTestFallback);   // WP-289
   return c;
 }
 
 // ===========================================================================
 //  parallel / serialization (flat Vector — the kernel state is all fixed-size scalars)
 // ===========================================================================
-static const int LC3D_NDATA = 1 + 18 + 1 + 1 + 25 + 2 + 1 + 1 + 1 + 1 + 11 + 2 + 3 + 16 + 1 + 4 + 1 + 1 + 1;
+static const int LC3D_NDATA = 1 + 18 + 1 + 1 + 25 + 2 + 1 + 1 + 1 + 1 + 11 + 2 + 3 + 16 + 1 + 4 + 1 + 1 + 1
+                             + 6;   // WP-289: implexControl, implexTol, implexTmin, implexDt0, implexCommitted, implexErr
 // tag +18 params +autoReg +dim +25 state +2 P2g(sigtmax,sigcmax) +cEps22 +implex +eta
 // +1 ctTemper(P2h) +IMPL-EX committed(wt,wc,dwt,dwc,dtn + depl[6]) +2 P5 hoop(hoopK,hoopFy)
 // +3 (tensionLaw, epsFcUser, gcTabReady) +16 the Gc-energy table (gcEfc[8], gcG[8]) +1 flowPotential (B1)
@@ -941,7 +1158,7 @@ int LadrunoConcrete3D::sendSelf(int commitTag, Channel& theChannel)
   data(c++) = kdc_n; data(c++) = kdc1_n; data(c++) = kdc2_n;
   data(c++) = sigtmax_n; data(c++) = sigcmax_n;   // P2g monotone drive history
   data(c++) = cEps22;
-  data(c++) = implex ? 1.0 : 0.0;
+  data(c++) = implex ? 1.0 : 0.0;                 // (WP-260c2: -eagerTangent, a test switch, is not sent)
   data(c++) = eta;
   data(c++) = (double)ctTemper;                    // P2h compression->tension damage temper mode
   data(c++) = wt_n; data(c++) = wc_n; data(c++) = dwt_n; data(c++) = dwc_n; data(c++) = dtn_n;
@@ -955,6 +1172,8 @@ int LadrunoConcrete3D::sendSelf(int commitTag, Channel& theChannel)
   data(c++) = (double)tcTemper;                    // PV20 tension->compression damage temper
   data(c++) = (double)subIncrMode;                 // sub-incrementation mode (deterministic / adaptive)
   data(c++) = omegaDead;                           // dead-point threshold
+  data(c++) = implexControl ? 1.0 : 0.0; data(c++) = implexTol; data(c++) = implexTmin;   // WP-289 (ADR-288 D4)
+  data(c++) = implexDt0; data(c++) = implexCommitted ? 1.0 : 0.0; data(c++) = implexErr;
 
   if (theChannel.sendVector(this->getDbTag(), commitTag, data) < 0) {
     opserr << "LadrunoConcrete3D::sendSelf - failed to send vector\n";
@@ -1000,6 +1219,8 @@ int LadrunoConcrete3D::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBr
   tcTemper = (int)data(c++);                        // PV20 tension->compression damage temper
   subIncrMode = (int)data(c++);                     // sub-incrementation mode
   omegaDead = data(c++);                            // dead-point threshold
+  implexControl = (data(c++) != 0.0); implexTol = data(c++); implexTmin = data(c++);   // WP-289 (ADR-288 D4)
+  implexDt0 = data(c++); implexCommitted = (data(c++) != 0.0); implexErr = data(c++);
   gcLch = -1.0; gcWarned = false;
 
   this->setupDim();             // rebuild vmap/ncomp/condense + resize the return buffers
@@ -1061,6 +1282,14 @@ Response* LadrunoConcrete3D::setResponse(const char** argv, int argc, OPS_Stream
     return new MaterialResponse(this, 8, Vector(1));
   if (strcmp(a, "returnFailures") == 0)          // B2: FINAL return failures = elastic-trial fallbacks (cumulative)
     return new MaterialResponse(this, 9, Vector(1));
+  if (strcmp(a, "tangentForms") == 0)            // WP-260c2: [kernel trials, tangents formed] (cumulative)
+    return new MaterialResponse(this, 10, Vector(2));
+  if (strcmp(a, "implexFallbacks") == 0)         // WP-289: explicit commits (a failed companion at commit; cumulative)
+    return new MaterialResponse(this, 11, Vector(1));
+  if (strcmp(a, "implexError") == 0)             // WP-289: max|omega_impl - omega~| of the last commit (+inf = explicit commit)
+    return new MaterialResponse(this, 12, Vector(1));
+  if (strcmp(a, "implexErrorRefusals") == 0)     // WP-289: -implexControl trial refusals on the error rule (cumulative)
+    return new MaterialResponse(this, 13, Vector(1));
 
   return NDMaterial::setResponse(argv, argc, s);
 }
@@ -1109,6 +1338,18 @@ int LadrunoConcrete3D::getResponse(int responseID, Information& matInfo)
       return 0;
     case 9:
       if (matInfo.theVector) (*(matInfo.theVector))(0) = nFail;
+      return 0;
+    case 10:
+      if (matInfo.theVector) { (*(matInfo.theVector))(0) = nKernelTrial; (*(matInfo.theVector))(1) = nTanForm; }
+      return 0;
+    case 11:
+      if (matInfo.theVector) (*(matInfo.theVector))(0) = nImplexFallback;
+      return 0;
+    case 12:
+      if (matInfo.theVector) (*(matInfo.theVector))(0) = implexErr;
+      return 0;
+    case 13:
+      if (matInfo.theVector) (*(matInfo.theVector))(0) = nImplexErrRefusal;
       return 0;
     default:
       return -1;

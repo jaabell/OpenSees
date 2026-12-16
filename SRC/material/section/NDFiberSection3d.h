@@ -111,7 +111,7 @@ class NDFiberSection3d : public SectionForceDeformation
 
     SectionIntegration *sectionIntegr;
 
-    static ID code;
+    static ID code; // ladruno-lint: thread-class-ok constant section codes, written only by constructors (WP-260f)
 
     Vector e;          // trial section deformations 
     Vector *s;         // section resisting forces  (axial force, bending moment)

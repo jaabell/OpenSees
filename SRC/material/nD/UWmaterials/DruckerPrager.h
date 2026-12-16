@@ -56,6 +56,9 @@ class DruckerPrager : public NDMaterial
   
   //Null Constructor
   DruckerPrager();
+  // Ladruno WP-301: the null constructor with the subclass's class tag, for the broker's
+  // DruckerPrager3D() / DruckerPragerPlaneStrain() (they reported class tag 0 after a restore)
+  explicit DruckerPrager(int classTag);
   
   //Destructor
   ~DruckerPrager();

@@ -182,6 +182,9 @@ ladrunoContactInfo(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char
 int
 ladrunoContactForce(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv);
 
+int   // Ladruno #1227
+ladrunoNtsOwner(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv);
+
 int   // Ladruno WP-274
 ladrunoContactTangent(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv);
 
@@ -211,6 +214,9 @@ ladrunoDR(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv);
 
 int   // Ladruno WP-221: half-storage asymmetry guard query
 ladrunoSymmetryGuard(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv);
+
+int   // Ladruno WP-296: element activation that keeps the sparsity
+ladrunoActivate(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv);
 
 int
 videoPlayer(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv);

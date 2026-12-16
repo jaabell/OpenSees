@@ -4,7 +4,8 @@ the shipped binaries (ADR 232 §5.2, §6, §8 S1 rows "lifecycle", "refusals",
 
 * refusals are loud, never a wrong answer: a non-admitted material, LadrunoJ2
   -autoRegularization, an initial stress on a non-elastic material, free FE DOFs,
-  a second grid, Δt above s·Δt_c, an inadmissible particle, database save;
+  a second grid, Δt above s·Δt_c, an inadmissible particle (a mode-F database save is
+  admitted since WP-301: tests/test_ladruno_mpm_modef_restart.py);
 * lifecycle: `wipe` and `remove loadPattern` delete the host; `reset` reaches it
   only as a re-applyLoad (particles stay); `mpm reset` returns the particles to
   the state at the first `mpm analyze`, a rerun reproduces it bit for bit, and
@@ -541,7 +542,7 @@ mpm analyze 5 1.0e-4
 if {abs([mpm info time] - 5.0e-4) < 1e-12} { puts "PASS time" } else { puts "FAIL time" }
 if {[llength [mpm info time]] == 1 && [llength [mpm criticalTimeStep]] == 1} { puts "PASS scalar" } else { puts "FAIL scalar" }
 database File mpm_db
-expectError database-save { save 1 }
+if {[catch {save 1} msg]} { puts "FAIL database-save ($msg)" } else { puts "PASS database-save" }
 node 1 0 0
 expectError free-dof { mpm analyze 1 1.0e-4 }
 wipe
@@ -564,4 +565,4 @@ def test_classic_tcl_refusals_and_stage_spelling():
     assert "SELF-TEST: done" in out, out
     assert "FAIL" not in out, out
     assert out.count("PASS ") == 11, out
-    assert "database save is refused" in out, out
+    assert "PASS database-save" in out, out          # WP-301 (G5): admitted in mode F

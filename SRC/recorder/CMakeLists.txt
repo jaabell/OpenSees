@@ -65,6 +65,7 @@ if(HDF5_FOUND)
           Ladruno_ElementResults.cpp
           Ladruno_DomainResults.cpp
           Ladruno_OverlayResults.cpp
+          Ladruno_AEMResults.cpp
           Ladruno_Sinks.cpp
           Ladruno_ChunkCompress.cpp
           VTKHDF_Recorder.cpp
@@ -81,6 +82,7 @@ if(HDF5_FOUND)
          Ladruno_ElementResults.h
          Ladruno_DomainResults.h
          Ladruno_OverlayResults.h
+         Ladruno_AEMResults.h
          Ladruno_Sinks.h
          Ladruno_ChunkCompress.h
          EnergyBalanceKernel.h

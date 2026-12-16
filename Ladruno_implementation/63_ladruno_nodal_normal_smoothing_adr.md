@@ -811,6 +811,42 @@ pairs may be active, but with smoothing they share the same C0 `n_smooth`, and t
 (the two pairs split the normal force but leave `n_x/n_z` unchanged) — so the measurement sees the normal
 DIRECTION, not the pair count. → the ADR-41 Q-NORMAL chatter claim for the NTS lane is now evidence-backed.
 
+## Amendment (#1227 / #1229, PR #1230, 2026-12-07): ordered ownership for the 3D NTS lane, faceted and smoothed
+
+**Why.** The #1225 study found the 3D faceted NTS lane had **no** edge/vertex ownership. Each
+per-(slave, facet) adapter gated itself on its own in-bounds test, so a slave on an edge or vertex
+was claimed 0..k times by roundoff: a stable 2× on a flat shared edge, and 4×/0× flipping per
+iteration at a vertex (a Newton 2-cycle). The P2.1 shared-edge mask above had the opposite hole on
+this lane: a deep vertex slave was rejected by every adjacent facet, carried zero force and passed
+through silently (#1229).
+
+**What.** `LadrunoContactProjection::resolveOwner3D` gives every slave exactly one owner, the 3D
+port of the ADR-85 2D contract (`segment2DActive`, `NTS2D_ENDCAP_REACH_TOL`):
+- **Eligible:** an in-bounds projection, or an **end-cap**, i.e. an out-of-bounds one whose clamped
+  footpoint is within `NTS3D_CAP_REACH_TOL` = 5% of `lref`. `lref` is the reference median facet
+  diagonal, the 3D `nts2dLref`. The cap is a flat extension, so it is C0 across the edge.
+- **Owner:** the eligible facet with the **nearest** closest point. Ties within `1e-10·lref` go to
+  the committed owner, then to the lowest segment ordinal.
+- Nearest first rather than 2D's lowest-index first, because of the P2.1 ridge finding (the
+  lowest-index in-bounds facet can carry the spurious gap). On coplanar facets the two rules agree.
+- This is the "full closest-facet selection" the P2.1 notes deferred. The smoothed path uses the
+  same owner and footpoint (only the normal is smoothed), and the P2.1 mask is no longer consulted.
+
+**Persistence.** The committed owner is double-buffered on the engine like friction's
+`gT0committed`: commit promotes it, `revertToLastCommit` drops it, `revertToStart` clears it.
+**The cap-owner tiebreak is path state under D3: it is not shipped, and a restarted run can differ
+from an uninterrupted one only at an exact cap tie.**
+
+**Changed behaviour.**
+- An apex slave on a convex ridge is now owned once. P2.1 kept both facets in the small-gap band,
+  which gave mild over-stiffness.
+- Sliding across an interior edge hands ownership (and its friction state, keyed per facet) from
+  one facet to the next, as in 2D.
+- A slave in a steep concave pit is held by one facet at a time, the single-owner NTS limit; use
+  mortar there.
+- Gates: `tests/test_nts3d_ordered_ownership.py`, and the #1225 study numbers in PR #1230.
+
+
 ## Decision log
 
 - 2026-06-30 — ADR opened as **#4a pulled forward** (ADR-47) to resolve **ADR-60 R3** (curved-master

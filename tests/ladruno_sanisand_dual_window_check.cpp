@@ -331,7 +331,7 @@ static void run(const Case &c)
         d2->commitState(); o2->commitState();
     }
     Row sd = resp(d2, "dualTangentStats"), so = resp(o2, "dualTangentStats");
-    check(all && same(sd, so) && sd.size() == 11, "a deck with no stage 0 runs as `on`, bit for bit");
+    check(all && same(sd, so) && sd.size() == 18, "a deck with no stage 0 runs as `on`, bit for bit");   // WP-279: 18 slots
 
     // ---- 6. the runtime switch: 2 is accepted, 3 refused, the window keeps its place
     NDMaterial *s = make(c, 2);

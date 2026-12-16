@@ -32,6 +32,7 @@
 #include <elementAPI.h>
 #include <OPS_Globals.h>
 #include <LadrunoOptSpec.h>
+#include <LadrunoThreads.h>   // WP-260f: LadrunoOutputGuard
 
 #include <string.h>
 #include <math.h>
@@ -190,6 +191,7 @@ int
 LadrunoMCFTStrip::setTrialStrain(const Vector& v)
 {
   if (v.Size() != order) {
+    LadrunoOutputGuard ladrunoOut;                // WP-260f: no-op outside a threaded region
     opserr << "LadrunoMCFTStrip " << this->getTag() << ": strain of size " << v.Size()
            << " for an order-" << order << " view\n";
     return -1;
@@ -198,6 +200,7 @@ LadrunoMCFTStrip::setTrialStrain(const Vector& v)
   evaluateTrial();
   for (int i = 0; i < order; i++)
     if (!std::isfinite(sig(i))) {
+      LadrunoOutputGuard ladrunoOut;              // WP-260f
       opserr << "LadrunoMCFTStrip " << this->getTag() << ": non-finite stress at strain " << v;
       return -1;
     }

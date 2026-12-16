@@ -222,21 +222,63 @@ jobs:
           if-no-files-found: warn
 
   # ---- Zone-A: build + pytest(zone_a) + gated Tcl suite ------------------
+  # ---- change scope (WP-290): a PR that changes only documents skips Zone-A ----
+  # Documents only = every changed file is Markdown and no file under tests/ names it
+  # (ci/change_scope.py). Zone-A then reports "skipped", which branch protection counts as
+  # passing its required check, so an ADR or ledger PR merges on the static gates (seconds)
+  # instead of a ~45-min build that cannot see Markdown. Fails toward running Zone-A: an
+  # error or a failed job leaves `code` empty, and Zone-A runs unless it reads exactly 'false'.
+  changes:
+    name: change scope (documents-only PRs skip Zone-A)
+    if: github.repository == 'nmorabowen/OpenSees' && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    outputs:
+      code: ${{ steps.scope.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: change-scope self-test
+        run: |
+          pip install pytest
+          pytest -q ci/test_change_scope.py
+      - name: change scope
+        id: scope
+        env:
+          BASE_REV: ${{ github.event.pull_request.base.sha }}
+          HEAD_REV: ${{ github.event.pull_request.head.sha }}
+        run: python ci/change_scope.py --base "$BASE_REV" --head "$HEAD_REV" >> "$GITHUB_OUTPUT"
+
   zone-a-ubuntu:
     name: Zone-A (Ubuntu)
     # Skip the ~40-min Conan build on DRAFT PRs (drafts keep only the fast
     # static-gates). Still runs on push to ladruno, the nightly schedule, and
     # when a PR is taken out of draft (ready_for_review, wired in `on:` above).
+    # WP-290: also skipped on a PR that changes only documents (`changes` above).
+    # `!cancelled()` because `changes` is skipped on non-PR events, and a skipped
+    # need would otherwise skip this job too.
+    needs: changes
     if: >-
+      !cancelled() &&
       github.repository == 'nmorabowen/OpenSees' &&
-      (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+      (github.event_name != 'pull_request' ||
+       (github.event.pull_request.draft == false && needs.changes.outputs.code != 'false'))
     runs-on: ubuntu-24.04
     # 60, not 40 (WP-250): a normal run takes ~32 min, and Azure-region runners
     # (westus*, eastus) are ~1.4x slower, so they hit 40 and got cancelled.
     # 80, not 60 (WP-258, 2026-12-04): the WP-258 threaded-soil gates
     # (~6 min) and the 3D IS2 recorded-miss xfails (~5.5 min) put pytest at
     # ~56 min; run 47375653013 was cancelled at 98% with nothing failing.
-    timeout-minutes: 80
+    # 100, not 80 (WP-292, 2026-12-11): pytest is now 44-50 min on a normal
+    # runner (6,100+ tests) plus ~9 min of build, and a slow runner (1.4x on
+    # every file, Concrete3D-unrelated ones included) put it at 70 min: run
+    # 48804993814 (#1273) finished its last test one second before the
+    # 80-min cancel, with nothing failing. 100 covers 1.4x of today's suite
+    # with room for growth; a hung test still stops the job.
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
         with:
@@ -476,3 +518,168 @@ jobs:
       - name: concrete3d_kernel_check.cpp under libmmt, full trials
         shell: cmd
         run: call tests\_testbed\concrete3d_replay_libmmt.bat selfcheck "%RUNNER_TEMP%\c3d_selfcheck"
+
+  # ---- WP-284: LadrunoConcrete3D gates on GitHub-HOSTED runners, nightly + dispatch ----
+  # Why (T-02 of the 2026-12-09 state assessment, study repo ladruno-concrete-validation,
+  # reports/assessment/ladruno_concrete3d_state_2026-12-09.md): the libmmt bit-exact replay, the libmmt full-trial
+  # kernel self-check and the slow tier never ran in any CI job. The three jobs above that cover them are self-hosted
+  # and opt-in (vars.WINDOWS_RUNNER, WP-180), and the owner deliberately registers no ladruno-perf runner (WP-179), so
+  # they never start; Zone-A runs `pytest -m zone_a` with LADRUNO_FUZZ_TRIALS=200 and no --runslow.
+  # Why GitHub-hosted (WP-180): a job with no runner parks QUEUED for 24 h, and that parking got Actions paused on this
+  # fork on 2026-10-09. A hosted label always has a runner, so these two can never park; they are never self-hosted
+  # and never read vars.WINDOWS_RUNNER. The self-hosted jobs above stay as they are, for the day a runner returns.
+  # Cost: the repo is public, so hosted minutes are free; schedule + workflow_dispatch only, never on push or PR.
+
+  # Slow tier + full fuzz trials over every test file that drives LadrunoConcrete3D, on the Linux build Zone-A just
+  # made (its opensees-linux-<sha> artifact, uploaded before Zone-A's pytest, so no second ~30-min build). The file
+  # list is computed (grep -l LadrunoConcrete3D), so a new Concrete3D test file joins without editing this job.
+  # Measured on Windows against a 32851315c build (assessment tests/, slow + default_ext tiers): ~913 s for the 8
+  # test_ladrunoConcrete3D_* files with --runslow and full trials (material 823 s), ~972 s for the other 10 files
+  # (wp259 threads 581 s), ~31 min in all; with hosted runners up to ~2x slower, 90 min leaves margin.
+  # `!cancelled()` rather than the implicit success(): a red Zone-A pytest must not hide the slow tier; if Zone-A's
+  # BUILD failed there is no artifact and the download step fails, which says so.
+  concrete3d-slow-nightly:
+    name: Concrete3D slow tier + full fuzz (hosted, nightly, WP-284)
+    needs: zone-a-ubuntu
+    if: >-
+      ${{ !cancelled() &&
+      github.repository == 'nmorabowen/OpenSees' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"     # the ABI Zone-A built opensees.so against
+      # Zone-A's pytest deps (its `Install conan` step, minus conan): sympy hex20 oracle, scipy CMS oracle, h5py MPM.
+      - name: Test dependencies
+        run: |
+          pip install pytest pyyaml numpy sympy scipy h5py
+          g++ --version | head -1   # test_cpp_kernel_matches_oracle_dump and the dual driver compile with g++
+      - name: Download Zone-A's opensees.so (WP-166 artifact)
+        uses: actions/download-artifact@v4
+        with:
+          name: opensees-linux-${{ github.sha }}
+          path: build/Release
+      - name: pytest --runslow -m zone_a over the LadrunoConcrete3D files, full fuzz trials
+        run: |
+          unset LADRUNO_FUZZ_TRIALS    # unset = the FULL trial count (1500 / 180000 / 90000 / 120000)
+          cat build/Release/BUILD_INFO.txt || true
+          cp build/Release/opensees.so tests/
+          cd tests
+          FILES=$(grep -l LadrunoConcrete3D test_*.py | sort)
+          echo "$FILES"
+          python -c "import opensees; print('ladrunoBuild', opensees.ladrunoBuild())"
+          pytest -v --runslow -m zone_a -rxXs --durations=30 $FILES
+
+  # The Windows pyd's libm (Intel libmmt) lane on a hosted windows-2022 runner: the same three
+  # concrete3d_replay_libmmt.bat modes as concrete3d-replay-libmmt + concrete3d-selfcheck-libmmt above, one step each.
+  # Each check step runs whenever the toolchain step succeeded, so a replay failure cannot hide a self-check failure or
+  # the reverse (the reason the self-hosted pair are two jobs).
+  # libmmt: the bat links /LIBPATH:%ONEAPI_ROOT%\compiler\latest\lib libmmt.lib libircmt.lib svml_dispmt.lib libirc.lib.
+  # Those ship in the oneAPI component intel.oneapi.win.compilers-common (its filelist has compiler/<ver>/lib/libmmt.lib),
+  # the smallest component that carries them: ~0.5 GB installed, plus its required compilers-common-runtime, openmp and
+  # debugger, against ifort-compiler's extra ~0.1 GB, Intel MPI runtime and IDE integrations on top of the same
+  # compilers-common. It is a dependency component, so if the bootstrapper will not install it by name the step falls
+  # back to intel.oneapi.win.ifort-compiler (what build_cmake.yml installs, which pulls compilers-common in).
+  # Version: the HPC Toolkit 2025.1.3 offline installer, the URL oneapi-src/oneapi-ci used for 2025.1.3 (d6728e51b3); it
+  # carries compiler 2025.1.1, the version the owner's box links the pyd (and so the libmmt fixture) with. A libmmt of
+  # another version can move ulps: the replay's libm probes (Q line) then fail by design, and the printed libmmt.lib
+  # sha256 below shows which one this run got.
+  # Cache: only the static .lib files of compiler/<ver>/lib (~120 MB; libmmt's /DEFAULTLIB:libirc and svml_dispmt's
+  # libdecimal etc. resolve there), copied into a private ONEAPI_ROOT layout and cached on the installer URL + component.
+  # A hit skips the ~1.5 GB download and install; every run, hit or miss, links from the copied set, so a miss proves
+  # the cached set is sufficient. Local wall: replay ~40 s, contract ~43 s, selfcheck ~110 s; budget 60 min for a miss.
+  concrete3d-libmmt-hosted:
+    name: Concrete3D libmmt replay + contract + self-check (hosted windows-2022, nightly, WP-284)
+    if: >-
+      github.repository == 'nmorabowen/OpenSees' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      ONEAPI_HPCKIT_URL: https://registrationcenter-download.intel.com/akdlm/IRC_NAS/77bf3a15-a766-4619-91b4-1011badc4a36/intel-oneapi-hpc-toolkit-2025.1.3.7_offline.exe
+      ONEAPI_LIBMMT_COMPONENT: intel.oneapi.win.compilers-common
+      # libmmt.lib of compiler 2025.1.1 on the owner's box (informational: a mismatch warns, the replay decides)
+      LIBMMT_SHA256_EXPECTED: fa8dd8c3570bb8355948b792625218c7754fca3a7e4c4bb08789c535a0f45ac0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Microsoft Visual Studio
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          vsversion: 2022
+      - name: Cache the oneAPI static libraries (libmmt and its companions)
+        id: oneapi-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\oneapi-libmmt
+          key: oneapi-libmmt-${{ runner.os }}-${{ env.ONEAPI_HPCKIT_URL }}-${{ env.ONEAPI_LIBMMT_COMPONENT }}-v1
+      - name: Install the oneAPI compiler component (cache miss only)
+        if: steps.oneapi-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          $bat = "$env:GITHUB_WORKSPACE\.github\workflows\install_fortran.bat"
+          function Find-LibDir {
+            Get-ChildItem "${env:ProgramFiles(x86)}\Intel\oneAPI\compiler" -Directory -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -ne 'latest' -and (Test-Path "$($_.FullName)\lib\libmmt.lib") } |
+              Sort-Object Name | Select-Object -Last 1
+          }
+          foreach ($comp in @($env:ONEAPI_LIBMMT_COMPONENT, 'intel.oneapi.win.ifort-compiler')) {
+            Write-Host "installing $comp from $env:ONEAPI_HPCKIT_URL"
+            & $bat $env:ONEAPI_HPCKIT_URL $comp     # as build_cmake.yml runs it, from pwsh
+            Write-Host "bootstrapper exit code $LASTEXITCODE"
+            if (Find-LibDir) { break }
+            Write-Host "::warning::$comp did not install libmmt.lib; trying the next component"
+            Get-ChildItem -Filter *.log | ForEach-Object { Get-Content $_.FullName -Tail 20 }
+          }
+          $d = Find-LibDir
+          if (-not $d) { Write-Error "no compiler\<ver>\lib\libmmt.lib after install"; exit 1 }
+          Write-Host "compiler version dir: $($d.Name)"
+          $dst = "$env:RUNNER_TEMP\oneapi-libmmt\compiler\latest\lib"
+          New-Item -ItemType Directory -Force $dst | Out-Null
+          Copy-Item "$($d.FullName)\lib\*.lib" $dst
+          Set-Content "$env:RUNNER_TEMP\oneapi-libmmt\VERSION.txt" "$($d.Name) $env:ONEAPI_LIBMMT_COMPONENT $env:ONEAPI_HPCKIT_URL"
+      - name: Point ONEAPI_ROOT at the copied libraries
+        id: mmt
+        shell: pwsh
+        run: |
+          $root = "$env:RUNNER_TEMP\oneapi-libmmt"
+          $lib = "$root\compiler\latest\lib"
+          foreach ($f in 'libmmt.lib', 'libircmt.lib', 'svml_dispmt.lib', 'libirc.lib') {
+            if (-not (Test-Path "$lib\$f")) { Write-Error "missing $lib\$f"; exit 1 }
+          }
+          Get-Content "$root\VERSION.txt"
+          $h = (Get-FileHash "$lib\libmmt.lib" -Algorithm SHA256).Hash.ToLower()
+          Write-Host "libmmt.lib sha256 $h"
+          if ($h -ne $env:LIBMMT_SHA256_EXPECTED) {
+            Write-Host "::warning::libmmt.lib is not the owner's 2025.1.1 build ($h); the replay's libm probes decide"
+          }
+          "ONEAPI_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Replay the committed libmmt records on this tree's kernel (bit-exact)
+        if: ${{ !cancelled() && steps.mmt.outcome == 'success' }}
+        shell: cmd
+        run: call tests\_testbed\concrete3d_replay_libmmt.bat replay "%RUNNER_TEMP%\c3d_replay"
+      - name: Field-classification contract under libmmt (rows generated from the testbed's field table)
+        if: ${{ !cancelled() && steps.mmt.outcome == 'success' }}
+        shell: cmd
+        run: call tests\_testbed\concrete3d_replay_libmmt.bat contract "%RUNNER_TEMP%\c3d_replay"
+      # the script refuses to run with LADRUNO_FUZZ_TRIALS set: a reduced count never reaches a rare trial
+      - name: concrete3d_kernel_check.cpp under libmmt, full trials
+        if: ${{ !cancelled() && steps.mmt.outcome == 'success' }}
+        shell: cmd
+        run: call tests\_testbed\concrete3d_replay_libmmt.bat selfcheck "%RUNNER_TEMP%\c3d_selfcheck"
+      - name: Upload the build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: concrete3d-libmmt-hosted-logs-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/c3d_replay/*.log
+            ${{ runner.temp }}/c3d_selfcheck/*.log
+            ${{ runner.temp }}/*.log
+          retention-days: 14
+          if-no-files-found: ignore

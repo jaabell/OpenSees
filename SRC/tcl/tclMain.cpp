@@ -239,6 +239,8 @@ static void OPS_PrintLadrunoFeatures(FILE *out)
 "        • mpm — soil particles: LadrunoSANISAND and LadrunoHS, one stage walk in both modes (WP-232k)\n"
 "        • mpm — two-phase saturated u-p particles: route E (mode A) and route S (mode F) (WP-232l)\n"
 "        • mpm — mode F on ladrunoThreads, bit-identical to 1 thread; soil models thread the transfer loops (WP-253)\n"
+"        • mpm — multi-body frictional contact, multi-velocity grid, mode F (mpm contact, WP-232m)\n"
+"        • mpm — mode-F database restart: particle materials, contact rows and tallies in the pack (WP-301)\n"
 "        • testNDMaterial — nD material tester: views, mixed strain/stress control, explicit commit (WP-248)\n"
 "        • LadrunoDual — dual tangents & DDM: J2, C3D, UP, hinges (WP-262..267)\n"
 "        • LadrunoRCConcrete -dualTangent — exact crack-model tangent (WP-263)\n"
@@ -252,6 +254,8 @@ static void OPS_PrintLadrunoFeatures(FILE *out)
 "        • LadrunoUP — transient guard: p-row rate block in the tangent (WP-275)\n"
 "        • -corotTangent lever — rotational lever, LadrunoUP default (WP-276)\n"
 "        • LadrunoSANISAND — dual tangent by default, safe first step (WP-278)\n"
+"        • LadrunoSANISAND — lazy dual tangent, computed only when read (WP-279/280)\n"
+"        • ladrunoActivate — element birth/death, sparsity kept, Pardiso reuse (WP-296)\n"
 "\n";
     // FEATURES-END
 

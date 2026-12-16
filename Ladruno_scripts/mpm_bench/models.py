@@ -17,6 +17,7 @@ tests/mpm_soil_cases.txt: rho 2.0, g 9.81, the 18-parameter deck below).
 from __future__ import annotations
 
 import math
+import os
 
 from benchlib import M0B_MODELS as M0
 
@@ -52,7 +53,10 @@ DT_FACTOR = M0.DT_FACTOR
 B = M0.B
 BLOCK_RAMP_STEPS, BLOCK_RAMP_END = M0.BLOCK_RAMP_STEPS, M0.BLOCK_RAMP_END
 MASS_CUTOFF_A = M0.MASS_CUTOFF_A
-SOLVER_A = "Pardiso"
+# The mode-A system. PARDISO by default; a site whose build lacks it (esmeralda: "unknown system
+# type Pardiso") records its own baseline on another one (WP-232m C11: UmfPack). The choice is
+# written into every row's cfg ("solver"), so two baselines on different solvers never mix.
+SOLVER_A = os.environ.get("LADRUNO_MPM_BENCH_SOLVER_A", "Pardiso")
 
 
 def column_cells(dim, N):

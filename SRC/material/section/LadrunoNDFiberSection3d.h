@@ -92,6 +92,15 @@ class LadrunoNDFiberSection3d : public NDFiberSection3d
 
     const ladruno_shear::Spec& getShearSpec(void) const { return spec; }
 
+    // Ladruno WP-260f (260f_ladruno_element_threading.md section 5): the section's own
+    // state paths (setTrialSectionDeformation, sweep, numericalTangent, getInitialTangent,
+    // and the inherited getters / commitState / flexibilities) keep no shared scratch and
+    // print only under LadrunoOutputGuard, so the answer is the fibres': every fibre
+    // material must answer it. The stock NDFiberSection3d bodies this class overrides
+    // (state determination, initial tangent, reverts) are never reached by an instance.
+    bool ladrunoThreadSafeUpdate(void) const;
+    bool ladrunoThreadSafeForm(void) const;
+
   private:
     // Rebuild s and ks from the fibres' current stress and tangent (after a revert).
     void assembleFromMaterials(void);

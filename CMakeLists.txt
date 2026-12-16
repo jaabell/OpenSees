@@ -243,9 +243,9 @@ option(LADRUNO_CMS_BUILD_TESTS "Build standalone LadrunoCMS C++ numerical checks
 set(LADRUNO_MUTATE_FAMILY "" CACHE STRING
     "ADR-87 D2 mutation gate: physics family to sabotage (CONTINUUM, UP, CONTACT, EXPLICIT, SANISAND, SHELLMOD, CPML, MPM). Empty = normal build.")
 set(LADRUNO_MUTATE_MODE "ZERO" CACHE STRING
-    "ADR-87 D2 mutation mode: ZERO (force->0), SCALE (force*1.5), IDENT (tangent->I).")
+    "ADR-87 D2 mutation mode: ZERO (force->0), SCALE (force*1.5), IDENT (tangent->I); family MPM also NOAPPROACH, NORMALFLIP, NOFRICTION (WP-232m contact) and RSTFRESH, RSTNOTALLY, RSTNOROWS (WP-301 restart), RSTNOMF (WP-303).")  # Ladruno WP-232m / WP-301: MPM-only mutant modes
 set_property(CACHE LADRUNO_MUTATE_FAMILY PROPERTY STRINGS "" CONTINUUM UP CONTACT EXPLICIT SANISAND SHELLMOD CPML MPM)  # Ladruno: SHELLMOD added by ADR 91, CPML added for C-PML, MPM by WP-232
-set_property(CACHE LADRUNO_MUTATE_MODE PROPERTY STRINGS ZERO SCALE IDENT)
+set_property(CACHE LADRUNO_MUTATE_MODE PROPERTY STRINGS ZERO SCALE IDENT NOAPPROACH NORMALFLIP NOFRICTION RSTFRESH RSTNOTALLY RSTNOROWS RSTNOMF)  # Ladruno: NOAPPROACH..NOFRICTION by WP-232m, RST* by WP-301 / WP-303 (MPM only)
 
 if(NOT LADRUNO_MUTATE_FAMILY STREQUAL "")
   set(_ladruno_valid_families CONTINUUM UP CONTACT EXPLICIT SANISAND SHELLMOD CPML MPM)  # Ladruno: SHELLMOD added by ADR 91, CPML added for C-PML, MPM by WP-232
@@ -262,8 +262,27 @@ if(NOT LADRUNO_MUTATE_FAMILY STREQUAL "")
     set(_ladruno_mut_code 2)
   elseif(LADRUNO_MUTATE_MODE STREQUAL "IDENT")
     set(_ladruno_mut_code 3)
+  # Ladruno WP-232m (C10): the MPM contact mutants, family MPM only (Ladruno_mutation.h 4-6)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "NOAPPROACH")
+    set(_ladruno_mut_code 4)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "NORMALFLIP")
+    set(_ladruno_mut_code 5)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "NOFRICTION")
+    set(_ladruno_mut_code 6)
+  # Ladruno WP-301 (G1m): the MPM restart mutants, family MPM only (Ladruno_mutation.h 7-9)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "RSTFRESH")
+    set(_ladruno_mut_code 7)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "RSTNOTALLY")
+    set(_ladruno_mut_code 8)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "RSTNOROWS")
+    set(_ladruno_mut_code 9)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "RSTNOMF")   # Ladruno WP-303 (G-MUT): mode-A matrix-free restart
+    set(_ladruno_mut_code 10)
   else()
-    message(FATAL_ERROR "LADRUNO_MUTATE_MODE='${LADRUNO_MUTATE_MODE}' unknown; use ZERO, SCALE or IDENT.")
+    message(FATAL_ERROR "LADRUNO_MUTATE_MODE='${LADRUNO_MUTATE_MODE}' unknown; use ZERO, SCALE or IDENT (MPM also NOAPPROACH, NORMALFLIP, NOFRICTION, RSTFRESH, RSTNOTALLY, RSTNOROWS, RSTNOMF).")  # Ladruno WP-301 / WP-303
+  endif()
+  if(_ladruno_mut_code GREATER 3 AND NOT LADRUNO_MUTATE_FAMILY STREQUAL "MPM")
+    message(FATAL_ERROR "LADRUNO_MUTATE_MODE='${LADRUNO_MUTATE_MODE}' is a mutant of family MPM only (WP-232m contact, WP-301 restart); family '${LADRUNO_MUTATE_FAMILY}' has no such gate, so the build would be UNMUTATED.")  # Ladruno WP-301: wording covers the restart mutants
   endif()
   add_compile_definitions(LADRUNO_MUTATE_${LADRUNO_MUTATE_FAMILY}=${_ladruno_mut_code})
   message(WARNING

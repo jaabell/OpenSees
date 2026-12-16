@@ -1,0 +1,12 @@
+{"case": "d1a", "threads": 8, "repeats": 10, "mismatches": 0, "seconds": 2.4}
+{"case": "d1b", "threads": 8, "repeats": 10, "mismatches": 0, "seconds": 9.6}
+{"case": "d3c", "threads": 8, "repeats": 10, "mismatches": 0, "seconds": 2.5}
+{"case": "d4_3d", "threads": 8, "repeats": 10, "mismatches": 0, "seconds": 3.3}
+{"case": "d4dp", "threads": 8, "repeats": 10, "mismatches": 0, "seconds": 3.2}
+{"case": "d4fail", "threads": 8, "repeats": 10, "mismatches": 0, "seconds": 4.0}
+{"case": "d5", "threads": 8, "repeats": 10, "mismatches": 0, "seconds": 22.8}
+{"case": "brick_eas", "threads": 8, "repeats": 10, "mismatches": 0, "seconds": 1.8}
+{"case": "brick_urik", "threads": 8, "repeats": 10, "mismatches": 0, "seconds": 1.8}
+{"case": "brick_sas", "threads": 8, "repeats": 10, "mismatches": 0, "seconds": 1.9}
+{"case": "crush", "threads": 8, "repeats": 10, "mismatches": 0, "seconds": 37.5}
+TOTAL mismatches: 0

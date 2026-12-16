@@ -41,3 +41,13 @@ ADR-63 note-71 failure mode.
 > would have to live in the analysis layer and would fire on every non-SANISAND deck that ever uses
 > a displacement norm. The stall is a property of the substepped return, not of the deck, so the
 > guidance is the fix.
+
+> **Follow-up 2026-12-10 (dual-number program, #1174): the DUAL tangent hunts this floor first.**
+> The dual tangent (TanType 2 default since WP-278) is the exact derivative of the substep chain
+> that ran, not of how the chain changes with the strain. So near the floor it stalls: one
+> correction nearly undoes the previous one. On SFIM at `NormDispIncr 1e-6`, the dual took 630
+> push iterations with 15 stalled steps, against TanType 1's 582. With `-honorTolR 1` and TolR 1e-5
+> (TolE 1e-5), it took 582 with no stalls, on the same path and at the same material cost. Rule:
+> keep TolE within 10x a displacement tolerance tighter than about 1e-5. Keep vanilla's 1e-4
+> otherwise, because a tighter TolE costs the dual +30 % on the material-dominated footing.
+> Details in `86_ladruno_sanisand_apegmsh_emitter_guide.md` §6.1.

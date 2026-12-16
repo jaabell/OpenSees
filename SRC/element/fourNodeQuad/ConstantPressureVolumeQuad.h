@@ -86,6 +86,7 @@ class ConstantPressureVolumeQuad : public Element
 			  OPS_Stream &s);
 
     int getResponse(int responseID, Information &eleInformation);
+    int setParameter(const char **argv, int argc, Parameter &param);   // Ladruno (WP-281)
     int sendSelf (int commitTag, Channel &theChannel);
     int recvSelf (int commitTag, Channel &theChannel, FEM_ObjectBroker 
 		  &theBroker);

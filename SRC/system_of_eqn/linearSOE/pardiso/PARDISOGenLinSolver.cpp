@@ -160,7 +160,7 @@ ops_cbwr_ieq(const char *a, const char *b, size_t n)
 PARDISOGenLinSolver::PARDISOGenLinSolver()
 :LinearSOESolver(SOLVER_TAGS_PARDISOGenLinSolver),
  theSOE(0), mtype(11), init(false), needsSymbolic(false), cachedN(0),
- reportStats(0),
+ reportStats(0), maxRefinementSteps(2),
  krylovL(0), krylovK(0), haveFactors(false), factorsCurrent(false),
  cgsCalls(0), cgsWins(0), cgsAdviceDone(false),
  cnrBranch(-1), cnrInForce(false), cnrNoticeDone(false)   // Ladruno WP-132
@@ -321,7 +321,12 @@ PARDISOGenLinSolver::solve(void)
 		iparm[3]  =  0;  /* no iterative-direct algorithm */
 		iparm[4]  =  0;  /* no user fill-in reducing permutation */
 		iparm[5]  =  0;  /* write the solution into x, leave b intact */
-		iparm[7]  =  2;  /* max steps of iterative refinement */
+		iparm[7]  =  maxRefinementSteps; /* Ladruno WP-260a: max steps of
+		                    iterative refinement (-refine <k>, default 2).
+		                    Before phase 33, -refine 0 is bumped to 2 if
+		                    iparm[13] > 0 (perturbed pivots); note this guard
+		                    does NOT cover ill-conditioned matrices without
+		                    perturbed pivots (iparm[13] == 0). */
 		/* Pivoting/scaling differ by mtype — these are Intel's documented
 		   per-mtype DEFAULTS, not a shared default:
 		     unsymmetric (11): eps 1e-13 + MPS scaling + weighted matching,
@@ -360,12 +365,19 @@ PARDISOGenLinSolver::solve(void)
 		iparm[17] = reportStats ? -1 : 0;
 		iparm[18] = reportStats ? -1 : 0;
 		iparm[34] =  0;  /* ONE-based indexing — the SOE builds Fortran-style CSR */
-		/* Ladruno WP-132: CNR. iparm(34) (1-based) = the thread count PARDISO
-		   must reproduce with; > 0 is what turns its deterministic scheduling
-		   on (in-core only — iparm[59] stays 0 here). Re-applied on every new
-		   pattern because the loop above just zeroed it. iparm[1] = 2 (METIS)
-		   and iparm[23]/[24] = 0 (classic factorization / sequential forward-
-		   backward solve) are already the deterministic choices. */
+		/* Ladruno WP-132 / WP-260a (R14-2): CNR. iparm(34) (1-based) = the
+		   thread count PARDISO must reproduce with; > 0 turns deterministic
+		   scheduling on (in-core only — iparm[59] stays 0 here). Re-applied on
+		   every new pattern because the loop above just zeroed it.
+		   Per the Intel oneMKL 2024.2 PARDISO iparm table:
+		     iparm(2)  = iparm[1]  = 2: METIS fill-reducing ordering
+		     iparm(24) = iparm[23] = 0: classic factorization algorithm
+		     iparm(25) = iparm[24] = 0: "Use the parallel algorithm for the
+		                                solve step" (1 = sequential forward-
+		                                backward solve; measured 50% slower at
+		                                8T on 3C in direct_3C/REPORT.md §1).
+		   Keep iparm[24] = 0: deterministic scheduling under CNR is governed
+		   by iparm(34) = iparm[33] = mkl_get_max_threads(). */
 		if (cnrBranch >= 0)
 			iparm[33] = mkl_get_max_threads();
 
@@ -551,6 +563,15 @@ PARDISOGenLinSolver::solve(void)
 	// ---- triangular solve + iterative refinement: every call ---------------
 	// Skipped after a phase-23 call, which already produced X.
 	if (solvedByKrylov == false) {
+		// Ladruno WP-260a (R14-1): measured across the two fork MKL versions:
+		// oneMKL 2024.2.2 auto-refines (iparm[6]=2) when iparm[7]=0 and
+		// iparm[13]>0, whereas oneMKL 2025.1 (Windows) executes iparm[6]=0
+		// refinement steps. Explicitly enforce 2 steps whenever pivots were
+		// perturbed so -refine 0 never drops the ADR-75 P1d perturbation guard
+		// on oneMKL 2025.1+. Note: this guard does NOT cover an ill-conditioned
+		// matrix without perturbed pivots (iparm[13] == 0); -refine 0 trades
+		// linear-solve accuracy for solve time there.
+		iparm[7] = (maxRefinementSteps == 0 && iparm[13] > 0) ? 2 : maxRefinementSteps;
 		int phase = 33;
 		{ OPS_PROFILE_SCOPE("soe.trisolve");   // Ladruno ADR-75 (UmfPack parity)
 		PARDISO(pt, &maxfct, &mnum, &mtype, &phase, &n, a, ia, ja,
@@ -729,6 +750,20 @@ void
 PARDISOGenLinSolver::setStats(int on)
 {
     reportStats = on;
+}
+
+
+// Ladruno WP-260a: -refine <k> (iparm[7]; default 2, >= 0)
+void
+PARDISOGenLinSolver::setRefine(int steps)
+{
+    if (steps < 0) {
+        opserr << "WARNING PARDISOGenLinSolver::setRefine() - negative steps ("
+               << steps << ") rejected; using default 2\n";
+        maxRefinementSteps = 2;
+        return;
+    }
+    maxRefinementSteps = steps;
 }
 
 

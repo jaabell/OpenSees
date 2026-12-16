@@ -77,7 +77,15 @@ class PARDISOGenLinSOE : public LinearSOE
     void setStrictSymmetry(int flag) { symGuard.strict = flag ? 1 : 0; }
     int getStrictSymmetry(void) const { return symGuard.strict; }
     int solve(void);
-    int setSize(Graph &theGraph);
+    // Ladruno WP-260f2 (Contract #4, R7-B1): final prevents any subclass from
+    // bypassing LinearSOE's patternGeneration_ bump while inheriting mapped scatter.
+    int setSize(Graph &theGraph) final { return LinearSOE::setSize(theGraph); }
+    bool supportsMappedScatter(void) const override { return true; }
+    int32_t locateEntry(int row, int col) const override;
+    int addAMapped(const double *mColMajor, int nr,
+                   const int32_t *map, double fact = 1.0) override;
+    int getSparseA(std::vector<int> &rowIndices, std::vector<int> &colIndices,
+                   std::vector<double> &values, int baseIndex = 0) override;
     int addA(const Matrix &, const ID &, double fact = 1.0);
     int addB(const Vector &, const ID &, double fact = 1.0);    
     int setB(const Vector &, double fact = 1.0);        
@@ -97,8 +105,11 @@ class PARDISOGenLinSOE : public LinearSOE
     int recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker &theBroker);    
 	friend class PARDISOGenLinSolver;
   protected:
+    int doSetSize(Graph &theGraph) override;
     
   private:
+    void checkHalfStoreSymmetry(const Matrix &m, int idSize);
+    void reportMissingEntry(void);
     int size;            // order of A
     int nnz;             // number of non-zeros in A
     double *A, *B, *X;   // 1d arrays containing coefficients of A, B and X

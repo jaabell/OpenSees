@@ -8,10 +8,12 @@
 target_sources(OPS_SysOfEqn
   PRIVATE
     DomainSolver.cpp
+    LadrunoFastScatter.cpp
     LinearSOE.cpp
     LinearSOESolver.cpp
   PUBLIC
     DomainSolver.h
+    LadrunoFastScatter.h
     LinearSOE.h
     LinearSOESolver.h
 )

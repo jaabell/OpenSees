@@ -34,6 +34,7 @@
 #include <elementAPI.h>
 #include <OPS_Globals.h>
 #include <LadrunoOptSpec.h>
+#include <LadrunoThreads.h>   // WP-260f: LadrunoOutputGuard
 
 #include <string.h>
 
@@ -148,6 +149,7 @@ int
 LadrunoUniaxialFiber::setTrialStrain(const Vector& v)
 {
   if (v.Size() != order) {
+    LadrunoOutputGuard ladrunoOut;                // WP-260f: no-op outside a threaded region
     opserr << "LadrunoUniaxialFiber " << this->getTag() << ": strain of size " << v.Size()
            << " for an order-" << order << " view\n";
     return -1;
@@ -161,7 +163,7 @@ int LadrunoUniaxialFiber::setTrialStrain(const Vector& v, const Vector&) { retur
 int
 LadrunoUniaxialFiber::setTrialStrainIncr(const Vector& dv)
 {
-  static Vector v3(3), v2(2);
+  static thread_local Vector v3(3), v2(2);        // WP-260f: per thread
   if (order == 3) { v3 = eps3; v3.addVector(1.0, dv, 1.0); return this->setTrialStrain(v3); }
   v2 = eps2; v2.addVector(1.0, dv, 1.0); return this->setTrialStrain(v2);
 }
@@ -388,4 +390,17 @@ LadrunoUniaxialFiber::Print(OPS_Stream& s, int flag)
     s << "  dowel: fc " << dp.fc << " fy " << dp.fy << " db " << dp.db << " ls " << dp.ls
       << " kd " << dp.kd << " su " << dp.slipU() << " decay " << dp.cd << " (tau_u " << dp.tauU() << ")" << endln;
   if (theUni != 0) theUni->Print(s, flag);
+}
+
+// Ladruno WP-260f: see the declaration.
+bool
+LadrunoUniaxialFiber::ladrunoThreadSafeUpdate(void) const
+{
+  return theUni != 0 && theUni->ladrunoThreadSafeUpdate();
+}
+
+bool
+LadrunoUniaxialFiber::ladrunoThreadSafeForm(void) const
+{
+  return theUni != 0 && theUni->ladrunoThreadSafeUpdate() && theUni->ladrunoThreadSafeForm();
 }

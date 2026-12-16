@@ -1,0 +1,58 @@
+WP-260c2 raw evidence (PR #1233). Builds: reference = d2147da83 (day-one, == origin/ladruno 8f3a83341 + docs);
+evidence build = 5b562c4bc (ladrunoBuild on OpenSees.exe and opensees.pyd); 5b562c4bc..e14985c8d changes no
+compiled code (one comment in LadrunoConcrete3D.h).
+
+G-BYTE battery (Ladruno_scripts/wp260c2_gbyte.py, 60 cases; the raw JSONs are 36-45 MB and are not committed:
+their sha256 is in gbyte_json_sha256.txt, the per-case run lines in gbyte_run_*.log):
+  gbyte_run_ref-d2147da83.log        run <ref dist> gbyte_ref.json      (48 cases: no -implexCommit on the ref build)
+  gbyte_run_lazy-5b562c4bc.log       run <dist> gbyte_new.json
+  gbyte_run_eager-5b562c4bc.log      run <dist> gbyte_eager.json --flags "-eagerTangent"
+  gbyte_compare_ref-d2147da83_vs_lazy-5b562c4bc.txt   compare gbyte_ref.json gbyte_new.json         -> 48/48 OK
+  gbyte_compare_eager_vs_lazy-5b562c4bc.txt          compare gbyte_eager.json gbyte_new.json       -> 60/60 OK
+  gbyte_compare_implexCommit_vs_ref-implex.txt       compare ... --map implexCommit=implex, then the same pairs
+                                                     ignoring the per-call counters and the damage/kappaP readouts
+                                                     of a never-committed trial                   -> 12/12 OK
+  gbyte_counts_{lazy,eager}-5b562c4bc.txt            counts: kernel trials and tangents formed per case
+
+mutant_stale_tangent_run.log   stale-tangent mutant (LadrunoConcrete3D.cpp `if (lazy) tanValid = false;` removed),
+                               built, run, reverted, never committed:
+                               pytest tests/test_wp260c2_lazy_tangent.py -k "material_point_lazy or fe_lazy"
+                               -> 21 failed, 17 passed
+race_stress_5b562c4bc.{json,log}   Ladruno_scripts/wp259_race_stress.py --repeats 10 --threads 8 -> 0 mismatches
+regress_5b562c4bc.log          pytest test_wp259_concrete_threads, test_wp258_soil_threads,
+                               test_ladruno_mpm_wp258_soil_threads, test_ladrunoHS_tangent_gate,
+                               test_ladruno_hs_{dual_cpp,kernel_cpp,material,oracle} -> 123 passed, 1 xfailed
+frozen_envelope.py + frozen_envelope_e14985c8d.txt   -implexGe frozen accuracy envelope (HS footing)
+
+== Narrowed scope, build b222715ef (owner 2026-12-09: -implexCommit / -implexClock / the #1231 change dropped) ==
+ladrunoBuild b222715ef on OpenSees.exe and opensees.pyd. The battery has 48 cases (no implexCommit). The older
+files above (5b562c4bc) are kept as history; the ones below are the evidence for the narrowed scope.
+  gbyte_run_lazy-b222715ef.log, gbyte_run_eager-b222715ef.log    run <dist> ... [--flags "-eagerTangent"]
+  gbyte_compare_ref-d2147da83_vs_lazy-b222715ef.txt              compare gbyte_ref.json gbyte_new-b222715ef.json -> 48/48 OK
+  gbyte_compare_eager_vs_lazy-b222715ef.txt                      compare gbyte_eager-b222715ef.json gbyte_new-b222715ef.json -> 48/48 OK
+  gbyte_counts_{lazy,eager}-b222715ef.txt                        counts (d1b: 14,336 vs 39,680 tangents formed)
+  race_stress_b222715ef.{json,log}                               wp259_race_stress.py --repeats 10 --threads 8 -> 0 mismatches
+  regress_b222715ef.log                                          the regression list above -> 123 passed, 1 xfailed
+  test_wp260c2_b222715ef.log                                     pytest tests/test_wp260c2_lazy_tangent.py -> 47 passed
+mutant_stale_tangent_run.log is not re-run: the lazy-tangent code (integrate's lazy / tanValid lines, getTangent,
+the kernel) is unchanged since the mutated build; the kernel blob is b7205fd0 in both.
+
+== Merge of origin/ladruno (WP-282 #1237, WP-281), build 8b4830b4a ==
+30c4cb2b4 merges origin/ladruno 85479c9fa (conflicts in LadrunoHS.{h,cpp} only; resolution in its message);
+8b4830b4a adds the -implexGe database round-trip test. ladrunoBuild 8b4830b4a on OpenSees.exe and opensees.pyd.
+origin/ladruno touched no Concrete3D file, no replay fixture and not LadrunoConcrete3DKernel.h (blob b7205fd0 on
+both sides), so the G-BYTE battery and the replay fixtures are not re-run: the b222715ef set above stands.
+  test_wp260c2_8b4830b4a.log       pytest tests/test_wp260c2_lazy_tangent.py -> 48 passed (47 + the round trip)
+  regress_8b4830b4a.log            pytest (PYTHONPATH=dist\bin) test_wp282_hs_{initial_state 14,
+                                   initial_state_analysis 13, input_guards 8, strength_reduction 11},
+                                   test_wp281_hs_stage_forwarding 33, test_ladrunoHS_tangent_gate 12,
+                                   test_ladruno_hs_{dual_cpp 15, kernel_cpp 2, material 27, oracle 22},
+                                   test_ladruno_mpm_soil_admission 21, test_wp274_runtime_tangent_switch 81,
+                                   test_wp259_concrete_threads 24, test_wp258_soil_threads 21,
+                                   test_ladruno_mpm_wp258_soil_threads 17
+                                   -> 317 passed, 4 xfailed (hs_dual_cpp's pre-existing strict xfail and
+                                   WP-281's three element xfails, all marked on origin/ladruno)
+  race_stress_8b4830b4a.{json,log} wp259_race_stress.py --repeats 10 --threads 8 -> 0 mismatches (8 cases)
+  mutant_wire_recvself_30c4cb2b4.log   recvSelf without the slot-30 bit-1 decode (pyd only), built, run,
+                                   reverted, never committed: test_hs_implex_frozen_ge_survives_database_restore
+                                   -> 1 failed (the frozen-database assertion)

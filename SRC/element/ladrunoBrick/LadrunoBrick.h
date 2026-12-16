@@ -154,6 +154,20 @@ class LadrunoBrick : public Element {
   int revertToLastCommit(void);
   int revertToStart(void);
   int update(void);
+  // Ladruno WP-296 (ADR-296 D5): ladrunoActivate switches the upstream flag;
+  // nothing in this element needs refreshing, so the hooks are no-ops (and the
+  // upstream one-time "onActivate not implemented" notice stays quiet).
+  void onActivate(void) {}
+  void onDeactivate(void) {}
+
+  // Ladruno WP-260f: the WP-107 / WP-192 threaded element loops (update; tangent,
+  // residual and commit). True only where the audit of
+  // Ladruno_implementation/260f_ladruno_element_threading.md holds: -geom linear,
+  // no Damping, no Tier-A damage probe (damageResponse / shadow Gauss points),
+  // and every material answering the same question true. Commit defaults to the
+  // form answer (nothing in commitState feeds a process-wide accumulator).
+  bool ladrunoThreadSafeUpdate(void) const;
+  bool ladrunoThreadSafeForm(void) const;
 
   void Print(OPS_Stream &s, int flag);
 
@@ -274,9 +288,16 @@ class LadrunoBrick : public Element {
   SolidTransformation *theGeom;
 
   // -------- static workspace --------
-  static Matrix stiff;
-  static Vector resid;
-  static Matrix mass;
+  // Ladruno WP-260f: per THREAD (ADR-192 section 4's method). The threaded
+  // tangent / residual / update / commit loops run several bricks at once, and
+  // these are the buffers getTangentStiff / getResistingForce return by
+  // reference; one class-wide copy would hand one element's matrix to another.
+  // thread_local keeps every serial path bit-identical (the main thread owns one
+  // copy, exactly as before) at zero bytes per element (a member would cost
+  // 9.4 KB per element for stiff + mass).
+  static thread_local Matrix stiff;
+  static thread_local Vector resid;
+  static thread_local Matrix mass;
 
   // quadrature data (full 2x2x2)
   static const double root3;
@@ -284,8 +305,9 @@ class LadrunoBrick : public Element {
   static const double sg[2];
   static const double wg[8];
 
-  // local nodal coordinates
-  static double xl[3][8];
+  // local nodal coordinates (per thread, WP-260f: computeBasis writes it and
+  // the same element call reads it back)
+  static thread_local double xl[3][8];
 
   // -------- private methods --------
   void formInertiaTerms(int tangFlag);

@@ -47,6 +47,7 @@
 #include <LadrunoResponseTokens.h>   // Ladruno — shared recorder-token aliases
 #include <Information.h>
 #include <Parameter.h>
+#include <LadrunoElementShell.h>   // Ladruno (WP-281): parameter forwarding helpers
 #include <ElementalLoad.h>
 #include <OPS_Globals.h>
 
@@ -1344,4 +1345,26 @@ int LadrunoSolidShell::getResponse(int responseID, Information &eleInfo)
   }
 
   return this->Element::getResponse(responseID, eleInfo);
+}
+
+// Ladruno (WP-281, gap G01): forward setParameter to the Gauss-point materials.
+// Without it the MovableObject default (-1) answered, so updateMaterialStage,
+// `parameter ... element` and setParameter never reached the materials: on a
+// mesh made only of this element a staged material (LadrunoHS, PDMY, ...) never
+// left stage 0, with one console warning. 'material k <args>' addresses GP k
+// (1-based); every other name, materialState included, is a broadcast
+// (LadrunoElementShell.h). No element updateParameter: Parameter::update calls
+// the materials that registered themselves. Ki is not dropped (quad, stdBrick
+// and LadrunoQuad keep theirs too).
+// The broker ctor leaves materialPointers 0 until recvSelf, hence the guard.
+// Every GP is live (singlePoint false). A rho update through this route is
+// safe: getMass re-reads every GP's getRho() into the mass-cache signature.
+int
+LadrunoSolidShell::setParameter(const char **argv, int argc, Parameter &param)
+{
+  if (argc < 1 || materialPointers == 0)
+    return -1;
+  if (LadrunoShell::isMaterialPointToken(argv[0]))
+    return LadrunoShell::forwardToMaterialPoint(materialPointers, numGP, false, argv, argc, param);
+  return LadrunoShell::forwardToMaterials(materialPointers, numGP, argv, argc, param);
 }

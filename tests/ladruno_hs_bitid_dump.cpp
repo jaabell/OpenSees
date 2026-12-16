@@ -9,7 +9,24 @@
 // tangent is dumped everywhere EXCEPT at HSsmall states whose strain increment resets the
 // history along some but not all eigen-directions: WP-268 corrected dG_sec/deps there (a
 // bug fix, so those tangents change; their stress and history are dumped and must not).
+// WP-285 (G15, issue 1201) also skips the tangent of the gamma_p-virgin isotropic cap states
+// with q_tr = 0 (the isotropic branch now takes the shear+cap limit there; the state columns
+// are still dumped and must not move). WP-285 (G07 floor, owner decision 2026-12-10) adds
+// 1e-3 C_e to the tangent of a fully detached tension return (solve_tension_corner modes 2 and
+// 3: p and q both pinned at p_cut; since WP-285 part 3 also mode 0 at q_lim == 0, the stress-free
+// c' = 0 apex point, which no dumped record reaches), so those tangents are skipped too, the state
+// columns still dumped.
+// WP-285 (G07) removed the collapse of the tension cutoff at the floored apex (p_cut = p_min - a,
+// sigma_t >= a - p_min: every c = 0 set and every set with sigma_t = c cot phi below) to
+// sigma = p_cut I: every return whose trial mean stress reaches that p_cut now goes through
+// solve_tension_corner (q kept on the cone, lambda_t tested, no gamma_p booked for the tension
+// strain, a consistent tangent, floored where detached), so its whole record changes on purpose.
+// Such records print a bare "P g07" / "K g07" marker (an input-only test, g07_floored_apex_trial),
+// and a committed path stops at its first one, since its later states inherit the change.
+// Declared counts (computed with the predicates before the G07 header was built): see
+// test_ladruno_hs_dual_cpp.py.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -46,6 +63,112 @@ static bool partial_reset(const HSParams& p, const HSState& st, const double eps
     if (!(vals[a] * h < -1.0e-16)) ++kept;
   }
   return kept > 0 && kept < 3;
+}
+
+// return_map_3d_comp's trial, its own arithmetic copied call for call (s_n, Ge from
+// hssmall_predictor, Ke, sig_tr, invariants_and_lode_grad, lode_factors_and_derivs,
+// k1_and_deriv), all of which the pre-WP-268 header has with the same signatures. Shared by the
+// WP-285 G15 and G07-floor predicates below.
+struct DumpTrial {
+  double Ge = 0.0, Ke = 0.0, p_tr = 0.0, q_tr = 0.0, x_tr = 1.0;
+  double Theta = 1.0, dTheta_dx = 0.0, k3 = 1.0 / 3.0, dk3_dx = 0.0, Ths = 1.0, dThs_dx = 0.0;
+  double k1 = 2.0 / 3.0, dk1_dx = 0.0;
+};
+static void kernel_trial(const HSParams& p, const HSState& st_n, const double eps[6], DumpTrial& t) {
+  double deps[6];
+  for (int i = 0; i < 6; ++i) deps[i] = eps[i] - st_n.eps[i];
+  double deps_v = deps[0] + deps[1] + deps[2];
+  double norm_sig_n = 0.0;
+  for (int i = 0; i < 6; ++i) norm_sig_n += st_n.sig[i] * st_n.sig[i];
+  double s_n = 1.0, ds_dp = 0.0, ds_dq = 0.0;
+  if (norm_sig_n > 1.0e-24) {
+    double p_n = 0.0, q_n = 0.0, x_n = 1.0, Th_n = 1.0, dTh_dx_n = 0.0;
+    double k3_n = 1.0 / 3.0, dk3_dx_n = 0.0, Th_sig_n = 1.0, dTh_sig_dx_n = 0.0;
+    double dq_dummy[6], dTh_dummy[6];
+    invariants_and_lode_grad(p, st_n.sig, p_n, q_n, x_n, Th_n, dq_dummy, dTh_dummy);
+    lode_factors_and_derivs(p, x_n, Th_n, dTh_dx_n, k3_n, dk3_dx_n, Th_sig_n, dTh_sig_dx_n);
+    stiffness_scale_and_derivs(p, p_n, q_n, s_n, ds_dp, ds_dq, k3_n);
+  } else {
+    stiffness_scale_and_derivs(p, 0.0, 0.0, s_n, ds_dp, ds_dq);
+  }
+  double Ge = p.Gur_ref * s_n;
+  HSState tmp = st_n;
+  double C_e[6][6], dGe[6], ghm = 0.0;
+  hssmall_predictor(p, st_n, eps, s_n, Ge, tmp.e_dev, tmp.H_hist, tmp.is_virgin, C_e, dGe, &ghm);
+  double Ke = (p.Kur_ref / p.Gur_ref) * Ge;
+  static const double I6_M[6] = {1.0, 1.0, 1.0, 0.0, 0.0, 0.0};
+  double dd[6] = {deps[0] - deps_v / 3.0, deps[1] - deps_v / 3.0, deps[2] - deps_v / 3.0,
+                  0.5 * deps[3], 0.5 * deps[4], 0.5 * deps[5]};
+  double sig_tr[6];
+  for (int i = 0; i < 6; ++i) sig_tr[i] = st_n.sig[i] + Ke * deps_v * I6_M[i] + 2.0 * Ge * dd[i];
+  double dq[6], dTh[6], dx[6];
+  t.Ge = Ge;
+  t.Ke = Ke;
+  invariants_and_lode_grad(p, sig_tr, t.p_tr, t.q_tr, t.x_tr, t.Theta, dq, dTh, dx);
+  lode_factors_and_derivs(p, t.x_tr, t.Theta, t.dTheta_dx, t.k3, t.dk3_dx, t.Ths, t.dThs_dx);
+  k1_and_deriv(p, t.x_tr, t.k1, t.dk1_dx);
+}
+
+// WP-285 (G15): the kernel's own trigger of the tangent-only shear+cap limit scale -- regime cap,
+// committed gamma_p <= 1e-12 (gamma_p-virgin; not HSState::is_virgin, the HSsmall flag) and
+// q_tr <= 1e-12, with q_tr from the kernel's trial arithmetic (kernel_trial). Not an
+// exact-equality proxy on the inputs.
+static bool g15_gpvirgin_iso_cap(const HSParams& p, const HSState& st_n, const double eps[6], int reg) {
+  if (reg != REGIME_CAP || !(st_n.gamma_p <= 1.0e-12)) return false;
+  DumpTrial t;
+  kernel_trial(p, st_n, eps, t);
+  return !(t.q_tr > 1.0e-12);
+}
+
+// WP-285 (G07): the trigger of the removed floored-apex collapse, the kernel's own test -- p_cut =
+// max(p_min - a, -sigma_t) is the floored apex p_min - a (to the kernel's 1e-12 relative slack) and
+// the trial mean stress p_tr (kernel_trial) reaches it. Input-only: identical in every header.
+static int g_skipped_g07 = 0;
+static bool g07_floored_apex_trial(const HSParams& p, const HSState& st_n, const double eps[6]) {
+  const double p_apex = p.p_min - p.a_apex;
+  const double p_cut  = std::max(p_apex, -p.sigma_t);
+  if (!(p_cut <= p_apex + 1.0e-12 * std::max(1.0, std::abs(p_apex)))) return false;
+  DumpTrial t;
+  kernel_trial(p, st_n, eps, t);
+  return t.p_tr <= p_cut;
+}
+
+// WP-285 (G07 floor): the kernel's trigger of the tangent-only 1e-3 C_e floor -- regime tension
+// returned by solve_tension_corner with p_cut above the floored apex (a floored-apex trial is a
+// g07 marker above, never dumped) in mode 2 or 3, i.e. R(q_hi) <= 0 with q_tr > q_lim: the solver's
+// own mode selection copied verbatim (q_lim, q_hi and the shear residual through phi_shear,
+// rowe_dilatancy and gamma_factor, whose double calls the pre-WP-268 header has too), on the
+// kernel's trial (kernel_trial). Input plus the regime: identical in every header. WP-285 part 3
+// (owner decision 2026-12-10): mode 0 with q_lim == 0.0 (the stress-free c' = 0 apex point, cap
+// collapsed to the apex) is floored too. Above the floored apex q_lim > 0 (p_p >= p_min, sigma_t
+// >= 0), so no dumped record meets that term: the counts below did not move (measured 0 of 435
+// dumped tension records before the term was added).
+static int g_skipped_floor = 0;   // every detached record, also one another predicate skips
+static bool floor_detached(const HSParams& p, const HSState& st_n, const double eps[6], int reg) {
+  if (reg != REGIME_TENSION) return false;
+  const double p_apex = p.p_min - p.a_apex;
+  const double p_cut  = std::max(p_apex, -p.sigma_t);
+  if (p_cut <= p_apex + 1.0e-12 * std::max(1.0, std::abs(p_apex))) return false;
+  DumpTrial t;
+  kernel_trial(p, st_n, eps, t);
+  const double alpha2 = p.alpha_cap * p.alpha_cap;
+  const double p_hat  = std::max(p.p_min, p_cut + p.a_apex);
+  const double q_fail = p.M_c * p_hat / t.Theta;
+  const double pp_hat = st_n.p_p + p.a_apex;
+  const double q_cap  = std::sqrt(std::max(0.0, alpha2 * (pp_hat * pp_hat - p_hat * p_hat)));
+  const double q_lim  = std::min(q_fail, q_cap);
+  const double q_hi   = std::min(t.q_tr, q_lim);
+  const double i3G    = 1.0 / (3.0 * t.Ge);
+  double Phi = 0.0, dPp = 0.0, dPq = 0.0;
+  phi_shear(p, p_cut, q_hi, Phi, dPp, dPq, t.k3, t.Ths);
+  double sp = 0.0, dsp = 0.0, dsq = 0.0;
+  rowe_dilatancy(p, p_cut, q_hi, st_n.void_ratio, sp, dsp, dsq, t.k3, t.Ths);
+  double cg = 0.0, dcg_dx = 0.0, dcg_ds = 0.0;
+  gamma_factor(t.k1, t.dk1_dx, sp, cg, dcg_dx, dcg_ds);
+  const double R_hi = Phi - st_n.gamma_p - cg * ((t.q_tr - q_hi) * i3G);
+  const bool det = R_hi <= 0.0 && (!(t.q_tr <= q_lim) || q_lim == 0.0);   // modes 2/3, or 0 at q_lim 0
+  if (det) ++g_skipped_floor;
+  return det;
 }
 
 static void dump_state(const char* tag, int reg, const HSState& s, const double C[6][6]) {
@@ -107,10 +230,16 @@ int main() {
                 for (double sc : scales) {
                   double e[6];
                   for (int i = 0; i < 6; ++i) e[i] = sc * dirs[d][i];
+                  if (g07_floored_apex_trial(p, st0, e)) {   // WP-285 (G07): moved on purpose
+                    std::printf("P g07\n");
+                    ++g_skipped_g07;
+                    continue;
+                  }
                   HSState sn;
                   double C[6][6];
                   int reg = return_map_3d_comp(p, st0, e, sn, C);
-                  g_dump_C = !partial_reset(p, st0, e);
+                  const bool det = floor_detached(p, st0, e, reg);
+                  g_dump_C = !partial_reset(p, st0, e) && !g15_gpvirgin_iso_cap(p, st0, e, reg) && !det;
                   dump_state("P", reg, sn, C);
                 }
               // a committed, non-proportional 6-step path cycling through the directions
@@ -120,10 +249,16 @@ int main() {
                 const double* dd = dirs[(s + 2 * k) % 9];
                 double f = (k % 2 == 0) ? 0.4 : -0.25;
                 for (int i = 0; i < 6; ++i) e_acc[i] += f * dd[i];
+                if (g07_floored_apex_trial(p, st, e_acc)) {   // WP-285 (G07): the rest of the path moves
+                  std::printf("K g07\n");
+                  ++g_skipped_g07;
+                  break;
+                }
                 HSState sn;
                 double C[6][6];
                 int reg = return_map_3d_comp(p, st, e_acc, sn, C);
-                g_dump_C = !partial_reset(p, st, e_acc);
+                const bool det = floor_detached(p, st, e_acc, reg);
+                g_dump_C = !partial_reset(p, st, e_acc) && !g15_gpvirgin_iso_cap(p, st, e_acc, reg) && !det;
                 dump_state("K", reg, sn, C);
                 if (reg != REGIME_REFUSED) st = sn;
               }
@@ -153,6 +288,7 @@ int main() {
           }
     }
   }
-  std::printf("HASH %016llx sets=%d tangents_skipped=%d\n", g_hash, nset, g_skipped_C);
+  std::printf("HASH %016llx sets=%d tangents_skipped=%d g07_skipped=%d floor_detached=%d\n", g_hash, nset,
+              g_skipped_C, g_skipped_g07, g_skipped_floor);
   return 0;
 }

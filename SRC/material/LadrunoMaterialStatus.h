@@ -191,8 +191,11 @@ inline void ladrunoClearCommitRefusals(void) { ladrunoCommitRefusalCounter().sto
 // loop of a revert may run on worker threads.
 inline std::atomic<int> &ladrunoFailedStepRevertDepth(void)
 {
-    static std::atomic<int> nDepth(0);
-    return nDepth;
+    // Not `nDepth`: ladrunoProbeScopeDepth() above already has a function-local static of
+    // that name, and the two same-named statics crash MSVC 19.44 with C1001 on the
+    // ASDPlasticMaterial3D unit (quirk WP-278-msvc-c1001-same-named-local-statics).
+    static std::atomic<int> nFailedRevertDepth(0);
+    return nFailedRevertDepth;
 }
 
 inline bool ladrunoFailedStepRevert(void) { return ladrunoFailedStepRevertDepth().load() > 0; }

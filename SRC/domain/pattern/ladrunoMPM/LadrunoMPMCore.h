@@ -52,6 +52,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -76,6 +77,19 @@ const int    MUT_SCALE = 2;        // SCALE: the G2P position increment is x1.5
 // assembled (mode A's particle element and route S) and the P5a pressure projection is skipped
 // (p^ = 0). T0 (i) and T1 at one cell must go red under it.
 const int    MUT_IDENT = 3;
+// WP-232m (C10): the contact mutants (mode F's multi-velocity step only; the single-field path
+// ignores them). 4 drops the approach test, 5 flips the contact normal, 6 drops friction.
+const int    MUT_C_NOAPPROACH = 4;
+const int    MUT_C_NORMALFLIP = 5;
+const int    MUT_C_NOFRICTION = 6;
+// WP-301 (G1m): the restart mutants (the host's database restore only; the step ignores them).
+// 7 restores every mode-F particle material with no history (recvSelf, then revertToStart),
+// 8 drops the restored contact tallies, 9 the restored contact rows.
+const int    MUT_R_FRESH = 7;
+const int    MUT_R_NOTALLY = 8;
+const int    MUT_R_NOROWS = 9;
+// WP-303 (G-MUT): 10 drops a restored matrix-free solver record (flag and MFConfig), the #1299 bug.
+const int    MUT_R_NOMF = 10;
 const double MUT_SCALE_FACTOR = 1.5;
 
 // WP-232i (tests/mpm_bspline_interface.md B4): node-centred uniform B-splines,
@@ -329,6 +343,23 @@ class MaterialPoints {
   virtual void   clearRefusals() {}
   // M_p: largest normal diagonal entry of the current tangent (interface §6.1).
   virtual double normalModulus(int p) = 0;
+  // Ladruno WP-298: diagonal entries of the initial elastic tangent
+  // for O(P) matrix-free P2G nodal diagonal scaling: [Cxx, Cyy, Cxy] in 2D,
+  // [Cxx, Cyy, Czz, Cxy, Cyz, Czx] in 3D. Default falls back to normalModulus(p).
+  virtual void   elasticDiagonalModuli(int p, double Cdiag[6])
+  {
+    const double M = normalModulus(p);
+    Cdiag[0] = Cdiag[1] = Cdiag[2] = M;
+    Cdiag[3] = Cdiag[4] = Cdiag[5] = 0.35 * M;
+  }
+  // Ladruno WP-298: full row-major nv x nv current algorithmic tangent
+  // at particle p's last trial strain (3x3 in 2D, 6x6 in 3D) for consistent matrix-free J*v.
+  // Returns false if not implemented (matrix-free engine falls back cleanly to FD-JVP).
+  virtual bool   getTangent(int p, double *Dmat) const { (void)p; (void)Dmat; return false; }
+  // Full row-major nv x nv initial elastic tangent for O(P) d x d nodal block-Jacobi.
+  virtual bool   getInitialTangent(int p, double *D0) const { (void)p; (void)D0; return false; }
+  // True only when setTrialStrain/getTangent/getInitialTangent are safe for concurrent calls on distinct p.
+  virtual bool   threadSafe() const { return false; }
   // WP-253: called on the calling thread after every loop that ran the calls above on
   // several threads (Engine::advance with nThreads > 1 and matThreaded), so the host can fold
   // what it kept per particle (profiler walls, the first commit refuser). Default: nothing.
@@ -509,10 +540,12 @@ inline double imageCutoffMass(const Grid &g, Basis b, const FaceConditions &fc, 
 // grad W (nd); the per-component S'_{.,a} = S + s_a S_ghost (nd values) and
 // grad S'_{.,a} (nd x nd, component-major). For GIMP / linear, or with no `fix`
 // face in reach, W = S'_a = S. Returns true when any sign is -1.
+// WP-298: when wantSc is true (default), always appends oSc/odSc; when false,
+// appends them only when odd == true (eliminating interior odd-fold scratch).
 inline bool foldedSupport(const Grid &g, Basis b, const FaceConditions &fc, const double *x,
                           const double *lp, std::vector<long> &oNode, std::vector<double> &oW,
                           std::vector<double> &odW, std::vector<double> &oSc,
-                          std::vector<double> &odSc)
+                          std::vector<double> &odSc, bool wantSc = true)
 {
   const int nd = g.ndm;
   // per axis: own targets, unsigned and per-component 1D factors
@@ -561,17 +594,19 @@ inline bool foldedSupport(const Grid &g, Basis b, const FaceConditions &fc, cons
           for (int d = 0; d < nd; d++) if (d != e) gW *= w[d][kk[d]];
           odW.push_back(gW);
         }
-        for (int a = 0; a < nd; a++) {
-          double S = 1.0;
-          for (int d = 0; d < nd; d++) S *= sc[d][kk[d]][a];
-          oSc.push_back(S);
-        }
-        for (int a = 0; a < nd; a++)
-          for (int e = 0; e < nd; e++) {
-            double gS = dsc[e][kk[e]][a];
-            for (int d = 0; d < nd; d++) if (d != e) gS *= sc[d][kk[d]][a];
-            odSc.push_back(gS);
+        if (wantSc || odd) {
+          for (int a = 0; a < nd; a++) {
+            double S = 1.0;
+            for (int d = 0; d < nd; d++) S *= sc[d][kk[d]][a];
+            oSc.push_back(S);
           }
+          for (int a = 0; a < nd; a++)
+            for (int e = 0; e < nd; e++) {
+              double gS = dsc[e][kk[e]][a];
+              for (int d = 0; d < nd; d++) if (d != e) gS *= sc[d][kk[d]][a];
+              odSc.push_back(gS);
+            }
+        }
       }
   return odd;
 }
@@ -832,6 +867,11 @@ struct Particles {
 //  The engine                                                                  //
 // --------------------------------------------------------------------------- //
 
+// Forward declarations for LadrunoMPMMatrixFree.h (WP-298)
+struct MFConfig;
+struct MFStepInput;
+struct MFStats;
+
 // WP-232l route S (tests/mpm_twophase_interface.md §1 "Route S", §5 P11, §7a Q4, §7b): what the
 // host hands one mode-F u-p step (Engine::advanceUP, LadrunoMPMRouteS.h), and what it reads back.
 struct UPStep {
@@ -949,6 +989,39 @@ class Engine {
   // the engine without them.
   struct Presc { unsigned mask; double val[3]; };
   std::unordered_map<long, Presc> presc;
+  // WP-232m (tests/mpm_contact_interface.md): the contact rows, {bodyA < bodyB} -> mu. EMPTY =
+  // the single-field step of today, bit for bit (K2): advance() runs its existing code.
+  std::map<std::pair<int, int>, double> contact;
+  // `mpm debug contact` (interface §7): the last attempt's tallies, then the epoch's cumulative ones
+  struct ContactTally {
+    int    accepted = -1;               // 1 accepted, 0 failed, -1 no contact step this epoch
+    long   nPair = 0, nApproach = 0, nStick = 0, nZeroNormal = 0, nRefused = 0, nApproach2 = 0;
+    long   nGapOpen = 0;                // Amendment 1 (K5'): approached, d > 0, not corrected
+    double Jn = 0.0, Jt = 0.0, W = 0.0;
+  };
+  ContactTally ctLast;
+  long   ctSteps = 0;
+  double ctJnCum = 0.0, ctJtCum = 0.0, ctWCum = 0.0;
+  bool   ctRefused = false;             // the last attempt was refused at K6 / K6a (the host's step suffix)
+  bool   contactRecord = false;         // `mpm debug contact record on`: keep the C0 dumps
+  std::vector<double> contactNodesDump, contactGridDump;
+  void contactResetTallies()
+  {
+    ctLast = ContactTally();
+    ctSteps = 0;
+    ctJnCum = ctJtCum = ctWCum = 0.0;
+    ctRefused = false;
+    contactNodesDump.clear();
+    contactGridDump.clear();
+  }
+  // the 16 values of `mpm debug contact` (interface §7; index 15 by Amendment 1, A1.6)
+  void contactQuery(std::vector<double> &o) const
+  {
+    o = {(double)contact.size(), (double)ctLast.accepted, (double)ctLast.nPair,
+         (double)ctLast.nApproach, (double)ctLast.nStick, (double)ctLast.nZeroNormal,
+         (double)ctLast.nRefused, ctLast.Jn, ctLast.Jt, ctLast.W, (double)ctSteps, ctJnCum, ctJtCum,
+         ctWCum, (double)ctLast.nApproach2, (double)ctLast.nGapOpen};
+  }
   void countAntiLocking(const std::vector<unsigned char> &f)
   {
     alFlag = f;
@@ -1166,9 +1239,14 @@ class Engine {
   // -2 (a material refused at commit: the run must be aborted — W17).
   // WP-232l route S: the u-p step of a two-phase (or plate / traction) epoch in mode F
   int advanceUP(double dt, double lambda, MaterialPoints &mats, UPStep &u, std::string &err);
+  // Ladruno WP-298: matrix-free Newton-Krylov implicit MPM step
+  int advanceMatrixFree(double dt, double lambda, MaterialPoints &mats,
+                        const MFConfig &cfg, const MFStepInput &in,
+                        MFStats &stats, std::string &err);
 
   int advance(double dt, double lambda, MaterialPoints &mats, std::string &err)
   {
+    if (!contact.empty()) return advanceContact(dt, lambda, mats, err);   // WP-232m (LadrunoMPMContact.h)
     if (nThreads > 1 && parFor != nullptr) return advanceThreaded(dt, lambda, mats, err);   // WP-253
     lastXferThreads = lastMatThreads = 1;
     lastMatFail = -1;
@@ -1499,6 +1577,12 @@ class Engine {
   int stepIncrement(int p, const std::vector<double> &gvel, double dt, int flag, double *dF,
                     double *dFu)
   {
+    return stepIncrementAt(p, gvel.data(), dt, flag, dF, dFu);
+  }
+  // WP-232m: the same kinematics on a raw nodal velocity array (ndm per engine node), so the
+  // contact step can hand each particle its own field's block (interface §4.12)
+  int stepIncrementAt(int p, const double *gvel, double dt, int flag, double *dF, double *dFu)
+  {
     const int nd = grid.ndm;
     double L[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     for (long k = supStart[p]; k < supStart[p + 1]; k++) {
@@ -1563,6 +1647,13 @@ class Engine {
   void clearGridThreaded();
   int  advanceSerialFallback(double dt, double lambda, MaterialPoints &mats, std::string &err);
   double massRefThreaded() const;
+  // ---- WP-232m: the multi-velocity contact step (LadrunoMPMContact.h) --------------------
+  int  advanceContact(double dt, double lambda, MaterialPoints &mats, std::string &err);
+  void transposeSerial();
+  // field-major per-field grid arrays (interface §3.2): scalar f nN + i, vector nd (f nN + i) + a
+  std::vector<double> cm, cp, cfi, cfe, cG, cv1, ca, cvs;
+  std::vector<char>   cact;
+  std::vector<int>    cField;             // per particle: its field
   // node -> entry transpose: tEntry[tPtr[t] .. tPtr[t+1]) are the support entries k of touched
   // node t (= touched[t], t < nTouchedP2G) in ascending k, i.e. the serial scatter's order
   std::vector<int>    supCnt, pOf, tPtr, tEntry, tSlot, tHist;
@@ -1763,5 +1854,7 @@ class Engine {
 
 #include "LadrunoMPMRouteS.h"     // WP-232l: Engine::advanceUP (route S)
 #include "LadrunoMPMThreads.h"    // WP-253: Engine::advanceThreaded (mode F, nThreads > 1)
+#include "LadrunoMPMContact.h"    // WP-232m: Engine::advanceContact (mode F, contact rows)
+#include "LadrunoMPMMatrixFree.h" // Ladruno WP-298: matrix-free Newton-Krylov implicit MPM (Engine::advanceMatrixFree)
 
 #endif

@@ -69,9 +69,10 @@ status: "open"
   WP-278-first-plastic-step-after-the-flip-is-not-solved).
 - **What it costs, and when to turn it off.** One dual pass costs ~6x a plain ModifiedEuler
   call. Where the linear solver does not dominate (small decks) the review measured 2-4x the
-  wall time. Where nobody reads the tangent the dual pass is pure cost: explicit analyses,
-  MPM mode F, `ModifiedNewton -initial`, `algorithm Linear`, `ladrunoSANISANDReplay`. Write
-  `-dualTangent off` there.
+  wall time. Where nobody reads the tangent the dual pass was pure cost: explicit analyses,
+  MPM mode F, `ModifiedNewton -initial`, `algorithm Linear`, `ladrunoSANISANDReplay`.
+  SUPERSEDED by WP-279 (#1223, the follow-up below): the dual is now computed only when the
+  tangent is read, so those runs no longer need `-dualTangent off`.
 - **Reproducing a pre-WP-278 run:** `-dualTangent off` restores it bit for bit (the WP-127 /
   129 / 130 byte-id baselines run that way). By the owner's ruling (2026-12-01) `off` is
   accepted on EVERY deck: where the dual cannot act (IntScheme other than 1 or 2, SAS-ME 129
@@ -100,3 +101,13 @@ status: "open"
   `tests/test_wp278_sanisand_dual_default.py`, `tests/test_wp278_sanisand_dual_window_cpp.py`.
 - **Test rule:** a test ABOUT the old tangent names `-dualTangent off`; a test about the default
   runs the default. WP-278's per-test decisions are in PR #1216.
+
+#### Follow-up (WP-279)
+- The dual pass no longer runs in every update (review of #1216, MAJOR-2). An update after which
+  nobody has read the tangent runs in double and records its inputs; the first read replays it
+  in Dual<6> from the record and hands out the same bits as the eager pass. An update after a
+  read runs the dual eagerly, as before, so full Newton keeps its cost (the adaptive strategy).
+  `ModifiedNewton -initial`, explicit runs, `Linear -factorOnce` and the replay command compute
+  no dual; ModifiedNewton computes about two per step. Measured wall time against `off`:
+  TODO-ORCH. `dualTangentStats` grew to 18 slots (quirk
+  WP-279-deferred-tangent-is-read-after-the-commit; implementations row WP-279).

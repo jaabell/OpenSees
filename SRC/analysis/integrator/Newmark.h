@@ -66,6 +66,8 @@ public:
     int update(const Vector &deltaU);
 
     double getCFactor(void);
+    // Ladruno WP-298: matrix-free Newton-Krylov implicit MPM reads the user's Newmark (gamma, beta)
+    void ladrunoGetParams(double &g, double &b) const { g = gamma; b = beta; }   // Ladruno
 
     const Vector &getVel(void);
     

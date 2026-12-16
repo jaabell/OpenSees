@@ -130,6 +130,21 @@
 #define LADRUNO_MUT_ZERO  1
 #define LADRUNO_MUT_SCALE 2
 #define LADRUNO_MUT_IDENT 3
+// WP-232m (C10): family MPM only (the root CMakeLists refuses them elsewhere) -- the
+// contact mutants of the multi-velocity step (LadrunoMPMContact.h): NOAPPROACH drops the
+// approach test, NORMALFLIP flips the contact normal, NOFRICTION drops the friction.
+#define LADRUNO_MUT_NOAPPROACH 4
+#define LADRUNO_MUT_NORMALFLIP 5
+#define LADRUNO_MUT_NOFRICTION 6
+// WP-301 (G1m): family MPM only -- the mode-F restart mutants. RSTFRESH gives every restored
+// particle material a fresh history (recvSelf, then revertToStart), RSTNOTALLY drops the restored
+// contact tallies, RSTNOROWS the restored contact rows (LadrunoMPMPattern.cpp, LadrunoMPMImplicit.cpp).
+#define LADRUNO_MUT_RSTFRESH   7
+#define LADRUNO_MUT_RSTNOTALLY 8
+#define LADRUNO_MUT_RSTNOROWS  9
+// WP-303 (G-MUT): family MPM only -- RSTNOMF drops the restored matrix-free solver record (the
+// flag and MFConfig) after a clean restore, so the run resumes on the assembled solver (#1299).
+#define LADRUNO_MUT_RSTNOMF    10
 
 // ---- per-family selector --------------------------------------------------
 // Set by the build system, e.g. -DLADRUNO_MUTATE_CONTINUUM=1. Anything not
@@ -164,6 +179,9 @@
 // drops the P2G internal force, SCALE multiplies the G2P position increment by
 // SCALE_FACTOR (ADR 232 §8). WP-232l (T11): IDENT cuts the two-phase u-p coupling (Q
 // never assembled, the P5a pressure projection skipped), so the two-phase oracles go red.
+// WP-232m (C10): NOAPPROACH / NORMALFLIP / NOFRICTION (4-6) sabotage the contact step.
+// WP-301 (G1m): RSTFRESH / RSTNOTALLY / RSTNOROWS (7-9) sabotage the mode-F database restore.
+// WP-303 (G-MUT): RSTNOMF (10) drops the restored matrix-free solver record.
 #ifndef LADRUNO_MUTATE_MPM
 #  define LADRUNO_MUTATE_MPM LADRUNO_MUT_NONE
 #endif

@@ -40,6 +40,10 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       `getResponse` default). The snapshot + Rayleigh tail stays in the element (protected
       members). Mass caching: `SRC/element/LadrunoMassCache.h`. Pin them with the patterns in
       `tests/test_ladruno_element_shell_helpers.py`.
+- [ ] An element holding `NDMaterial` pointers forwards `setParameter`
+      (`LadrunoShell::forwardToMaterials` / `forwardToMaterialPoint`), or no parameter route
+      (`updateMaterialStage`, `parameter`, `setParameter`, the WP-274 switches) reaches its
+      materials. Quirks: "An element without setParameter disconnects".
 
 ## Dynamics, mass and damping
 

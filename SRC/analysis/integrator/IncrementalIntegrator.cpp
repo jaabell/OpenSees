@@ -44,6 +44,7 @@
 #include <profiler/ProfilerMacros.h>  // Ladruno P3: deep per-element-type timing
 #include <LadrunoEnergyChannels.h>    // Ladruno ADR-69 P2: modal-damping energy channel
 #include <LadrunoThreadedAssembly.h>   // Ladruno WP-192: threaded tangent / residual loops
+#include <LadrunoFastScatter.h>        // Ladruno WP-260f2: Contract #4 mapped scatter
 
 IncrementalIntegrator::IncrementalIntegrator(int clasTag)
 :Integrator(clasTag),
@@ -77,6 +78,7 @@ IncrementalIntegrator::setLinks(AnalysisModel &theModel, LinearSOE &theLinSOE, C
     theAnalysisModel = &theModel;
     theSOE = &theLinSOE;
     theTest = theConvergenceTest;
+    ladrunoModalColWarned = false;   // Ladruno WP-304: warn once per analysis
 }
 
 
@@ -114,6 +116,35 @@ IncrementalIntegrator::formTangent(int statFlag)
     if (ladrunoThreadedFELoop(theAnalysisModel, theSOE, this, LADRUNO_FE_TANGENT, -3,
                               "WARNING IncrementalIntegrator::formTangent -", result))
         return result;
+
+    // Ladruno WP-260f2 (Contract #4): mapped serial scatter when supported and enabled.
+    if (const LadrunoFastScatterPlan *scatterPlan = ladrunoGetFastScatterPlan(theAnalysisModel, theSOE)) {
+      const std::size_t nFE = scatterPlan->fes.size();
+      for (std::size_t idx = 0; idx < nFE; ++idx) {
+	FE_Element *elePtr = scatterPlan->fes[idx];
+	const Matrix *eleTangent;
+	{
+	    OPS_PROFILE_FE_ELEM_SCOPE(_ops_elemTan, elePtr);   // Ladruno P3
+	    eleTangent = &(elePtr->getTangent(this));
+	}
+	int mapNr = 0;
+	const int32_t *map = scatterPlan->mapFor(idx, mapNr);
+	int addRes = 0;
+	if (map != 0 && mapNr > 0 &&
+	    eleTangent->noRows() == mapNr && eleTangent->noCols() == mapNr) {
+	    const double *mPtr = &const_cast<Matrix *>(eleTangent)->operator()(0, 0);
+	    addRes = theSOE->addAMapped(mPtr, mapNr, map, 1.0);
+	} else {
+	    addRes = theSOE->addA(*eleTangent, elePtr->getID());
+	}
+	if (addRes < 0) {
+	    opserr << "WARNING IncrementalIntegrator::formTangent -";
+	    opserr << " failed in addA for ID " << elePtr->getID();
+	    result = -3;
+	}
+      }
+      return result;
+    }
 
     // loop through the FE_Elements adding their contributions to the tangent
     FE_Element *elePtr;
@@ -701,8 +732,26 @@ IncrementalIntegrator::addModalDampingMatrix(const Vector *modalDampingValues) {
       }
     }
     
-    if (zeroCol == false)
-      theSOE->addColA(*dampingForces, dof, 1.0);
+    // Ladruno WP-304: LinearSOE::addColA() returns -1 unless the SOE
+    // overrides it (only BandGen, BandSPD, FullGen and ProfileSPD do). The
+    // sparse systems (UmfPack, SparseGEN/SYM, Mumps, Pardiso, ...) dropped
+    // the modal C columns silently. Warn once per analysis and stop building
+    // columns nobody will take; the damping forces still enter the residual
+    // (addModalDampingForce), so only the Newton tangent lacks the O(zeta)
+    // term. The analysis is not failed.
+    if (zeroCol == false) {
+      if (theSOE->addColA(*dampingForces, dof, 1.0) < 0) {
+        if (!ladrunoModalColWarned) {
+          ladrunoModalColWarned = true;
+          opserr << "WARNING: modalDamping - the linear system of equations does not support adding the "
+                 << "modal damping matrix to the tangent (addColA); the modal damping forces are still "
+                 << "applied in the residual, so results are unaffected, but convergence may need extra "
+                 << "iterations. Use a band, profile or full system (e.g. BandGeneral, ProfileSPD) to "
+                 << "include it in the tangent, or modalDampingQ to omit it.\n";
+        }
+        break;
+      }
+    }
 
   }
   return res;

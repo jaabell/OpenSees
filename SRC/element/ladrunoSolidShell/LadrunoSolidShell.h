@@ -176,6 +176,7 @@ class LadrunoSolidShell : public Element {
   // output
   Response *setResponse(const char **argv, int argc, OPS_Stream &s);
   int getResponse(int responseID, Information &eleInformation);
+  int setParameter(const char **argv, int argc, Parameter &param);   // Ladruno (WP-281)
 
  private:
 

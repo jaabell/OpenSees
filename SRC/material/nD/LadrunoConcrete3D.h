@@ -64,6 +64,8 @@
 #include <Matrix.h>
 #include <Vector.h>
 
+namespace Ladruno { namespace Concrete3D { struct TangentPlan; struct Params; struct State; } }   // WP-260c2
+
 class LadrunoConcrete3D : public NDMaterial {
  public:
   // dimensional views (element-facing ordering, engineering shear)
@@ -83,7 +85,9 @@ class LadrunoConcrete3D : public NDMaterial {
                     double hoopK = 0.0, double hoopFy = 1.0e30, int dimMode = DIM_3D,
                     int tensionLaw = 1, double epsFcUser = 0.0, int flowPotential = 1,
                     int compDrive = 1, bool verbose = false, int tcTemper = 2, int subIncrMode = 0,
-                    double omegaDead = 0.998);
+                    double omegaDead = 0.998, bool eagerTangent = false);
+  LadrunoConcrete3D(const LadrunoConcrete3D&) = delete;              // WP-260c2: owns tanPlan
+  LadrunoConcrete3D& operator=(const LadrunoConcrete3D&) = delete;
   ~LadrunoConcrete3D();
 
   const char* getClassType(void) const { return "LadrunoConcrete3D"; }
@@ -98,6 +102,7 @@ class LadrunoConcrete3D : public NDMaterial {
   const Vector& getStress(void);
   const Vector& getStrain(void);
   double getStressZZ(void);      // plane-strain sigma_zz (NaN in other dims)
+  int getElasticStrainStress(Vector& s);   // WP-289 (#1257): the committed EFFECTIVE stress (reduced view)
 
   int commitState(void);
   int revertToLastCommit(void);
@@ -108,6 +113,15 @@ class LadrunoConcrete3D : public NDMaterial {
   const char* getType(void) const;          // dim-dependent (see .cpp)
   int getOrder(void) const { return ncomp; }
 
+  // Ladruno WP-259 (Ladruno_implementation/259_thread_safe_concretes.md §2.1, §4): every worker-path
+  // method touches only this instance, the pure kernel, thread_local ops_TheActiveElement and read-only
+  // ops_Dt; the one process-wide warning budget is atomic and every worker print is guarded. Admitted
+  // for every option on the views a threaded host requests and the determinism gate runs
+  // (ThreeDimensional, PlaneStrain, PlaneStress, PlateFiber); AxiSymmetric and BeamFiber stay serial
+  // (no threaded host requests them, so they are not gated).
+  bool ladrunoThreadSafeUpdate(void) const { return dim != DIM_AXISYM && dim != DIM_BEAMFIBER; }
+  bool ladrunoThreadSafeForm(void) const { return this->ladrunoThreadSafeUpdate(); }
+
   double getRho(void) { return rho; }
 
   int sendSelf(int commitTag, Channel& theChannel);
@@ -116,6 +130,11 @@ class LadrunoConcrete3D : public NDMaterial {
 
   Response* setResponse(const char** argv, int argc, OPS_Stream& s);
   int getResponse(int responseID, Information& matInfo);
+
+  // Ladruno WP-289 (ADR-288): IMPL-EX options set after construction (the parser, getCopy). control = -implexControl
+  // tol tmin (the trial-time companion plus the error rule, refusing at the trial); testFallbackEvery = a TEST hook
+  // (-implexTestFallback k, not serialized): every k-th deferred commit of this instance treats its companion as failed.
+  void setImplexOptions(bool control, double tol, double tmin, int testFallbackEvery);
 
  private:
   // ---- material parameters (POSITIVE strengths; compression negative) ----
@@ -201,6 +220,41 @@ class LadrunoConcrete3D : public NDMaterial {
   double omegaT, omegaC;       // trial damage variables (for recorders)
   int    lastStatus;           // 0 converged, 2 no-converge (honest off-surface flag) of the LAST integrate()
   bool   trialRefused;         // the last setTrialStrain returned LADRUNO_MATERIAL_REFUSED (rule B); commitState refuses it
+
+  // ---- Ladruno WP-260c2: lazy tangent ----
+  // A trial on a non-condensed, non-confined view records what its tangent needs (tanPlan) and forms
+  // no tangent; getTangent() forms it from that record on the first request after the trial and keeps it
+  // (tanValid) until the next trial or a revert. The condensed views (sigma_22 = 0 Newton) and the
+  // confined fibre (lateral Newton) read the tangent inside the trial, so they stay eager. -eagerTangent
+  // (a test switch, not serialized) forces the pre-WP eager path on every view.
+  bool   eagerTangent;
+  bool   tanValid;             // Dtan6 holds the current trial's tangent
+  double trialLch, trialEpsFc;            // the last kernel trial's Params inputs (lch, eps_fc)
+  double nKernelTrial, nTanForm;          // diagnostics "tangentForms": kernel trials, tangents formed (cumulative)
+  Ladruno::Concrete3D::TangentPlan* tanPlan;   // owned (one per instance; getCopy builds a fresh one)
+
+  // ---- Ladruno WP-289 (ADR-288): IMPL-EX companion at commit ----
+  // Under -implex (without -implexControl, and not in the confined view) a trial reports the explicit stress and secant
+  // only (no return map) and records the strain and dt it used; commitState runs the implicit companion there once and
+  // commits its result, or, when the companion fails, the explicit commit (never a refusal: ADR-288 D2). -implexControl
+  // keeps the companion in every trial and refuses the trial when the IMPL-EX error exceeds tol while dt >= tmin dt0.
+  bool   implexControl;        // -implexControl: the trial-time companion + the error rule (ADR-288 D4)
+  double implexTol, implexTmin;
+  int    implexTestFallback;   // test hook: every k-th deferred commit falls back (0 = off; not serialized)
+  double implexDt0;            // the first dt seen before any commit (-implexControl's tmin reference)
+  bool   implexCommitted;      // a commit has happened (implexDt0 is fixed from then on)
+  bool   cmpPending;           // a deferred trial recorded the companion's inputs
+  double cmpStrain[6], cmpDt;  // the strain and dt of the last kernel trial (the companion's inputs)
+  double nImplexFallback;      // explicit commits (cumulative; getResponse "implexFallbacks")
+  double nImplexCommit;        // deferred commits (cumulative; drives the test hook)
+  double nImplexErrRefusal;    // -implexControl trial refusals on the error rule (cumulative)
+  double implexErr, implexErr_t;   // the IMPL-EX damage error of the last commit (+inf on an explicit commit) / trial
+  bool   implexDeferred(void) const { return implex && !implexControl && !confined; }
+  int    commitImplexCompanion(void);   // the deferred commit's companion + fallback (ADR-288 D1-D3)
+  void   fillParams(Ladruno::Concrete3D::Params& p, double lch, double epsFc) const;
+  void   fillCommitted(Ladruno::Concrete3D::State& in) const;
+  void   absorbKernelOut(const Ladruno::Concrete3D::State& out);   // trial (_t) state <- the kernel's out
+  void   noteReturnStatus(int subInfo);                             // nSub/nFail + the budgeted warning
 
   // helpers
   // One kernel call; returns its status (0 / 2). setTrialStrain returns LADRUNO_MATERIAL_REFUSED when

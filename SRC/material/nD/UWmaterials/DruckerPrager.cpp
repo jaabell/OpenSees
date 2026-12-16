@@ -169,8 +169,15 @@ DruckerPrager::DruckerPrager(int tag, int classTag, double bulk, double shear, d
 }
    
 //null constructor
+// Ladruno WP-301: delegates to the class-tag null constructor below (same members, tag 0)
 DruckerPrager ::DruckerPrager  () 
-    : NDMaterial(),
+    : DruckerPrager(0)
+{
+}
+
+// Ladruno WP-301: the null constructor body, with the class tag the subclass passes
+DruckerPrager ::DruckerPrager  (int classTag) 
+    : NDMaterial(0, classTag),
     mEpsilon(6), 
     mEpsilon_n_p(6),
     mEpsilon_n1_p(6),

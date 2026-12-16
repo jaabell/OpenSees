@@ -43,6 +43,7 @@
 
 #include <vector>
 #include <map>
+#include <utility>
 #include <set>
 
 #include "LadrunoContactReemit.h"      // ADR-60: finite-sliding re-emit metric + trigger (header-only)
@@ -556,6 +557,20 @@ class LadrunoContactDomain
     void   setVtx2DSide(int contactTag, int slaveTag, int vtxNodeTag, double side);
     void   clearVtx2DSide(void);
 
+    // --- #1227 (3D faceted NTS ordered ownership): the OWNER facet of each slave node, keyed
+    //     (contactTag, slaveNodeTag) -> GLOBAL segment ordinal (-1 = none). Every adapter of a
+    //     slave resolves the same single owner (LadrunoContactProjection::resolveOwner3D: the
+    //     nearest closest point, in-bounds or an end-cap within reach); the COMMITTED owner only
+    //     breaks an exact distance tie (hysteresis, so a tie can never alternate). The trial is
+    //     written at every resolution; commit() promotes it, revertToLastCommit() drops it back
+    //     to the committed value, revertToStart() clears both -- the friction gT0committed
+    //     double-buffer. Path state under ADR-78 P2 D3: NOT shipped by sendSelf, so a restarted
+    //     run can differ from an uninterrupted one only at an exact cap tie (it re-engages fresh
+    //     and ties then go to the lowest segment ordinal). ---
+    int  getNtsOwnerCommitted(int contactTag, int slaveTag) const;   // -1 = none
+    int  getNtsOwnerTrial(int contactTag, int slaveTag) const;       // -1 = none
+    void setNtsOwnerTrial(int contactTag, int slaveTag, int segIndex);
+
     // --- B1 (P4) ASSEMBLED nodal mass cache. The SOFT=1 penalty needs the gap-mode effective mass,
     //     which uses the mass the EXPLICIT integrator actually inverts: the assembled global diagonal
     //     M = Σ_elements diag(M_e) + the nodal `mass`. Node::getMass() carries ONLY the nodal `mass`
@@ -679,8 +694,11 @@ class LadrunoContactDomain
                                     // loud half (How/3 decision 2b.4)
         WARN_2D_NGP_NOOP,           // ADR-85 T3: -ngp accepted-and-ignored on 2D mortar
                                     // (2-pt Gauss is exact for straight-segment overlaps)
-        WARN_TIE_EXCLUDED           // Ladruno (r6 backport): 3D mortar -tie pairs dropped by the default
+        WARN_TIE_EXCLUDED,          // Ladruno (r6 backport): 3D mortar -tie pairs dropped by the default
                                     // proximity guard (the far side of a closed surface)
+        WARN_NTS3D_OWNER_REFUSED    // #1227/#1229: the 3D NTS owner facet of a slave could not
+                                    // evaluate its normal (degenerate facet / blend) -- the slave
+                                    // carries no force this evaluation; never silent
     };
     bool warnOnce(int contactTag, int topic);
 
@@ -757,6 +775,8 @@ class LadrunoContactDomain
     std::map<PairKey, double> theNtsForce;              // B3: per-pair normal force snapshot
     std::map<PairKey, double> theVtx2DSide;             // ADR-85 T1b: committed vertex side
                                                         // signs (c, slaveTag, g = vertexTag)
+    std::map<std::pair<int,int>, int> theNtsOwnerTrial;      // #1227: (c, slaveTag) -> owner seg
+    std::map<std::pair<int,int>, int> theNtsOwnerCommitted;  // #1227: promoted in commit()
     struct NodeMass { double m[3]; };                   // B1: assembled translational nodal mass
     std::map<int, NodeMass> theNodalMass;               // B1: per-node assembled mass (SOFT=1)
     double lastStepSize = 0.0;                          // Ladruno: last committed step (soft dt)

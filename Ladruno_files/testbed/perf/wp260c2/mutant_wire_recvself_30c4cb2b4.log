@@ -1,0 +1,34 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+_____________ test_hs_implex_frozen_ge_survives_database_restore ______________
+
+tmp_path = WindowsPath('C:/Users/nmora/AppData/Local/Temp/pytest-of-nmora/pytest-7650/test_hs_implex_frozen_ge_survi0')
+
+    @pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
+    def test_hs_implex_frozen_ge_survives_database_restore(tmp_path):
+        """Save a frozen HSsmall -implex cube at step 5, restore it into a model built WITHOUT -implexGe frozen, run steps
+        6-10: bit for bit the uninterrupted frozen run (stress, tangent, implexError), so slot 30 bit 1 came back. Control:
+        the secant run differs, and a secant database restored into a frozen-built model runs as secant."""
+        base = ["LadrunoHS", 1, 35000.0, 35000.0, 105000.0, 0.5, 5.0, 35.0, 5.0, "-sig0", 100.0, "-implex",
+                "-smallStrain", 1.0e5, 1.0e-4]
+        frozen = base + ["-implexGe", "frozen"]
+        db_f, db_s = str(tmp_path / "frz"), str(tmp_path / "sec")
+        full_f = _hs_db(frozen, "save", db_f)
+        full_s = _hs_db(base, "save", db_s)
+        assert all(r == 0 for r in full_f["rcs"] + full_s["rcs"])
+        assert full_f["gps"] != full_s["gps"]                      # the option is not inert on this path
+        back_f = _hs_db(base, "restore", db_f)                     # secant-built model, frozen database
+        back_s = _hs_db(frozen, "restore", db_s)                   # frozen-built model, secant database
+>       assert back_f["rcs"] == full_f["rcs"][5:] and back_f["gps"] == full_f["gps"]
+E       AssertionError: assert ([0, 0, 0, 0, 0] == [0, 0, 0, 0, 0]
+E         
+E         Use -v to get more diff and [['-0x1.23def...1', ...], ...] == [['-0x1.23def...1', ...], ...]
+E         
+E         At index 0 diff: ['-0x1.23def7b6e18c4p+7', '-0x1.23def7b6e18c4p+7', '-0x1.9fd0b7f5e17b6p+7', '0x1.73d540bcffccap+4', '-0x1.29e5714821bfap-49', '-0x1.d118d877b02e5p-50', '0x1.efa345cf2a6e7p+16', '0x1.efa345cf2a6ebp+14', '0x1.efa345cf2a6e7p+14', '0x1.951951951951fp-38', '-0x1.28b40b40b40c4p-92', '0x1.8b9ab9ab9ab8fp-94', '0x1.efa345cf2a6ebp+14', '0x1.efa345cf2a6e7p+16', '0x1.efa345cf2a6e7p+14', '0x1.951951951951fp-38', '-0x1.28b40b40b40c4p-92', '0x1.8b9ab9ab9ab8fp-94', '0x1.efa345cf2a6f0p+14', '0x1.efa345cf2a6f0p+14', '0x1.efa345cf2a6e4p+16', '0x1.951951951951cp-36', '-0x1...
+E         
+E         ...Full output truncated (2 lines hidden), use '-vv' to show)
+
+tests\test_wp260c2_lazy_tangent.py:393: AssertionError
+=========================== short test summary info ===========================
+FAILED tests\test_wp260c2_lazy_tangent.py::test_hs_implex_frozen_ge_survives_database_restore
+1 failed, 47 deselected in 1.06s

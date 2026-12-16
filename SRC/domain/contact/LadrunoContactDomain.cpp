@@ -1418,6 +1418,7 @@ LadrunoContactDomain::commit(bool augmenting, double stepSize)
     // P3: promote the trial plastic slip to committed for every friction slot. The
     // counter (kept from P1b) lets a test confirm the Domain::commit() hook fires.
     numCommits++;
+    theNtsOwnerCommitted = theNtsOwnerTrial;   // #1227: promote the 3D NTS owner (tiebreak)
     for (std::map<PairKey, FrictionState>::iterator it = theFrictionStates.begin();
          it != theFrictionStates.end(); ++it) {
         FrictionState &st = it->second;
@@ -1517,12 +1518,36 @@ LadrunoContactDomain::commit(bool augmenting, double stepSize)
     return 0;
 }
 
+// #1227 -- the 3D NTS owner store (see the header). -1 = no owner recorded.
+int
+LadrunoContactDomain::getNtsOwnerCommitted(int contactTag, int slaveTag) const
+{
+    std::map<std::pair<int,int>, int>::const_iterator it =
+        theNtsOwnerCommitted.find(std::make_pair(contactTag, slaveTag));
+    return (it != theNtsOwnerCommitted.end()) ? it->second : -1;
+}
+
+int
+LadrunoContactDomain::getNtsOwnerTrial(int contactTag, int slaveTag) const
+{
+    std::map<std::pair<int,int>, int>::const_iterator it =
+        theNtsOwnerTrial.find(std::make_pair(contactTag, slaveTag));
+    return (it != theNtsOwnerTrial.end()) ? it->second : -1;
+}
+
+void
+LadrunoContactDomain::setNtsOwnerTrial(int contactTag, int slaveTag, int segIndex)
+{
+    theNtsOwnerTrial[std::make_pair(contactTag, slaveTag)] = segIndex;
+}
+
 int
 LadrunoContactDomain::revertToLastCommit(void)
 {
     // P3: drop the trial back to the last committed plastic slip (a failed implicit
     // step, or a Python adaptive-step retry that calls Domain::revertToLastCommit()).
     numReverts++;
+    theNtsOwnerTrial = theNtsOwnerCommitted;   // #1227: a rejected step's owner never latches
     for (std::map<PairKey, FrictionState>::iterator it = theFrictionStates.begin();
          it != theFrictionStates.end(); ++it) {
         FrictionState &st = it->second;
@@ -1585,6 +1610,8 @@ LadrunoContactDomain::revertToStart(void)
     theMortarFacetContribs.clear();
     theNtsForce.clear();                // B3 force snapshots (side-channel, re-written per step)
     theVtx2DSide.clear();               // ADR-85 T1b vertex side signs (re-captured on a fresh run)
+    theNtsOwnerTrial.clear();           // #1227 3D NTS owners (re-resolved on a fresh run)
+    theNtsOwnerCommitted.clear();
     theNodalMass.clear();               // B1 assembled-mass cache (rebuilt when soft contacts exist)
     lastStepSize = 0.0;                 // Ladruno: no committed step after a reset
     // ADR-60 re-emit: drop anchors + membership fingerprints + the persistent Trigger —

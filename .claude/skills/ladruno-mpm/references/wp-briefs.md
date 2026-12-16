@@ -1257,7 +1257,7 @@ Read the "232k" section of .claude/skills/ladruno-mpm/references/wp-briefs.md fi
 K1–K9 and the gate table bind you. Never widen a band.
 Binary: <pyd path>, built by the orchestrator; print ops.ladrunoBuild() into every record.
 
-ROUND 1 — report before running anything long (at most 300 words + a plan):
+ROUND 1 — report before running anything long (compactly, plus a plan):
   - the two decks, quoted with file:line (SANISAND `_build_confined`, HS oedometer/footing), in
     the units the MPM cases use; the stage sequence each deck uses (command, id, theInt/theDouble);
   - for S1: whether a fork FE element drives the same hypo kernel entry as the particles
@@ -1994,7 +1994,7 @@ overlay. Read the "232l" section of .claude/skills/ladruno-mpm/references/wp-bri
 facts, U1–U12 and the gate table bind you. Never widen a band.
 Binary: <pyd path>, built by the orchestrator; print ops.ladrunoBuild() into every record.
 
-ROUND 1 — report before running anything long (at most 300 words + a plan):
+ROUND 1 — report before running anything long (compactly, plus a plan):
   - Terzaghi: the case you take from tests/test_ladruno_up_element_analytic.py, quoted with lines,
     in kN, t, m, s; its FE error at Tv 0.1 / 0.2 / 0.5 on the grids T2 uses (gimp: 1 cell wide;
     bspline2: 2 cells wide), so the max(2 × FE, 0.02) bands are known before any MPM number.
@@ -2075,6 +2075,214 @@ Ladruno_implementation/232l_mpm_two_phase.md; the ci/ gates are clean; ladrunoBu
 head on the exe and the pyd. Report per the Worker rules.
 ```
 
+## 232m — phase 7: multi-body frictional contact (multi-velocity grid, mode F)
+
+Kickoff 2026-12-04 (orchestrator, Opus 5.5, on the owner's "take over and begin"). Branch
+`wp/232m-mpm-contact`, one draft PR for the WP. Base: `ladruno` @ `0e34e092a`, the merge of #1153 (WP-258).
+WP-253 (#1147, merged `9f258e3d9`) threaded mode F, and WP-258 opts the soil materials into the
+threaded material path. ADR §9 phase 7, §3 S7 ("Body-to-body contact is a multi-velocity field
+with Coulomb friction") and §8's "two-body elastic impact" row. The ADR carries "Amendment (232m
+kickoff, 2026-12-04)", written with this section and before any contact MPM number.
+
+**Done when:**
+- the gate table below is green, or each miss is reported with its diagnosis, never a widened band;
+- the warrant package is in the PR;
+- `regress.py` has run at the ready-flip, with no un-explained regression on the no-contact rows;
+- the ADR carries "Amendment (232m, <date>)", with the algorithm as built and its known limits.
+
+**Facts checked at kickoff** (source-verified on `origin/ladruno` @ `ed26e6b81`; workers re-quote, never recall):
+
+*Bodies.* Particles already carry a body id: `Particles::body` (`LadrunoMPMCore.h:811`), set by
+`addParticle` (`:1012`). Only set-up and loads use it today: `shiftBody` (`:1111-1116`),
+`setBodyStress/Velocity` (`LadrunoMPMPattern.cpp:708-797`), `addPointForce`
+(`LadrunoMPMImplicit.cpp:359-367`) and `twoPhase`, keyed by body (`LadrunoMPMPattern.h:414`).
+
+*One nodal field.*
+- `gm, gp, gfi, gfe, gv1, ga, gvs` (`Core.h:1545`).
+- P2G (`:1209-1245`), in this order: mass; momentum S·m·v; external force S·m·(b+bf); internal force −V·s, plus the anti-locking corner term (`:1238-1243`).
+- Image folds (`:1249-1262`).
+- Grid update `v1 = vn + dt·f/gm`, with local damping, then `applyConditions(i, v1, true)` (`:1276-1287`).
+- Second projection `gvs` with `applyConditions(…, false)` (`:1337-1354`).
+
+*The wall is the contact law's precedent.*
+- `FaceConditions::wallMu` (`Core.h:409-418`).
+- `applyConditions` (`:1711-1759`) runs walls, then fix, then gridvel.
+- Wall: if vn = sgn·v_d < 0, then vt = v − vn·n, red = min(μ|vn|, |vt|), v = vt − red·vt/|vt| (`:1742-1743`). The second projection keeps no-penetration only (`:1734-1736`).
+- Spec: `tests/mpm_interface.md:292-310`, Bardenhagen, Brackbill & Sulsky 2000, "Coulomb's law in impulse form".
+- Incline cases: `incline_slide_2d` (μ 0.3, closed form 0.97678 m) and `incline_stick_2d` (μ 0.7) (`tests/mpm_cases.txt:631-669`).
+
+*Impact today is single-field.* `impact_discs_2d` (`tests/mpm_cases.txt:608-629`) runs on the one
+field, so the discs stick (no-slip) while they share nodes. It checks momentum, rebound sign and
+energy ≤ 1.01.
+
+*Threads (WP-253), the frozen interface.*
+- `advance` goes to `advanceThreaded` when `nThreads > 1 && parFor` (`Core.h:1172`).
+- "Every result is bit-identical to the serial Engine::advance at every thread count, by construction" (`LadrunoMPMThreads.h:31-32`).
+- Grid sums are a node-centric gather in ascending (particle, entry) order over a deterministic transpose (`:35-42`, `transposeThreaded` `:253-385`, `massNode` / `forceNode` `:431-471`).
+- Grid-node loops are per node (`:43`, `applyConditions` at `:597`, `:677`).
+- The materials gate is at `LadrunoMPMPattern.cpp:1011-1031`; route S stays serial (`:1005-1010`).
+- The fork checklist requires a thread case for any new transfer-loop term, and `regress.py` for every WP from 232m on (`references/fork-checklist.md:100-112`).
+
+*Mode A.*
+- Grid nodes are Domain nodes made per step from an ordered `want` set (`LadrunoMPMImplicit.cpp:898-913`).
+- `mpm wall` is refused there: "mode F only (multi-body contact is phase 7)" (`:456-460`).
+- W2: one ConstraintHandler per model, and the contact handler is Plain-only (ADR:186).
+
+*FE contact.* `SRC/domain/contact/LadrunoFrictionKernel.h` is header-only Coulomb/Tresca, but in
+penalty/traction form, not impulse form. The contact ADRs 39/41/48/57 never mention MPM.
+
+*Output.* Body ids are in Contract 1 and Contract 2's BODIES registry
+(`232a_mpm_contracts.md:185-208`, `:390-402`). There is no nodal or contact-force output.
+
+*Licences.* Berkeley's geomechanics/mpm (MIT) has frictional multi-material contact and may be
+read. NairnMPM is all rights reserved: papers only. The others are GPL or LGPL: never open them.
+
+**Model and effort.**
+- **C++ worker 232m-C: opus · high.** The per-body nodal fields, the contact step, the commands, refusals, restart, threads and the harness.
+- **Verification worker 232m-V: opus · high, a different agent.** It extends the numpy oracle `tests/mpm_reference.py` with the multi-velocity step from `tests/mpm_contact_interface.md` alone, and sets up the closed forms and the FE references. It never reads the MPM C++.
+- **Ready-flip critic: fable · high, plus `/code-review high`.** This is the review of record.
+- **Runs:** esmeralda for anything over 10 minutes, with `--exclude=node1,node2,node12,node13` and a fresh clone under `~/ladruno_build_test/OpenSees_232m`. The orchestrator launches every build and every long run.
+
+**Decisions fixed at kickoff.** A worker may object in its Round-1 report; the orchestrator rules
+before any contact number.
+
+- **K1 — scope.** Mode F (explicit) only; 2D plane strain and 3D; `linear`, `gimp`, `bspline2`.
+  - Mode A keeps its refusal, now naming phase 8 (the seam, implicit first) as where implicit contact is decided.
+  - Route S (two-phase) refuses contact, as it refuses walls.
+  - Rigid bodies stay grid conditions (`wall`, `gridvel`). Deformable rigid-like bodies are ordinary bodies with stiff material.
+- **K2 — opt-in, and bit-identity when off.**
+  - New command `mpm contact <bodyA> <bodyB> -mu <μ>`, one row per body pair.
+  - With no `mpm contact` row the engine runs the existing single-field path, bit for bit: same storage, same loops, same threaded gather.
+  - A body in at least one contact row gets its own nodal field. Every other body shares the common field, as today.
+- **K3 — the multi-velocity step** (Bardenhagen et al. 2000; Huang, Zhang, Sze, Zhou 2011). Every field runs its own P2G (mass, momentum, external and internal force, anti-locking term), its own image folds and its own grid update. At a node where two contacting fields both have mass above the cutoff:
+  - v_cm = (Σ p_b)/(Σ m_b);
+  - the pair is approaching if (v_b − v_cm)·n_b > 0;
+  - the normal relative velocity is removed, and the tangential part is reduced in the wall's impulse form, red = min(μ|Δv_n|, |Δv_t|).
+  - The correction is applied as equal and opposite momentum changes, so the pair's momentum is conserved exactly. It runs after `applyConditions` on the grid update, then on the second projection (no-penetration only there, as the wall).
+  - Particles read their own body's field in G2P.
+- **K4 — the normal.** The normalized difference of the two bodies' mass gradients at the node, n_A = (∇m_A − ∇m_B)/|·| and n_B = −n_A. This is symmetric, so swapping the labels changes nothing. A node where both gradients vanish takes no contact correction and is counted in `mpm debug contact`.
+- **K5 — the criterion.** v1 uses the velocity criterion only (approaching). There is no gap or displacement check, so contact switches on about one cell early. This limit is stated in the ADR, and a gap check (Nairn's displacement criterion) is a follow-up issue, not this WP.
+- **K6 — at most two contacting fields per node in v1.** A node where three or more contacting fields carry mass is refused loudly at that step. The refusal names the node, the bodies and the step, and the step is rolled back as a failed step. A pair with no `mpm contact` row that shares a node shares the common field, as today.
+- **K7 — threads.**
+  - Per-field arrays are laid out field-major: field f occupies [f·nN, (f+1)·nN).
+  - The gather filters the existing transpose by the particle's field, so each field's sum keeps ascending particle order.
+  - The contact correction is a per-node loop.
+  - 1/2/4/8 threads are bit-identical to 1 thread, by construction.
+  - With no contact, the path is unchanged: the same code, not a field count of 1.
+- **K8 — conditions and images.** Each field passes through the same image folds, mass cutoff, `fix`, `wall` and `gridvel`, per field. `wall` and `gridvel` act on every field.
+- **K9 — energy.** `mpm debug contact` reports, per step:
+  - the number of active contact nodes and refused nodes;
+  - the normal and tangential impulse totals;
+  - the dissipated work Σ ½ Δm|Δv|².
+  The energy balance gate uses that last figure.
+- **K10 — output and restart.**
+  - No Contract 2 change in v1: the body id already exists, and contact forces stay in `mpm debug contact`.
+  - The restart pack carries the contact rows. `MPM_PACK_VERSION` goes up by one, and an older pack loads with no contact rows.
+
+**Pre-registered gates.** These are fixed here, before any contact MPM number. A band is never
+widened after a run; a miss is reported as a miss, with its diagnosis. References are closed forms,
+the oracle, or the fork's own FE contact on the same geometry, never MPM.
+
+| Row | Gate |
+|---|---|
+| **C0 oracle match — runs FIRST** | 232m-V's numpy oracle, from `tests/mpm_contact_interface.md` alone: (i) one grid update with two fields at a 2×2 patch (normals, v_cm, approach test, impulse); (ii) 10 steps of two blocks closing on a 6×6 grid, μ 0 and μ 0.3. The C++ matches each to rel 1e-12. No other contact number runs before C0 passes. |
+| C1 off is bit-identical | No `mpm contact` row: the whole existing MPM suite passes with unchanged counts; T10's 24 single-phase cases match `t10_baseline_cfe478254.json` bit for bit; 1/2/4/8-thread digests are unchanged. |
+| C2 momentum and symmetry | Two-disc impact (`impact_discs_2d` geometry) with contact μ 0: total momentum is conserved to rel 1e-13 every step; swapping the body labels gives the same particle states to rel 1e-13. |
+| C3 separation | The same impact with contact on: the discs separate (their centres' relative velocity changes sign), and no particle of one disc lies inside the other's particle cloud by more than 0.5 h at any step. The restitution coefficient is reported at h = R/8 and R/16, and so is the single-field run's (C1). Contact's restitution must exceed the single-field one's, so the test sees the difference. |
+| C4 frictional sliding, deformable | A stiff elastic block on an elastic slab inclined by gravity rotation (as the incline cases), μ 0.3, 2D, gimp: the slide distance at the incline case's end time is within 0.03 of the closed form 0.97678 m. μ 0.7: stick, slide ≤ 0.01 m. Both bands are relative to the slide length. |
+| C5 Hertz | A 2D elastic cylinder pressed on an elastic half-space (plane strain), quasi-static via local damping. The contact half-width and peak pressure are within 0.10 of Hertz at h = R/16, and the error falls from h = R/8 to R/16 (convergence). |
+| C6 3D | A cube dropped on a block, μ 0.3: momentum exact (rel 1e-13), no interpenetration beyond 0.5 h at any step, measured as in C3, and threads bit-identical. |
+| C7 threads | 1/2/4/8 threads bit-identical to 1 thread on C2, C4 and C6, including the shuffled-particle case. A Zone-A thread case is added (fork checklist). |
+| C8 refusals | Mode A, route S, an unknown body, a body paired with itself, μ < 0, and K6's third field at a node: each loud, with its own message. |
+| C9 restart | The database round trip mid-slide (C4): the continued run equals the uninterrupted one bit for bit. The old-pack load is tested. |
+| C10 mutation | Three mutants turn C0 red: no approach test, normal sign flipped, friction dropped. The MPM family's ZERO and SCALE scores stay at or above the recorded values. |
+| C11 regression timing | `regress.py` against the WP-253 baseline: no-contact rows within noise. The contact overhead per particle-step is reported for C4 and C6 at 1 and 8 threads. |
+| R reported, not gated | The early-contact distance (K5) on C3. The energy dissipated against K9's tally. The FE contact reference for C5 (LadrunoContact on the same geometry), if 232m-V sets it up in Round 1. |
+
+**Order.**
+1. Round 1, both workers in parallel:
+   - 232m-C writes `tests/mpm_contact_interface.md`: commands, storage, the step in equations, the refusals.
+   - 232m-V proposes the C4 and C5 parameters and reference values, and the oracle plan.
+2. The orchestrator's freeze.
+3. 232m-V's oracle and 232m-C's engine. **C0 and C1 are the first contact numbers.**
+4. C2–C10.
+5. The warrant run on one build, then C11.
+
+**Round-1 rulings (orchestrator, 2026-12-04).** These were ruled before the freeze and before any contact number from the engine, and they supersede the decisions and gates above where they differ. Each was verified in the source or re-run by the orchestrator before it was ruled.
+
+*From 232m-C (`tests/mpm_contact_interface.md` @ `5cde5fcdd`, its §12):*
+- **Q1 (accepted): `bspline3` is admitted.** The ADR's phase-3 amendment admits it (ADR `:695`), so K1's shape list reads `linear`, `gimp`, `bspline2`, `bspline3`. C7's thread cases add a `bspline3` run of C2.
+- **Q2 (accepted, as K6a): a silent pass-through is refused.**
+  - **The rule:** a node is refused loudly where a contact field carries mass above the cutoff together with any field it has no `mpm contact` row with. That other field can be the common field 0, or another contact field with no row between them.
+  - **On refusal:** the message names the node, the bodies and the step, and the step fails as under K6.
+  - **C8 adds** both cases.
+- **Q3 (accepted, as K3a): the conditions win.** After the contact correction, each field's conditions (`fix`, `wall`, `gridvel`) are applied again. This happens on the grid update and on the second projection. C2's fixtures have no conditions near the contact, so its momentum gate stays exact. C6 measures momentum on a free block, with no conditioned base.
+- **Q4 (accepted): the K9 dissipated work** is W = ½ m_r (v_rn² + red(2|v_rt| − red)), with m_r the pair's reduced mass. This replaces ½Δm|Δv|². The figure stays reported (R row), not gated.
+- **Q5 (accepted, with a change): there is no restart with contact in v1.**
+  - **Why:** mode F refuses `database` save (`LadrunoMPMPattern.cpp:383-390`, ADR §5.2), and mode A refuses contact (K1). So contact rows can never be in a restart pack.
+  - **K10:** there is no pack change and `MPM_PACK_VERSION` is unchanged.
+  - **C9 is replaced by C9′:** the existing mode-A restart tests pass unchanged (part of C1), and an `mpm contact` row in a mode-A model is refused at its first `mpm analyze`.
+  - **Follow-up:** mode-F restart with contact is a follow-up issue.
+- **Q6 (accepted, a fixed convention): the mass gradient.** G_i = Σ_p m_p ∇S_ip(x_p), at t_n. At the body's boundary nodes it points out of the body, from the particles toward the node. The normal of K4′ (below) is built from these G. The approach test (v_A − v_cm)·n_A > 0 is unchanged and strict.
+
+*From 232m-V (its scratch numpy prototype was written from the brief only; the orchestrator re-ran C4 at μ 0.3 and reproduced both numbers):*
+- **K4′ (accepted, replaces K4): the larger-gradient normal.**
+  - n_A = G_A/|G_A| if |G_A| > |G_B|, or −G_B/|G_B| if |G_B| > |G_A|; n_B = −n_A.
+  - On an exact tie, n_A = (G_A − G_B)/|G_A − G_B|. A label swap therefore changes nothing, and C2's swap gate still holds.
+  - If the chosen vector is zero, the node takes no correction and is counted.
+  - **Why:** with the difference normal, the normal at the block's end nodes on the C4 incline tilts by 18°. The approach test then strips the sliding velocity at the leading corner. The slide was 0.55605 m against 0.97678 (−43 %); with K4′ it is 0.97635 (−0.04 %). The orchestrator re-ran both.
+- **K3′ (accepted): damping acts on the net force.** Local non-viscous damping is applied to each field's net force *after* the contact correction, f_net = m(v1_c − v_n)/dt. It is never applied per field before contact, which left a pressure ring and a drifting load in 232m-V's Hertz runs. With damping 0 (C2, C3, C4, C6) this changes nothing.
+- **C4 (accepted, set-up fixed).** The `incline_slide_2d` deck as it stands (h 0.1, 50×10 cells, block [0.5,1.5]×[0.4,0.8], dt 2e-4, 5000 steps, series linear 0.2, gravity (5, −8.660)), plus:
+  - an elastic slab, body 2, at [0,5]×[0,0.4];
+  - both bodies E 1e7, ν 0.3, ρ 1000, ppc 2, `gimp`, damping 0;
+  - `fix ymin xy`, `fix xmin x`, `fix xmax x`.
+  The gate measures `com_disp_x 1`, with the band unchanged. The closed form holds for the deformable block by the centre-of-mass theorem (tan 30° > μ at every load level). The slab-top drift is reported, not subtracted.
+- **C5 (redesigned before any engine number; the band is unchanged).** As first written, C5 could not be met: the bonded single-field control, with no contact at all, misses Hertz at a/R = 0.25. A lattice-seeded disc steps by h/2, which at R/16 equals the Hertz gap at the contact edge, and top-row particle σ_yy cannot carry the pressure. The new C5:
+  - **Geometry and seeding:** the cylinder is seeded conformally (explicit particle rings). The target is a/R = 0.2. The resolutions are h = a/8 and a/16 (R/40, R/80), on a half model (`fix xmin x`) with a 2R × 2R half-space and ≤ 1.5e5 particles.
+  - **Loading:** P is the cylinder's weight under gravity, on a geostatic half-space with local damping (K3′).
+  - **Pressure:** read from the per-node normal impulses in `mpm debug contact`, Δp_n/(dt·h). A semi-ellipse fit gives a and p0, which are compared with Johnson §4.3 (eqs 4.43, 4.45) at the measured P.
+  - **Gates:** a and p0 within 0.10 at h = a/16, and the error falls from a/8 to a/16. Equilibrium: ΣΔp_n/dt within 0.02 of P.
+  - **Reported:** the bonded single-field control (with identical materials, frictionless and bonded contact coincide, Dundurs β = 0).
+  - **Where it runs:** C5 runs on esmeralda.
+- **R row:** 232m-V builds the FE reference for C5 from documented commands only (quad plane strain, `contactSurface` / `contact … -outward`, adapting `tests/test_adr85_contact2d_t4_hertz.py`) after C0.
+- **C0:** it covers `gimp` and `linear` away from faces, as the 232b oracle does. `bspline2`/`bspline3`, anti-locking and image folds are covered by C1/C2/C7 against the engine's own serial path, not by the oracle.
+
+**Freeze condition.** 232m-C revises `tests/mpm_contact_interface.md` to carry every ruling above. The revision must also fix each item 232m-V needs for rel 1e-12:
+- G at t_n;
+- the normal and its zero test, and the v_cm expression;
+- the strict approach test;
+- the pair ordering (A is the lower field index, Δp_B = −Δp_A, v_B −= Δp/m_B);
+- the friction rule at |v_t| = 0;
+- the order: damping, then conditions, contact and the re-applied conditions;
+- the corrected v1 feeding both the acceleration and the second projection;
+- the second projection reusing n with a fresh v_cm;
+- m_ref global;
+- the K9 formulas;
+- a node-dump format for C0.
+
+The orchestrator checks the revision against this list, and the spec is then frozen.
+
+**Rulings after the freeze (orchestrator; each before the code or the rerun that uses it).** They
+supersede the decisions and gates above where they differ. The ADR's "Amendment (232m, 2026-12-14)"
+carries the as-built algorithm.
+
+- **K5′ (spec Amendment 1, `44f6b5933`), replacing K5:** the extent gap check is in v1. A pair node is
+  corrected only if it approaches and d = s_B − s_A ≤ 0 at t_n. The velocity criterion alone engaged
+  0.6–1.5 h early in C5. A 16th tally `nGapOpen`; `d` is the pair record's last column.
+- **K4″ (spec Amendment 2, `60b8a0ef7`):** the components a `fix` holds at the node are zeroed in
+  both gradients before the normal is formed.
+- **C3 (2026-12-04, `318832c94`): the registered clause "contact's restitution exceeds single-field's"
+  MISSED, and the miss is reported.** Contact e is 0.886 / 0.899 against single-field 0.944 / 0.929 at
+  R/8, R/16. Its premise was wrong: single-field MPM is no reference for e. Replacement gates, all
+  passing: separation without bonding at R/8 and R/16; e converging,
+  |e16 − e8| ≤ 0.5 |e8 − e4|; and an energy guard of ±0.05 at R/8 and R/16, set after the +2.7 % was
+  seen. The energy growth is #1224. Accepting the miss is the owner's call at the ready-flip.
+- **C5, K-C5s (2026-12-05, `0016efe94`):** the band is unchanged. It is read only once the run is
+  quasi-static: |ΔP/Pt| < 0.002 over a 1000-step block and the cylinder's |v_cm,y| < 1e-3 m/s, capped
+  at 3 × steps. An unsettled run fails. This was ruled after the unsettled P 0.938.
+- **C11 on esmeralda (owner, 2026-12-05):** a new esmeralda baseline from the pre-contact merge base.
+  esmeralda's build has no PARDISO, so its mode-A row runs on UmfPack (`LADRUNO_MPM_BENCH_SOLVER_A`).
+
 ## WP-244 — the footing box keeps the soil (fix #1112; not a §9 phase)
 
 Draft #1136, branch `wp/244-mpm-footing-track`. Pre-registered 2026-11-20, before any footing
@@ -2095,3 +2303,162 @@ L3 r1 / r2). Prescribed nodes are always active ones: the gridvel loop walks `wa
 | F2 the existing gates on the fix | 232j L4 r1–r3 (`mpm_antilocking_warrant.py`), 232k S3 HS r1 / r2 (+ r3 reported), 232j L3 r1 (r2, r3 as recorded), 232f `footing_mildcone_r1..r3` (reported, as before). | Each gate unchanged, its band unchanged. Records ending before s = h/2 must be bit-identical. A record that changes is reported for the owner's acceptance, never re-banded. |
 | F3 #1107's MPM half | L4 r3 with the fix, to s = 0.2 m (s/h = 1.6); L4 r2 extended to s = 0.4 m (s/h = 1.6). | Reported: whether L4 r3 now reaches s = 0.2 m, its q_max against the [110.28, 134.78] band, the failed attempts and halvings, and where the failures cluster in s/h. |
 | F4 SANISAND S3 | The 232k SANISAND probe deck(s) at r1 / r2 with the fix. | Reported only, as in 232k. |
+
+## WP-301 — mode-F restart, with the `mpm contact` rows (232m follow-up; issue #1221)
+
+Kickoff 2026-12-14 (orchestrator, Opus 5.5, started by the 232m orchestrator on the owner's go).
+Branch `wp/301-mpm-modef-restart`, one draft PR. Base: `ladruno` @ `d5f9d0046`, the merge of #1220
+(232m). Scoping: #1221 comment 7431675709 (§1–4). The owner ruled D1–D5 on 2026-12-14
+(#1221 comment 7706298072), all as the scoping recommends, on the condition that the WP brings
+no new debt. **D1–D5 are not reopened.** A worker's objection to one goes in its report and to the
+owner, never into the code.
+
+**Done when:**
+- G1–G5 below pass on one build (all five targets, `ladrunoBuild` checked on the exe and the pyd);
+  a miss is reported with its diagnosis, never a widened band;
+- the paperwork is in the PR: ADR-232 "Amendment (WP-301, <date>)" to §5.2 (`:287`) and the §1
+  non-goal (`:103`); a restart section in `tests/mpm_interface.md` (the scoping's "§6"; the
+  file's §6 is the explicit step today, so the worker adds §6.9 "Restart" or a new numbered
+  section and says which); `tests/mpm_contact_interface.md` §9 marked superseded for mode F (the
+  mode-A refusal stays); the guide; an implementations fragment and a quirk fragment
+  ("mode-F materials live in the host, not in Domain elements: a mode-F save sends them itself");
+- the warrant package (fork checklist), including `regress.py` at the ready-flip;
+- Zone-A green on a dispatched run at the head, then the ready-flip review.
+
+**Facts checked at kickoff** (orchestrator, on `origin/ladruno` @ `d5f9d0046`; the scoping cited
+`8f3a83341` and several lines moved. Workers re-quote, never recall):
+
+- *The refusal.* `LadrunoMPMPattern::sendSelf` (`LadrunoMPMPattern.cpp:431-478`) returns −1 in
+  `MODE_EXPLICIT` (`:434-439`), and in mode A while `eles.empty() && eng.P.size() > 0` (`:440-445`,
+  the before-the-first-step refusal, which stays for mode A). `recvSelf` (`:480-512`) ends in
+  `closeOutput()` (`:511`, "the writer is not restored: re-issue `mpm output`"). The pattern's
+  header is `ID hdr(8)`, payload under a second dbTag `hostPayloadDbTag` (the FileDatastore clobber
+  quirk), then the time series.
+- *The pack.* `MPM_PACK_VERSION = 5` (`LadrunoMPMImplicit.cpp:1571`); `setPackVersion` (`:1573-1591`)
+  refuses <5 with two-phase and <4 with soil; `packState` (`:1594-1693`) upgrades with a WARNING
+  (`:1600-1615`) — D3's pattern; `unpackState` (`:1696-`) accepts 1–5. The comment at `:1658-1660`
+  ("Not reachable … mode F has no restart path") becomes reachable in this WP: fix it.
+- *Mode-F materials.* `std::vector<NDMaterial *> mats; // one owned copy per particle`
+  (`LadrunoMPMPattern.h:330`). Mode A carries them in elements: `LadrunoMPMPoint::sendSelf`
+  (`LadrunoMPMPoint.cpp:1506-1553`: classTag in `hdr(5)`, then `mat->sendSelf` at `:1547`) and
+  `recvSelf` (`:1555-`); after a restore `relinkElements` (`LadrunoMPMImplicit.cpp:629-`) rebuilds
+  `mats[p]`. D1 is this code without the element.
+- *Contact state* (`LadrunoMPMCore.h:984-1016`): rows `std::map<std::pair<int,int>,double> contact`
+  (`:986`); `ContactTally ctLast` (`:994`, `accepted = −1` when no contact step this epoch), `ctSteps`,
+  `ctJnCum, ctJtCum, ctWCum` (`:996`); `contactRecord` and the two dumps (`:998-999`, not packed,
+  restore as off by D2); `contactResetTallies` (`:1000-1008`); `contactQuery` the 16 values
+  (`:1010-1016`, index 15 `nGapOpen`). The mode-A refusal of a row (C9′) is at
+  `LadrunoMPMImplicit.cpp:471-473`, and WP-298's matrix-free driver refuses a row at
+  `LadrunoMPMPattern.cpp:1436-1439`; both stay.
+- *The lifecycle refusal.* `tests/test_ladruno_mpm_lifecycle.py:543-544`
+  (`database File mpm_db`; `expectError database-save { save 1 }`) — G5 turns it into an admission.
+- *Mode A's restart tests* (G4, unchanged): `test_ladruno_mpm_implicit_engine.py:184-205+`
+  (`restart_bar`, `restart_footing`: wipe/restore Python and Tcl, same-process Tcl, fresh-process
+  Python; their band is rel 1e-10, which stays theirs: G1's band for mode F is bit-identity);
+  `test_ladruno_mpm_antilocking_kinematics.py`, `test_ladruno_mpm_bspline_basis.py`,
+  `test_ladruno_mpm_soil_restart.py`, `test_ladruno_mpm_twophase_refusals.py`,
+  `test_ladruno_mpm_wp249_hardening.py` (re-find each restart test by name; the scoping's lines
+  are at `8f3a83341`), and the restart guard in `test_ladruno_mpm_contact_gates.py:41`.
+- *LadrunoJ2* has `sendSelf`/`recvSelf` (`SRC/material/nD/LadrunoJ2.cpp:526-575`), never exercised
+  by an MPM restart until G3.
+
+**Model and effort.**
+- **C++ and test worker 301-C: opus · high.** The mode-F branch of `sendSelf`/`recvSelf`, pack v6,
+  the rows and tallies, the mode-F relink of `mats`, D3's refusals and upgrades, the tests, the
+  paperwork drafts.
+- **No oracle worker.** Every gate is self-referential by design (continued vs uninterrupted) or a
+  refusal, so there is no independent reference to build. The gates' teeth come from G1's mutants.
+- **Ready-flip critic: fable · high, plus `/code-review high`.** The review of record.
+- **Runs:** the desktop for everything; esmeralda only if a G1 8-thread run cannot run here
+  (`--exclude=node1,node2,node12,node13`, `--mem=50G` with `--exclusive`). The orchestrator
+  launches every build and every long run.
+
+**The decisions (owner, 2026-12-14), as the worker implements them.**
+- **D1, materials.** Mode F's `sendSelf` sends, after the pattern's header and payload, one ID
+  header per particle (classTag, dbTag) and then `mats[p]->sendSelf`. Every material gets its own
+  dbTag from `theChannel.getDbTag()`, kept on the material (`setDbTag`) so a second save reuses it.
+  `recvSelf` builds each with `theBroker.getNewNDMaterial(classTag)`, sets its dbTag and calls
+  `recvSelf`, then puts it in `mats[p]` in particle order. A particle with no material (the
+  `elastic` path) sends a classTag of −1 and nothing else. The header grows (`hdr(7)` or a longer
+  ID) to say how many materials follow; an older header still reads as mode A.
+- **D2, pack v6.** `MPM_PACK_VERSION = 6` adds, after v5's fields: the row count, then
+  `[A B μ]` per row in map order; then all 16 values of `contactQuery`'s state (the `ctLast`
+  fields, `ctSteps`, the three cumulative sums), written so `mpm debug contact` after a restore
+  returns the uninterrupted run's 16 values bit for bit. `contactRecord` and the dumps are not
+  packed and restore as off and empty.
+- **D3, older packs.** v1–v5 restore as today, with no rows and `contactResetTallies()`. A v≤5 pack
+  whose `theMode` is F is refused as corrupt (loud, names the version and the mode). `mpm debug
+  packVersion <6` in mode F, or with a contact row, is upgraded to v6 with a WARNING at save, as at
+  `Implicit.cpp:1600-1615`.
+- **D4, output.** Unchanged: the writer is closed at restore and the deck re-issues `mpm output`.
+  Document it in the interface section and the guide for both modes. #1297 is out of scope.
+- **D5, when.** Mode F saves between `mpm analyze` calls once particles exist, including before
+  the first step. Mode A keeps its before-the-first-step refusal; the difference is documented,
+  not copied.
+
+**Pre-registered gates.** Fixed here, before any mode-F restart number. "Bit for bit" means every
+compared double is equal (`==`, or equal hex digests of the raw bytes), never a relative band.
+The compared state, in every G1–G3 run: every particle array the host exposes (positions,
+velocities, accelerations if kept, stress, strain, deformation gradient, volume, mass, body,
+pore pressures for two-phase), `mpm particleResponse` for every response the particle's material
+answers, the load factor and pseudo-time, the counters, and the 16 `mpm debug contact` values.
+The worker lists the observables in its Round-1 report; the orchestrator freezes the list.
+
+| Row | Gate |
+|---|---|
+| **G1 bit-identity** | N steps straight against N/2, save, `wipe`, restore, N/2 more: the compared state equal bit for bit after the N/2 continued steps (and at the restore point itself). Thread counts: serial, and 1/2/4/8 threads, each saved and restored at the same count; plus save at 1 thread and restore at 8. All three shapes of `implicit_engine.py`'s restart tests: wipe/restore in one Python process, same-process Tcl, fresh-process Python (and a second OpenSees.exe for Tcl). The deck is an elastic + DP two-body mode-F model on `gimp`, with gravity and a `wall`, ≥ 200 particles. |
+| G1m mutants (warrant) | Three mutants, behind a debug switch or a compile-time hook the worker proposes, each turn G1 red: (i) the restored materials are fresh copies (no `recvSelf`), (ii) the tallies are not unpacked, (iii) the rows are not unpacked. A mutant that leaves G1 green is a miss of the gate, not of the mutant. |
+| **G2 contact mid-slide** | 232m's C4 deck (`incline_slide_2d` + slab, μ 0.3, gimp), saved at a step where `nApproach > 0` and sliding pair nodes exist (stated in the test, checked from the tallies before the save), restored, run to the C4 end time: G1's identity, serial and at 8 threads, and the final `com_disp_x 1` equal to the uninterrupted run's. |
+| **G3 materials** | One mode-F restart per admitted material, G1's identity at serial and 4 threads: ElasticIsotropic, LadrunoJ2 (first MPM restart coverage), DruckerPrager, HS, SANISAND on `bspline2` (mid-stage-1, the class-wide flag re-asserted), and a route-S two-phase body (serial only, as route S runs). Each saves after its material has left the elastic range where the material has one (a yielded particle exists, from its response). |
+| **G4 packs** | Every mode-A restart test above passes unchanged (no edits to their files except G5's lifecycle line). A v6 mode-A pack with no rows equals a v5 pack's state plus empty rows and zero tallies (compare the restored states). A v5 pack restores with no rows and zero tallies. D3's refusal: a hand-made v5 pack with `theMode` F is refused, loudly. D3's upgrade: `mpm debug packVersion 5` in mode F, and in mode A with a row, writes v6 with the WARNING. |
+| **G5 refusals and admissions** | `test_ladruno_mpm_lifecycle.py`'s `database-save` refusal becomes an admission test (mode F saves, before and after the first step, D5). Mode A's before-the-first-step refusal still holds. C9′ holds: a row in mode A is refused at the first `mpm analyze`, and by the matrix-free driver. |
+| R reported, not gated | Save and restore wall time and the FileDatastore file count and bytes, at the C4 deck size and at one ~10⁵-particle mode-F deck. `regress.py` at the ready-flip (the step is untouched, so no row should move). |
+
+**Order.**
+1. Round 1, 301-C: the design note in the PR (where the per-particle headers go, the header layout,
+   the dbTag scheme, how `recvSelf` rebuilds `mats` and anything else the host derives from them,
+   the threaded path's state if any, the SANISAND/HS stage handling in mode F) and the observable
+   list. Quote the code for each claim. No engine numbers yet.
+2. The orchestrator's freeze of the design note and the observable list.
+3. The code and G1–G5; one build of all five targets, launched by the orchestrator.
+4. The paperwork, the warrant run on one build, `regress.py`, Zone-A, the ready-flip review.
+
+**Round-1 rulings (orchestrator, 2026-12-14, on the design note `e7fd78636`, before any number).**
+Each was checked in the source by the orchestrator; they supersede the text above where they differ.
+
+- **Q1 (accepted): the header.** `ID(8)` stays; `hdr(7)` carries N, the number of materials (0 reads
+  as mode A, so every older header is unchanged). One `ID(2N)` of (classTag, dbTag) under
+  `hostPayloadDbTag`, then each `mats[p]->sendSelf` on its own kept dbTag. `recvSelf` cross-checks
+  `hdr(7)` against the mode and the particle count. The SANISAND class-wide flag is re-asserted
+  from `sanisandStage` **after** the material loop (`ManzariDafalias::recvSelf` sets `mElastFlag`
+  from the record, `ManzariDafalias.cpp:884`). Restore without `wipe` deletes the host's own
+  materials and detaches their parameters first.
+- **Q2 (accepted): where material-derived observables are compared.** `DruckerPrager::recvSelf`
+  and `LadrunoJ2::recvSelf` restore the committed history but not their stress/tangent output
+  buffers (`LadrunoJ2.cpp:608-610`; DP's record carries `mEpsilon*`, not `mSigma`). So at the
+  restore point G1 compares the host-held items only; the material-derived ones (`mpm
+  particleResponse` for every response, `particleData sigZZ`) are compared after **every**
+  continued step, bit for bit. G1's band is unchanged: the end-of-run comparison covers the full
+  list. Not fixing the two vanilla `sendSelf`s is deliberate (it would change their record size,
+  which FileDatastore keys on); it goes in the quirk fragment.
+- **Q3 (accepted): v6 also packs the anti-locking state** `alFlag`, `alAveraged`, `alFallback`,
+  after the tallies; mode A gains it too. This is today's debt, not new; the owner's "no new debt"
+  condition and D2's intent (what `mpm debug`/`mpm info` shows comes back) cover it. Recorded for
+  the owner at the ready-flip.
+- **Q4 (ruled): route S's `lastGridP` is not packed.** It is cleared and rebuilt every route-S step
+  (`LadrunoMPMPattern.cpp:1261-1265`), last-step output like the contact dumps; `mpm info
+  gridPressure` is compared after continued steps only.
+- **Q5 (accepted, with one addition):** G3 runs the two Python shapes; LadrunoJ2 also runs the
+  same-process Tcl shape (its first coverage). G1 and G2 keep every shape.
+- **Q6 (accepted): G1m** as compile-time mutant codes 7–9 on 232m's mechanism, three pyd-only mutant
+  builds launched by the orchestrator. Mutant (i) is "`recvSelf`, then `revertToStart()`".
+- **Q7 (accepted): two gated rows added to G1's file**, both bit for bit against the uninterrupted
+  run: restore without `wipe`, and `mpm reset` after a restore (then the same N steps as a fresh
+  epoch).
+- **Q8 (accepted):** the 8-thread rows are the desktop's evidence, reported in the PR; Zone-A runs
+  what its runner has (WP-253's 2/4-thread guards stay).
+- **Q9:** mode A's pack drops the matrix-free solver setting (`useMatrixFree`, `mfCfg`). Out of
+  scope; a separate issue, opened by the orchestrator.
+
+The observable list of note §7 is frozen with Q2 and Q4 applied. Round 3 next: code and tests in
+one batch, then one five-target build.

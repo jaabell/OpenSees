@@ -163,6 +163,18 @@ bodies are seen whole).
                 same run. Pin the image (`ubuntu-24.04`); move it in its own
                 PR that re-baselines. Comments are ignored; no waiver.
 
+  sbatch-exclusive-mem  (no alias; WP-232m) A Slurm script (`*.sbatch`,
+                `*.sh`) that asks for `--exclusive` together with
+                `--mem-per-cpu`, in its `#SBATCH` lines or on one `sbatch` /
+                `srun` command (backslash continuations joined, comments
+                included: the usage line in a header gets copied). Exclusive
+                gives the job every CPU of the node, so the request is
+                all-CPUs x mem-per-cpu: on esmeralda 32 x 2G = 64G against
+                58 GB nodes, and the job pends on `Resources` forever with
+                idle nodes in sight (C11 job 12543 waited 8 days; the WP-253
+                bench 10272 three weeks). Ask per node: `--mem=50G` (sbatch)
+                or `--mem=0` (srun inside the allocation). No waiver.
+
   gxx-static  (no alias; WP-199) A test (`tests/**/*.py`) that looks up a GCC-style
                 compiler (`shutil.which("g++")`, `"c++"` or `"clang++"`) to
                 build a standalone harness, but neither uses
@@ -220,6 +232,7 @@ Usage:
     python ci/check_quirk_patterns.py --rules-table      # the ci/README.md rule table
 """
 import argparse
+import os
 import ast
 import re
 import sys
@@ -1463,6 +1476,46 @@ def check_floating_runner(root, rel):
     return findings
 
 
+SLURM_SKIP_DIRS = {".git", "build", "dist", "external", "node_modules", "__pycache__"}
+
+
+def _slurm_scripts(root):
+    """Tracked-tree Slurm scripts: `*.sbatch` and `*.sh`, build and vendored trees pruned."""
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SLURM_SKIP_DIRS and not d.startswith(".")]
+        for fn in filenames:
+            if fn.endswith((".sbatch", ".sh")):
+                yield Path(dirpath) / fn
+
+
+def check_sbatch_exclusive_mem(root, rel):
+    """sbatch-exclusive-mem (WP-232m): `--exclusive` with `--mem-per-cpu` in one Slurm request."""
+    findings = []
+    for path in sorted(_slurm_scripts(root)):
+        raw = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        directives = [(i, ln) for i, ln in enumerate(raw) if ln.lstrip().startswith("#SBATCH")]
+        excl = [i for i, ln in directives if "--exclusive" in ln.split("#", 2)[1]]
+        mem = [i for i, ln in directives if "--mem-per-cpu" in ln.split("#", 2)[1]]
+        if excl and mem:
+            findings.append(f"sbatch-exclusive-mem {rel(path)}:{mem[0] + 1}: #SBATCH --mem-per-cpu with "
+                            "--exclusive asks for every CPU x mem-per-cpu (32 x 2G = 64G > esmeralda's "
+                            "58 GB nodes): the job never starts; use --mem=<per node>")
+        i = 0
+        while i < len(raw):                      # logical lines: join trailing-backslash continuations
+            first, text = i, raw[i]
+            while text.rstrip().endswith("\\") and i + 1 < len(raw):
+                i += 1
+                text = text.rstrip()[:-1] + " " + raw[i].lstrip("# \t")
+            i += 1
+            if text.lstrip().startswith("#SBATCH"):
+                continue
+            if re.search(r"\b(?:sbatch|srun)\b", text) and "--exclusive" in text and "--mem-per-cpu" in text:
+                findings.append(f"sbatch-exclusive-mem {rel(path)}:{first + 1}: an sbatch/srun command "
+                                "with --exclusive and --mem-per-cpu asks for every CPU x mem-per-cpu: "
+                                "use --mem=<per node> (sbatch) or --mem=0 (srun in the allocation)")
+    return findings
+
+
 GXX_NAMES = {"g++", "c++", "clang++"}
 GXX_HELPER = "cxx_runtime_flags"
 
@@ -1727,6 +1780,9 @@ _RULE_LIST = [
     Rule("floating-runner", None, check_floating_runner, None, "fork workflows",
          "a `ladruno*.yml` workflow that names a floating runner image (`ubuntu-latest`): it moved to "
          "26.04 / GCC 15 and broke bit-exact baselines (WP-225)"),
+    Rule("sbatch-exclusive-mem", None, check_sbatch_exclusive_mem, None, "Slurm scripts",
+         "a `*.sbatch` / `*.sh` that asks for `--exclusive` with `--mem-per-cpu`: every CPU x "
+         "mem-per-cpu exceeds the node and the job pends forever (WP-232m)"),
     Rule("gxx-static", None, check_gxx_static, None, "tests",
          "a test that builds a g++ harness without `cxx_runtime_flags()` / `-static`: on Windows the "
          "exe loads Git for Windows' older libstdc++-6.dll and segfaults (WP-199, #1101)"),

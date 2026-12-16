@@ -220,14 +220,55 @@ FAMILIES = {
         # CI builds no IDENT mutant; IDENT stays the recorded manual 14/14 red on d77caf8fd.
         # "paths_by_mode" replaces "paths" for the named mode. The ZERO/SCALE floors were
         # left as they were by that ruling; WP-265 set the IDENT floor below.
+        # WP-232m (C10): three contact mutants, each scored on C0 alone (232m-V's oracle match,
+        # tests/mpm_contact_interface.md): NOAPPROACH corrects every pair node, approaching or
+        # not; NORMALFLIP negates n_A; NOFRICTION drops the tangential reduction (mu -> 0).
+        # The gate row is "each mutant turns C0 red". The floors were provisional at one kill
+        # (0.01) until measured, then ratcheted to just under the scores; never lower them.
+        # Measured 2026-12-05, esmeralda job 12516, engine 2b845a566 with the mutants built from
+        # that tree, C0 56 tests (baseline 56/56): NOAPPROACH 16/56 = 0.286, NORMALFLIP 28/56 =
+        # 0.500, NOFRICTION 24/56 = 0.429; the survivors are C0's oracle-only self-checks.
+        # ZERO and SCALE do not select the contact files, so their recorded scores are untouched.
+        # WP-301 (G1m): three restart mutants, scored on the mode-F restart file's Python shapes
+        # (a mutant build has no OpenSees.exe): RSTFRESH restores every particle material with
+        # no history, RSTNOTALLY drops the restored contact tallies, RSTNOROWS the restored rows.
+        # The gate row is "each mutant turns G1 red" (must_kill below). The floors were provisional
+        # at one kill (0.01) until measured, then ratcheted; never lower them. Measured
+        # 2026-12-14 on mutants built from 851e8a386: each of RSTFRESH, RSTNOTALLY and RSTNOROWS
+        # turns 12/12 of test_g1_python red (pytest run by hand: `mutation_gate.py run
+        # --module-dir` finds no tests on Windows, issue #1300, so no whole-file score exists
+        # yet). The floor is the lower bound those 12 kills guarantee over the file's 70
+        # collected tests (12/70 = 0.171, every other test counted a survivor): 0.17. Re-measure
+        # the whole-file score once #1300 is fixed and ratchet to just under it.
         "paths_by_mode": {"IDENT": ["test_ladruno_mpm_twophase_oracle.py",
-                                    "test_ladruno_mpm_twophase_fe_identity.py"]},
+                                    "test_ladruno_mpm_twophase_fe_identity.py"],
+                          "NOAPPROACH": ["test_ladruno_mpm_contact_c0.py"],
+                          "NORMALFLIP": ["test_ladruno_mpm_contact_c0.py"],
+                          "NOFRICTION": ["test_ladruno_mpm_contact_c0.py"],
+                          "RSTFRESH": ["test_ladruno_mpm_modef_restart.py"],
+                          "RSTNOTALLY": ["test_ladruno_mpm_modef_restart.py"],
+                          "RSTNOROWS": ["test_ladruno_mpm_modef_restart.py"],
+                          # WP-303 (G-MUT): drops the restored matrix-free solver record (#1299).
+                          # Measured 2026-12-15 by hand (#1300) on the mutant built from 8a47bf65f:
+                          # 14/18 of the file red (G-SCATTER deselected), every G-MF restore test
+                          # among them, on assertions; the 4 survivors are G-MF's reference check
+                          # at 1 and 4 threads, G-X (b) and G-OLD (a), which restore no
+                          # matrix-free pack. Below 4 cores the t4 arms skip (8/11 = 0.727), so
+                          # the floor sits just under that: 0.72.
+                          "RSTNOMF": ["test_ladruno_mpm_modea_mf_restart.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
         # (232l_mpm_two_phase.md, T11), re-measured 14/14 on the WP-265 tree (9487ef843,
         # 2026-11-29); the floor stays under it like the others. Every one of them must die.
         "must_kill": {"IDENT": ["test_ladruno_mpm_twophase_oracle::",
-                                "test_ladruno_mpm_twophase_fe_identity::"]},
-        "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90},
+                                "test_ladruno_mpm_twophase_fe_identity::"],
+                      "RSTFRESH": ["test_ladruno_mpm_modef_restart::test_g1_python"],
+                      "RSTNOTALLY": ["test_ladruno_mpm_modef_restart::test_g1_python"],
+                      "RSTNOROWS": ["test_ladruno_mpm_modef_restart::test_g1_python"],
+                      "RSTNOMF": ["test_ladruno_mpm_modea_mf_restart::test_gmf_restore_"]},
+        "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
+                      "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42,
+                      "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17,
+                      "RSTNOMF": 0.72},   # WP-303: measured, see paths_by_mode
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended

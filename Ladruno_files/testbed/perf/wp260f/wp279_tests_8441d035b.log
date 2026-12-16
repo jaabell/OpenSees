@@ -1,0 +1,78 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.0.3, pluggy-1.6.0 -- C:\Users\nmora\AppData\Local\Python\pythoncore-3.12-64\python.exe
+rootdir: C:\Users\nmora\Documents\Github\OpenSees_ladruno\.claude\worktrees\wp260f\tests
+configfile: pytest.ini
+collecting ... collected 53 items
+
+test_wp279_sanisand_lazy_dual_threads.py::test_strategy_threaded_equals_serial[eager] PASSED [  1%]
+test_wp279_sanisand_lazy_dual_threads.py::test_strategy_threaded_equals_serial[lazy] PASSED [  3%]
+test_wp279_sanisand_lazy_dual_threads.py::test_strategy_threaded_equals_serial[adaptive] PASSED [  5%]
+test_wp279_sanisand_lazy_dual_threads.py::test_strategies_agree_on_the_threads PASSED [  7%]
+test_wp279_sanisand_lazy_dual.py::test_strategies_hand_out_the_same_bits_on_the_cube[default-intscheme1] PASSED [  9%]
+test_wp279_sanisand_lazy_dual.py::test_strategies_hand_out_the_same_bits_on_the_cube[default-intscheme2] PASSED [ 11%]
+test_wp279_sanisand_lazy_dual.py::test_strategies_hand_out_the_same_bits_on_the_cube[on-intscheme1] PASSED [ 13%]
+test_wp279_sanisand_lazy_dual.py::test_strategies_hand_out_the_same_bits_on_the_cube[on-intscheme2] PASSED [ 15%]
+test_wp279_sanisand_lazy_dual.py::test_strategies_hand_out_the_same_bits_in_plane_strain PASSED [ 16%]
+test_wp279_sanisand_lazy_dual.py::test_strategies_run_newton_bit_for_bit[cube_mono] PASSED [ 18%]
+test_wp279_sanisand_lazy_dual.py::test_strategies_run_newton_bit_for_bit[cube_cyc] PASSED [ 20%]
+test_wp279_sanisand_lazy_dual.py::test_strategies_run_newton_bit_for_bit[footing] PASSED [ 22%]
+test_wp279_sanisand_lazy_dual.py::test_strategies_run_the_staged_strip_bit_for_bit[init] PASSED [ 24%]
+test_wp279_sanisand_lazy_dual.py::test_strategies_run_the_staged_strip_bit_for_bit[vanilla] PASSED [ 26%]
+test_wp279_sanisand_lazy_dual.py::test_parameter_change_between_update_and_read PASSED [ 28%]
+test_wp279_sanisand_lazy_dual.py::test_lazy_computes_only_what_is_read[Linear_factorOnce] PASSED [ 30%]
+test_wp279_sanisand_lazy_dual.py::test_lazy_computes_only_what_is_read[ModifiedNewton_initial] PASSED [ 32%]
+test_wp279_sanisand_lazy_dual.py::test_lazy_computes_only_what_is_read[explicit] PASSED [ 33%]
+test_wp279_sanisand_lazy_dual.py::test_replay_command_costs_what_off_costs PASSED [ 35%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_mutant_anchors_are_in_the_source[adaptive_ignores_the_read] PASSED [ 37%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_mutant_anchors_are_in_the_source[cppm_inputs_read_at_the_read] PASSED [ 39%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_mutant_anchors_are_in_the_source[cppm_replay_writes_state] PASSED [ 41%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_mutant_anchors_are_in_the_source[getTangent_without_the_gate] PASSED [ 43%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_mutant_anchors_are_in_the_source[inputs_read_at_the_read] PASSED [ 45%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_mutant_anchors_are_in_the_source[no_carry_at_commit] PASSED [ 47%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_mutant_anchors_are_in_the_source[read_skips_the_replay] PASSED [ 49%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_mutant_anchors_are_in_the_source[record_dropped_at_commit] PASSED [ 50%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_mutant_anchors_are_in_the_source[record_dropped_at_revert] PASSED [ 52%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_mutant_anchors_are_in_the_source[replay_writes_state] PASSED [ 54%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_mutant_anchors_are_in_the_source[stale_cache_after_a_new_integrate] PASSED [ 56%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_lazy_dual_on_the_real_classes PASSED [ 58%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_threaded_leg_ran PASSED       [ 60%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_break_the_gate[adaptive_ignores_the_read] PASSED [ 62%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_break_the_gate[cppm_inputs_read_at_the_read] PASSED [ 64%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_break_the_gate[cppm_replay_writes_state] PASSED [ 66%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_break_the_gate[getTangent_without_the_gate] PASSED [ 67%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_break_the_gate[inputs_read_at_the_read] PASSED [ 69%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_break_the_gate[no_carry_at_commit] PASSED [ 71%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_break_the_gate[read_skips_the_replay] PASSED [ 73%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_break_the_gate[record_dropped_at_commit] PASSED [ 75%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_break_the_gate[record_dropped_at_revert] PASSED [ 77%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_break_the_gate[replay_writes_state] PASSED [ 79%]
+test_wp279_sanisand_lazy_dual_cpp.py::test_break_the_gate[stale_cache_after_a_new_integrate] PASSED [ 81%]
+test_ladruno_sanisand_kernel_cpp.py::test_kernel_is_bit_identical_to_vanilla_integrate PASSED [ 83%]
+test_ladruno_sanisand_kernel_cpp.py::test_dual_value_path_is_bit_identical PASSED [ 84%]
+test_ladruno_sanisand_kernel_cpp.py::test_paths_are_exercised PASSED     [ 86%]
+test_ladruno_sanisand_kernel_cpp.py::test_kmax_matches_the_vanilla_fmax_spelling PASSED [ 88%]
+test_ladruno_sanisand_kernel_cpp.py::test_dual_tangent_matches_fd_of_the_executed_map PASSED [ 90%]
+test_ladruno_sanisand_kernel_cpp.py::test_break_the_gate_symmetrized_and_tantype2_fail PASSED [ 92%]
+test_ladruno_sanisand_kernel_cpp.py::test_report_per_state_class 
+FD rows 2421: smooth (gated at TOL_FD) 1301, 6 columns but FD noise > 1e-06 (gated loosely: dual <= 3 noise + 1e-7) 569, fewer than 6 direction-safe columns (not checked) 551
+
+class        n   dual-vs-FD(max)  TanType2-vs-FD(median, max)  frozen-dT(median)  IFT-root(max)
+elastic       200  6.83e-10        2.00e-10  6.83e-10      2.00e-10      6.83e-10
+lowp           91  1.27e-06        2.90e+00  1.07e+02      5.48e-04      4.84e-04
+multisub      798  1.29e-07        2.62e+00  1.96e+02      9.12e-03      1.29e-07
+plastic        99  7.13e-08        1.89e+00  3.16e+00      1.19e-09      7.13e-08
+reversal       53  2.76e-08        1.03e+00  8.29e+00      1.48e-09      3.73e-05
+transition     49  8.10e-08        1.34e+00  2.13e+00      1.98e-09      8.10e-08
+unloadReload   11  4.61e-09        1.05e+00  2.36e+00      3.60e-03      3.59e-07
+PASSED  [ 94%]
+test_ladruno_sanisand_kernel_cpp.py::test_cppm_residual_is_bit_identical_to_newtonres PASSED [ 96%]
+test_ladruno_sanisand_kernel_cpp.py::test_cppm_ift_tangent_matches_fd_of_the_return PASSED [ 98%]
+test_ladruno_sanisand_kernel_cpp.py::test_cppm_report 
+case              n   IFT-vs-FD(med, max)   TanType2-vs-FD(med, max)   NewtonSol step err(med, max)  local iters(max)
+cppm_triax         129  5.64e-04 4.44e-03      5.11e-04 3.93e-03          1.31e-15 6.50e-13          5
+cppm_triax_tight   114  7.23e-09 2.20e-07      1.30e-04 1.50e-04          1.28e-15 2.04e-12          6
+cppm_rand_tight    138  2.57e-08 1.53e-06      1.33e-02 4.69e-02          1.39e-01 3.11e-01          11
+cppm_cyc_tight     136  1.01e-07 8.23e-06      4.94e-02 9.99e-02          2.13e-02 3.61e-02          17
+PASSED             [100%]
+
+======================= 53 passed in 267.27s (0:04:27) ========================

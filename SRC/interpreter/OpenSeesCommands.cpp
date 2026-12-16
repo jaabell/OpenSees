@@ -109,6 +109,7 @@ UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 #include <LadrunoDynamicRelaxation.h> // Ladruno: rung-5 DR settling/micro-burst query command
 #include <LadrunoSolverQuery.h>       // Ladruno (#729): shared ladrunoArcLength/ladrunoDR dispatch
 #include <LadrunoSymmetryGuardQuery.h>   // Ladruno WP-221: shared ladrunoSymmetryGuard
+#include <LadrunoActivation.h>          // Ladruno WP-296: shared ladrunoActivate
 #include <LadrunoStaggeredDriver.h>   // Ladruno (ADR-73 P2): iterated fixed-stress overlay driver
 #include <classTags.h>               // Ladruno: INTEGRATOR_TAGS_LadrunoArcLength guard
 #include <PFEMSolver.h>
@@ -3687,6 +3688,18 @@ int OPS_LadrunoSymmetryGuard()
     return Ladruno::symmetryGuardCommand(cmds->getSOE(), cmds->getEigenSOE());
 }
 
+// Ladruno WP-296 (ADR-296): element activation that keeps the sparsity; the
+// command is shared with classic Tcl (SRC/domain/domain/LadrunoActivation.h).
+int OPS_LadrunoActivate()
+{
+    if (cmds == 0) return 0;
+    int result = 0;
+    if (Ladruno::activateCommand(cmds->getDomain(), result) < 0)
+        return -1;
+    int one = 1;
+    return OPS_SetIntOutput(&one, &result, true);
+}
+
 
 int OPS_Database()
 {
@@ -5020,6 +5033,7 @@ void* OPS_PARDISOGenLinSolver() {
                           // PARDISO's fill/memory/flop counters after every
                           // numeric factorization (see setStats() in the header)
     int krylovDigits = 0; // Ladruno ADR-75 P1e: -krylov <L>, 0 = direct only
+    int refineSteps = 2;  // Ladruno WP-260a: -refine <k> (iparm[7], default 2)
     int cnrBranch = -1;   // Ladruno WP-132: -deterministic / -cbwr <BRANCH>
     int cnrKeepEnv = 0;   // Ladruno WP-132: bare -deterministic keeps MKL_CBWR
     int strictSym = 0;    // Ladruno WP-221: -strictSymmetry
@@ -5083,6 +5097,18 @@ void* OPS_PARDISOGenLinSolver() {
                 krylovDigits = 0;
                 continue;
             }
+        } else if (strcmp(opt, "-refine") == 0) {
+            // Ladruno WP-260a: max iterative-refinement steps (iparm[7], default 2).
+            // Fail closed (WP-172 turns null factory return into an error, matching
+            // OPS_MumpsSolver -refine). Note: -refine 0 keeps a 2-step guard on
+            // perturbed pivots (iparm[13] > 0) but does NOT cover ill-conditioned
+            // matrices without perturbed pivots (trades solve accuracy for time).
+            if (OPS_GetNumRemainingInputArgs() < 1 ||
+                OPS_GetIntInput(&num, &refineSteps) < 0 ||
+                refineSteps < 0) {
+                opserr << "WARNING system Pardiso - -refine needs an integer >= 0\n";
+                return 0;
+            }
         } else if (strcmp(opt, "-deterministic") == 0) {
             // Ladruno WP-132 (TIMs F22): MKL CNR on the AUTO branch; a branch
             // the MKL_CBWR environment variable already fixed is kept. Bare
@@ -5129,6 +5155,7 @@ void* OPS_PARDISOGenLinSolver() {
     PARDISOGenLinSolver *theSolver = new PARDISOGenLinSolver();
     theSolver->setStats(statsFlag);
     theSolver->setKrylov(krylovDigits);   // Ladruno ADR-75 P1e
+    theSolver->setRefine(refineSteps);    // Ladruno WP-260a
     // Ladruno WP-132: a refused CNR mode has already warned (with the
     // MKL_CBWR relaunch fix); degrade rather than return 0 — the solver still
     // runs, and its first-solve notice repeats "CNR NOT ACTIVE" in the log.

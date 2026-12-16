@@ -50,6 +50,19 @@ class PARDISOGenLinSolver : public LinearSOESolver
     // L/U across a tangent that HAS changed, i.e. it pays under full Newton.
     void setKrylov(int digits);
 
+    // Ladruno WP-260a: `system Pardiso -refine <k>` — maximum steps of
+    // iterative refinement (iparm(8) / iparm[7]). Default is 2 (unchanged from
+    // stock; byte-identical when omitted). Setting -refine 0 skips refinement
+    // when no pivots were perturbed (iparm[13] == 0) for ~3-4x faster
+    // triangular solves under factor reuse, while forcing 2 steps if
+    // iparm[13] > 0 (perturbed pivots). IMPORTANT (R14-1): the perturbed-pivot
+    // guard does NOT cover an ill-conditioned matrix without perturbed pivots
+    // (iparm[13] == 0, e.g. 3C); -refine 0 trades linear-solve accuracy for
+    // triangular-solve time and relies on the outer Newton test to absorb it.
+    // The perturbed-pivot guard applies to the direct solve path (phase 33)
+    // only, not to the `-krylov` phase-23 CGS path.
+    void setRefine(int steps);
+
     // Ladruno WP-132 (TIMs F22): `system Pardiso -deterministic` /
     // `-cbwr <BRANCH>` — MKL Conditional Numerical Reproducibility for the
     // implicit static path. `branch` is an MKL_CBWR_* code (see
@@ -102,6 +115,7 @@ class PARDISOGenLinSolver : public LinearSOESolver
 	                       // to "once per pattern" (a Newton run refactorizes
 	                       // the SAME pattern repeatedly and TIMs PM-01 D26
 	                       // wants every one of those logged).
+	  int   maxRefinementSteps; // Ladruno WP-260a: iparm[7] (-refine <k>, default 2)
 
 	  // ---- Ladruno ADR-75 P1e: factorization-preconditioned CGS ------------
 	  int   krylovL;       // -krylov <digits>; 0 = off (eps_CGS = 10^-krylovL)

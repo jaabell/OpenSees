@@ -35,15 +35,26 @@
 #include<Matrix.h>
 #include<Vector.h>
 #include<ID.h>
+#include<atomic>
+
+namespace {
+// Ladruno WP-260f2 (R7-1): process-wide monotonic counter for patternGeneration_.
+// Starts at 1 (0 = never sized), so a new LinearSOE allocated at a freed address
+// can never produce a generation matching an earlier plan key.
+std::atomic<uint64_t> g_ladrunoPatternGen{1};
+std::atomic<void (*)(const LinearSOE *)> g_ladrunoDestroyHook{nullptr};
+}
 
 LinearSOE::LinearSOE(LinearSOESolver &theLinearSOESolver, int classtag)
-    :MovableObject(classtag), theModel(0), theSolver(&theLinearSOESolver)
+    :MovableObject(classtag), theModel(0), theSolver(&theLinearSOESolver),
+     patternGeneration_(0)
 {
 
 }
 
 LinearSOE::LinearSOE(int classtag)
-:MovableObject(classtag), theModel(0), theSolver(0)
+:MovableObject(classtag), theModel(0), theSolver(0),
+ patternGeneration_(0)
 {
 
 }
@@ -51,8 +62,38 @@ LinearSOE::LinearSOE(int classtag)
 
 LinearSOE::~LinearSOE()
 {
+  void (*hook)(const LinearSOE *) = g_ladrunoDestroyHook.load(std::memory_order_acquire);
+  if (hook != nullptr)
+    hook(this);
   if (theSolver != 0)
     delete theSolver;
+}
+
+void
+LinearSOE::registerDestroyHook(void (*hook)(const LinearSOE *))
+{
+  g_ladrunoDestroyHook.store(hook, std::memory_order_release);
+}
+
+int
+LinearSOE::setSize(Graph &theGraph)
+{
+  int res = this->doSetSize(theGraph);
+  if (res >= 0)
+    patternGeneration_ = g_ladrunoPatternGen.fetch_add(1, std::memory_order_relaxed);
+  return res;
+}
+
+int
+LinearSOE::doSetSize(Graph &)
+{
+  return -1;
+}
+
+int
+LinearSOE::addAMapped(const double *, int, const int32_t *, double)
+{
+  return -1;
 }
 
 int 

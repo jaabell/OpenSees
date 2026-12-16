@@ -1233,6 +1233,50 @@ int OPS_domainChange()
     return 0;
 }
 
+int OPS_LadrunoActivateElements()
+{
+    Domain* theDomain = OPS_GetDomain();
+    if (theDomain == 0) return -1;
+    const int n = OPS_GetNumRemainingInputArgs();
+    if (n < 1) {
+        opserr << "WARNING activateElements -- expected at least 1 element tag\n";
+        return -1;
+    }
+    ID ids(0, n);
+    int one = 1;
+    for (int i = 0; i < n; ++i) {
+        int tag = 0;
+        if (OPS_GetIntInput(&one, &tag) < 0) {
+            opserr << "WARNING activateElements -- invalid integer element tag\n";
+            return -1;
+        }
+        ids.insert(tag);
+    }
+    return theDomain->activateElements(ids);
+}
+
+int OPS_LadrunoDeactivateElements()
+{
+    Domain* theDomain = OPS_GetDomain();
+    if (theDomain == 0) return -1;
+    const int n = OPS_GetNumRemainingInputArgs();
+    if (n < 1) {
+        opserr << "WARNING deactivateElements -- expected at least 1 element tag\n";
+        return -1;
+    }
+    ID ids(0, n);
+    int one = 1;
+    for (int i = 0; i < n; ++i) {
+        int tag = 0;
+        if (OPS_GetIntInput(&one, &tag) < 0) {
+            opserr << "WARNING deactivateElements -- invalid integer element tag\n";
+            return -1;
+        }
+        ids.insert(tag);
+    }
+    return theDomain->deactivateElements(ids);
+}
+
 int OPS_record()
 {
     Domain* theDomain = OPS_GetDomain();

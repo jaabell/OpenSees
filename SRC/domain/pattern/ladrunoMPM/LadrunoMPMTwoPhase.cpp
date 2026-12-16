@@ -1147,6 +1147,9 @@ LadrunoMPMPattern::routeSAdmission(void) const
       return "`mpm wall` is refused with a two-phase body, a plate or a traction in route S (interface"
              " §7a Q4: a conditional wall has no fixed M^-1)";
   }
+  if (!eng.contact.empty())             // WP-232m (tests/mpm_contact_interface.md §2.3)
+    return "`mpm contact` is refused with a two-phase body, a plate, pfix or a traction in route S"
+           " (the u-p step carries one velocity field)";
   if (eng.par.antiLocking)
     return "`mpm antiLocking fbar` is refused with a two-phase body, a plate or a traction (no tested"
            " composition with the u-p coupling; interface P7 (5))";

@@ -1,0 +1,26 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.0.3, pluggy-1.6.0 -- C:\Users\nmora\AppData\Local\Python\pythoncore-3.12-64\python.exe
+rootdir: C:\Users\nmora\Documents\Github\OpenSees_ladruno\.claude\worktrees\wp260f\tests
+configfile: pytest.ini
+collecting ... collected 18 items
+
+tests\test_wp260f_element_threads.py::test_threaded_equal_serial[brick_bbar] PASSED [  5%]
+tests\test_wp260f_element_threads.py::test_threaded_equal_serial[brick_eas] PASSED [ 11%]
+tests\test_wp260f_element_threads.py::test_threaded_equal_serial[brick_sas] PASSED [ 16%]
+tests\test_wp260f_element_threads.py::test_threaded_equal_serial[brick_ssp] PASSED [ 22%]
+tests\test_wp260f_element_threads.py::test_threaded_equal_serial[brick_std] PASSED [ 27%]
+tests\test_wp260f_element_threads.py::test_threaded_equal_serial[brick_uri] PASSED [ 33%]
+tests\test_wp260f_element_threads.py::test_threaded_equal_serial[brick_urik] PASSED [ 38%]
+tests\test_wp260f_element_threads.py::test_threaded_equal_serial[brick_urip] PASSED [ 44%]
+tests\test_wp260f_element_threads.py::test_threaded_equal_serial[corot] PASSED [ 50%]
+tests\test_wp260f_element_threads.py::test_threaded_equal_serial[crush] PASSED [ 55%]
+tests\test_wp260f_element_threads.py::test_threaded_equal_serial[d1a] PASSED [ 61%]
+tests\test_wp260f_element_threads.py::test_threaded_equal_serial[d1b] PASSED [ 66%]
+tests\test_wp260f_element_threads.py::test_threaded_equal_serial[d3c] PASSED [ 72%]
+tests\test_wp260f_element_threads.py::test_threaded_equal_serial[d4] PASSED [ 77%]
+tests\test_wp260f_element_threads.py::test_threaded_equal_serial[d4_3d] PASSED [ 83%]
+tests\test_wp260f_element_threads.py::test_threaded_equal_serial[d4dp] PASSED [ 88%]
+tests\test_wp260f_element_threads.py::test_threaded_equal_serial[d4fail] PASSED [ 94%]
+tests\test_wp260f_element_threads.py::test_threaded_equal_serial[d5] PASSED [100%]
+
+============================= 18 passed in 53.75s =============================

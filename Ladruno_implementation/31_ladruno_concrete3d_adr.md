@@ -302,6 +302,8 @@ CDPM2's published `Aₕ/Bₕ/Cₕ/Dₕ` (calibrated from peak strains — recali
   `σ_eff,implicit` regardless of which tier degraded the reported nominal stress. Regression:
   rigid-rotation + softening under `-geom finite` with forced demotes, assert objectivity AND
   committed `bᵉ` matches the all-Tier-1 trajectory to O(Δt).
+  *Implemented by WP-289 (#1257): `NDMaterial::getElasticStrainStress` (LadrunoConcrete3D: the committed effective
+  stress), read by `LogStrainNDMaterial::commitState` after the inner commit. Until then LogStrain recovered `Cᵉ:τ`.*
 - **[BLOCKING/MAJOR] The automatic implicit↔IMPL-EX hybrid is DESCOPED from v1.** It is the
   single biggest robustness risk (chattering, energy jumps at the switch, per-GP tier
   divergence) and has no gate. **v1 ships the three tiers as user-selected modes** — Tier-1
@@ -741,7 +743,13 @@ ADR-94's pin and unchanged.
 the IMPL-EX pair (return map plus the P2 damage update) runs at TRIAL time inside `returnMap`; the explicit extrapolated stress and the
 degraded-elastic secant are what the trial reports, and the implicit result is what is stored for the next extrapolation. A trial therefore
 refuses whenever the implicit solve fails, and `refuse` gives it no chain. `-implexControl` is not an option of this material (the parser
-rejects it). A trial-versus-commit rule for sub-incrementation would require moving the implicit solve into `commitState`.
+rejects it). A trial-versus-commit rule for sub-incrementation would require moving the implicit solve into `commitState`. *Proposed redesign (2026-12): ADR-288 (`288_ladruno_concrete3d_implex_commit_adr.md`) runs the companion once at commit and replaces a failed one by an explicit commit, never a refusal.*
+
+**Superseded by WP-289 (ADR-288, 2026-12).** The paragraph above describes the code before WP-289. Since WP-289 the companion runs
+once per step in `commitState`, at the strain and dt the last trial recorded; the trial reports the explicit stress and secant and runs
+no return map. A companion that fails at commit commits the extrapolated state (the explicit commit, getResponse `implexFallbacks`,
+error estimate +inf), never a refusal. `-implexControl tol tmin` now exists: it keeps the trial-time companion and refuses the trial on
+ASDConcrete3D's error rule. Wherever the companion converges the two paths commit bit-identical states.
 
 **`LadrunoProbeCommitScope`** (`LadrunoMaterialStatus.h`): throwaway material copies (the hourglass-shadow probes of `LadrunoBrick` and
 `LadrunoQuad`) are committed inside a scope during which `ladrunoNoteCommitRefusal()` is a no-op, so a refusal in a probe cannot fail the

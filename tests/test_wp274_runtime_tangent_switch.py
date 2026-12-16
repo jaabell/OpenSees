@@ -170,8 +170,10 @@ def _rc_build(exact, ready=None):
     _patch_solver(1.0e-7, _RC_N)
 
 
+# WP-282 (G03): -ocrPath radial keeps the pre-G03 initial state bit for bit; the deck is tuned for
+# regimes 4 (OCR 2) / 1 (OCR 8) and a corner at step 21, which the K0nc default moves to cap-only.
 _HS = ("LadrunoHS", 1, 37000.0, 29600.0, 90000.0, 0.5, 5.0, 38.0, 10.0,
-       "-K0nc", 0.38, "-OCR", 2.0, "-sig03", 120.0, 60.0, 60.0)
+       "-K0nc", 0.38, "-OCR", 2.0, "-sig03", 120.0, 60.0, 60.0, "-ocrPath", "radial")
 _HS_G = np.array([[-0.0045, 0.0025, -0.0010], [0.0010, -0.0010, 0.0015], [-0.0005, 0.0010, -0.0015]])
 _HS_N = 12
 
@@ -609,6 +611,9 @@ def test_db_sanisand_runtime_dual_tangent():
         assert list(ops.eleResponse(1, "material", 1, "tangentMode")) == [0.0, 0.0]   # built off
         ops.setParameter("-val", 1, "-ele", 1, "dualTangent")
         assert ops.analyze(1) == 0                      # plastic step 6, ON: a dual tangent exists
+        # WP-279/280: slots 6/7 describe a COMPUTED dual and read 0 while one is owed (slot 16 = 1);
+        # lazy is the default since WP-280, so a reader (`dualTangent`) computes it first.
+        ops.eleResponse(1, "material", 1, "dualTangent")
         st = list(ops.eleResponse(1, "material", 1, "dualTangentStats"))
         assert st[0] == 1.0 and st[6] == 1.0, f"no valid dual tangent at the saved state: {st}"
         dual = list(ops.eleResponse(1, "material", 1, "dualTangent"))
