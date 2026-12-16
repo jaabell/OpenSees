@@ -293,9 +293,10 @@ of it) and within 25 % above that. This is a diagnostic, not a grade. φ moves t
 way: 4.88, 4.33 and 3.11 at φ 25°, 30° and 35°, at a = 2.
 
 Under pure FLIP, the particles on the no-slip base keep the velocity they arrived with, so the
-deposit's KE never reaches zero (#1340). The a = 2, h R₀/16 leg died with exit 132 (illegal
-instruction) after 42 min, with no hardware event in the System log. It gets one re-run, and an
-issue only if it repeats.
+deposit's KE never reaches zero (#1340). At a = 2, halving h to R₀/16 cuts the gain from +14.0 % to +8.9 %
+and the runout from 4.33 to 3.85, so part of the dilation is resolution. The first attempt at that
+leg died with exit 132 (illegal instruction) and no hardware event. Its one re-run completed, so it
+is not filed.
 
 **V2 — onset hit; runout not run.** The registered case is β 45°, D 1.5, c_u 50 kPa, γ 20 kN/m³,
 H 10 m:
