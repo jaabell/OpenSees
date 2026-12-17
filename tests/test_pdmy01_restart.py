@@ -41,7 +41,7 @@ def build():
             ops.node(8 * e + i, *map(float, x))
         ops.element("stdBrick", e + 1, *range(8 * e + 1, 8 * e + 9), nmat - e)
     times = [0., 1., 2., 3., 4., 5., 6.]
-    ev = [0., -3.0e-4, -3.5e-4, -2.5e-4, -4.0e-4, -3.0e-4, -5.0e-4]
+    ev = [0., -3.0e-4, -3.5e-4, -2.5e-4, -1.0e-3, -3.0e-4, -2.0e-3]
     gx = [0., 0., 4.0e-3, -4.0e-3, 5.0e-3, -5.0e-3, 5.0e-3]
     tag = 0
     for k, x in enumerate(XYZ, 1):
