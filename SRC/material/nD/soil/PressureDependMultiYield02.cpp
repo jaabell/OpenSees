@@ -33,6 +33,10 @@
 // expressions as setSubStrainRate(), so smaller increments are unaffected.
 static const double maxNumSubIncre = 1.0e5;
 
+// size of the second vector of sendSelf(). A database keys records on (tag, size),
+// so it must differ from the size of the first one (77 + 8 per surface).
+static const int numExtraState = 10;
+
 static bool
 tooManySubIncre(const SoilTensor &rate)
 {
@@ -1300,9 +1304,23 @@ int PressureDependMultiYield02::sendSelf(int commitTag, Channel &theChannel)
     data(k+7) = workV6(5);
   }
 
+  // data(70 + 8*numOfSurfaces) on were never used (0): 1 = a second vector follows
+  data(70+numOfSurfaces*8) = 1.;
+
   res += theChannel.sendVector(this->getDbTag(), commitTag, data);
   if (res < 0) {
     opserr << "PressureDependMultiYield02::sendSelf -- could not send Vector\n";
+    return res;
+  }
+
+  static Vector data2(numExtraState);
+  data2(0) = maxPress;
+  data2(1) = damage;
+  for(i = 0; i < 6; i++) data2(i+2) = PivotStrainRateCommitted[i];
+
+  res += theChannel.sendVector(this->getDbTag(), commitTag, data2);
+  if (res < 0) {
+    opserr << "PressureDependMultiYield02::sendSelf -- could not send second Vector\n";
     return res;
   }
 
@@ -1337,6 +1355,21 @@ int PressureDependMultiYield02::recvSelf(int commitTag, Channel &theChannel,
     opserr << "PressureDependMultiYield02::recvSelf -- could not recv Vector\n";
     return res;
   }
+
+  // not there in databases written before this vector was added
+  static Vector data2(numExtraState);
+  data2.Zero();
+  if (data(70+numOfSurfaces*8) == 1.) {
+    res += theChannel.recvVector(this->getDbTag(), commitTag, data2);
+    if (res < 0) {
+      opserr << "PressureDependMultiYield02::recvSelf -- could not recv second Vector\n";
+      return res;
+    }
+  }
+  maxPress = data2(0);
+  damage = data2(1);
+  for(i = 0; i < 6; i++) PivotStrainRateCommitted[i] = data2(i+2);
+  PivotStrainRate = PivotStrainRateCommitted;
 
   double rho = data(0);
   double einit = data(1);
