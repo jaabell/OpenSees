@@ -49,7 +49,7 @@
 // constructor:
 SecStifDamping::SecStifDamping(int tag, double b, double t1, double t2, TimeSeries *f):
 Damping(tag, DMP_TAG_SecStifDamping),
-beta(b), ta(t1), td(t2), fac(f), qd(0), q0(0), q0C(0)
+nComp(0), beta(b), ta(t1), td(t2), fac(f), qd(0), q0(0), q0C(0), stateReceived(false)
 {
   if (beta <= 0.0) opserr << "SecStifDamping::SecStifDamping:  Invalid damping factor\n";
 }
@@ -59,7 +59,7 @@ beta(b), ta(t1), td(t2), fac(f), qd(0), q0(0), q0C(0)
 // invoked by a FEM_ObjectBroker, recvSelf() needs to be invoked on this object.
 SecStifDamping::SecStifDamping():
 Damping(0, DMP_TAG_SecStifDamping),
-beta(0.0), ta(0.0), td(0.0), fac(0), qd(0), q0(0), q0C(0)
+nComp(0), beta(0.0), ta(0.0), td(0.0), fac(0), qd(0), q0(0), q0C(0), stateReceived(false)
 {
     
 }
@@ -100,15 +100,37 @@ SecStifDamping::revertToStart(void)
 }
 
 
-int 
-SecStifDamping::setDomain(Domain *domain, int nComp)
-{       
-  theDomain = domain;
-  
-  qd = new Vector(nComp);
+// the state vectors, zero
+void
+SecStifDamping::allocateState(int nC)
+{
+  if (q0) delete q0;
+  if (q0C) delete q0C;
+  if (qd) delete qd;
+  q0 = q0C = qd = 0;
+  nComp = nC;
+  if (nComp <= 0) return;
+
   q0 = new Vector(nComp);
   q0C = new Vector(nComp);
-    
+  qd = new Vector(nComp);
+}
+
+
+int 
+SecStifDamping::setDomain(Domain *domain, int nC)
+{
+  theDomain = domain;
+
+  // keep the state that recvSelf() has just restored
+  if (stateReceived && nC == nComp)
+  {
+    stateReceived = false;
+    return 0;
+  }
+
+  stateReceived = false;
+  allocateState(nC);
   return 0;
 }
 
@@ -172,8 +194,7 @@ int
 SecStifDamping::sendSelf(int cTag, Channel &theChannel)
 {
   int dbTag = this->getDbTag();
-  static ID idData(2);
-  static Vector data(4);
+  static ID idData(3);
 
   if (fac)
   {
@@ -188,17 +209,28 @@ SecStifDamping::sendSelf(int cTag, Channel &theChannel)
   }
   else
     idData(0) = -1;
+  idData(2) = nComp;
 
+  // everything in one vector: a database keys records on (dbTag, size), so two
+  // vectors of the same size would overwrite each other
+  Vector data(4 + nComp);
   data(0) = this->getTag();
   data(1) = beta;
   data(2) = ta;
   data(3) = td;
 
+  int loc = 4;
+  // committed state
+  for (int j = 0; j < nComp; ++j)
+  {
+    data(loc++) = (*q0C)(j);
+  }
+
   int res = theChannel.sendID(dbTag, cTag, idData);
   res += theChannel.sendVector(dbTag, cTag, data);
   if (res < 0)
   {
-    opserr << " UniformDamping::sendSelf() - data could not be sent\n" ;
+    opserr << " SecStifDamping::sendSelf() - data could not be sent\n" ;
     return -1;
   }
 
@@ -207,7 +239,7 @@ SecStifDamping::sendSelf(int cTag, Channel &theChannel)
     res = fac->sendSelf(cTag, theChannel);
     if (res < 0)
     {
-      opserr << " UniformDamping::sendSelf() - failed to send factor series\n";
+      opserr << " SecStifDamping::sendSelf() - failed to send factor series\n";
       return res;
     }
   }
@@ -220,12 +252,19 @@ int
 SecStifDamping::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 {
   int dbTag = this->getDbTag();
-  static ID idData(2);
-  static Vector data(4);
+  static ID idData(3);
 
-  int res = theChannel.recvID(dbTag, cTag, idData);
-  res += theChannel.recvVector(dbTag, cTag, data);
-  if (res < 0) {opserr << " UniformDamping::recvSelf() - data could not be received\n" ;
+  if (theChannel.recvID(dbTag, cTag, idData) < 0)
+  {
+    opserr << " SecStifDamping::recvSelf() - data could not be received\n" ;
+    return -1;
+  }
+  int nC = idData(2);
+
+  Vector data(4 + nC);
+  if (theChannel.recvVector(dbTag, cTag, data) < 0)
+  {
+    opserr << " SecStifDamping::recvSelf() - data could not be received\n" ;
     return -1;
   }
 
@@ -240,15 +279,15 @@ SecStifDamping::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBro
       fac = theBroker.getNewTimeSeries(seriesClassTag);
       if (fac == 0)
       {
-        opserr << "GroundMotion::recvSelf - could not create a Series object\n";
+        opserr << "SecStifDamping::recvSelf - could not create a Series object\n";
         return -2;
       }
     }
     fac->setDbTag(seriesDbTag);
-    res = fac->recvSelf(cTag, theChannel, theBroker);
+    int res = fac->recvSelf(cTag, theChannel, theBroker);
     if (res < 0)
     {
-      opserr << "UniformDamping::recvSelf() - factor series could not be received\n";
+      opserr << "SecStifDamping::recvSelf() - factor series could not be received\n";
       return res;
     }
   }
@@ -258,7 +297,18 @@ SecStifDamping::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBro
   ta = data(2);
   td = data(3);
 
+  int loc = 4;
+
   if (beta <= 0.0) opserr << "SecStifDamping::recvSelf:  Invalid damping factor\n";
+
+  // committed state; an element that has no domain yet calls setDomain() after this
+  allocateState(nC);
+  for (int j = 0; j < nComp; ++j)
+  {
+    (*q0C)(j) = data(loc++);
+  }
+  stateReceived = nComp > 0;
+  if (nComp > 0) this->revertToLastCommit();
 
   return 0;
 }

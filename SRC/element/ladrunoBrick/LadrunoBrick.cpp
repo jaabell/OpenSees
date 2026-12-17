@@ -3679,18 +3679,22 @@ int  LadrunoBrick::sendSelf(int commitTag, Channel &theChannel)
   for (int i = 0; i < 8; i++)
     idData(16 + i) = connectedExternalNodes(i);
 
+  static ID dampingDbTags(8);
   idData(26) = 0;
   idData(27) = 0;
   if (theDamping[0]) {
     idData(26) = theDamping[0]->getClassTag();
-    int dbTag = theDamping[0]->getDbTag();
-    if (dbTag == 0) {
-      dbTag = theChannel.getDbTag();
-      if (dbTag != 0)
-        for (int i = 0; i < 8; i++)
-          theDamping[i]->setDbTag(dbTag);
+    // one database tag per Gauss point: with a shared one each point overwrites
+    // the state of the previous point
+    for (int i = 0; i < 8; i++) {
+      int dbTag = theDamping[i]->getDbTag();
+      if (dbTag == 0) {
+        dbTag = theChannel.getDbTag();
+        if (dbTag != 0) theDamping[i]->setDbTag(dbTag);
+      }
+      dampingDbTags(i) = dbTag;
     }
-    idData(27) = dbTag;
+    idData(27) = dampingDbTags(0);
   }
 
   // formulation + massType + hourglass type + geometry method packed into one
@@ -3763,6 +3767,11 @@ int  LadrunoBrick::sendSelf(int commitTag, Channel &theChannel)
   }
 
   if (theDamping[0]) {
+    // extra ID only with -damp, so the other streams stay the same
+    if (theChannel.sendID(dataTag, commitTag, dampingDbTags) < 0) {
+      opserr << "LadrunoBrick::sendSelf -- could not send the Damping database tags\n";
+      return -1;
+    }
     for (int i = 0; i < 8; i++) {
       res += theDamping[i]->sendSelf(commitTag, theChannel);
       if (res < 0) {
@@ -3909,6 +3918,11 @@ int  LadrunoBrick::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker
 
   int dmpTag = (int)idData(26);
   if (dmpTag) {
+    static ID dampingDbTags(8);
+    if (theChannel.recvID(dataTag, commitTag, dampingDbTags) < 0) {
+      opserr << "LadrunoBrick::recvSelf -- could not receive the Damping database tags\n";
+      return -1;
+    }
     for (int i = 0; i < 8; i++) {
       if (theDamping[i] == 0 || theDamping[i]->getClassTag() != dmpTag) {
         if (theDamping[i]) delete theDamping[i];
@@ -3918,7 +3932,7 @@ int  LadrunoBrick::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker
           return -1;
         }
       }
-      theDamping[i]->setDbTag((int)idData(27));
+      theDamping[i]->setDbTag(dampingDbTags(i));
       res += theDamping[i]->recvSelf(commitTag, theChannel, theBroker);
       if (res < 0) {
         opserr << "LadrunoBrick::recvSelf -- could not receive Damping\n";

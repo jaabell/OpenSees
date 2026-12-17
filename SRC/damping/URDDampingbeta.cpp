@@ -57,7 +57,7 @@ URDDampingbeta::URDDampingbeta(int tag, int nfreq, Vector *tmpomegac, Vector *tm
 Damping(tag, DMP_TAG_URDDampingbeta),
 nComp(0), nFilter(nfreq),
 ta(t1), td(t2), fac(f),
-qL(0), qLC(0), qd(0), qdC(0), q0(0), q0C(0)
+qL(0), qLC(0), qd(0), qdC(0), q0(0), q0C(0), stateReceived(false)
 {
   beta = new Vector(*tmpbeta);
   omegac = new Vector(*tmpomegac);
@@ -71,7 +71,7 @@ URDDampingbeta::URDDampingbeta():
 Damping(0, DMP_TAG_URDDampingbeta),
 nComp(0), nFilter(0),
 beta(0), omegac(0), ta(0.0), td(0.0), fac(0),
-qL(0), qLC(0), qd(0), qdC(0), q0(0), q0C(0)
+qL(0), qLC(0), qd(0), qdC(0), q0(0), q0C(0), stateReceived(false)
 {
 
 }
@@ -130,19 +130,44 @@ URDDampingbeta::revertToStart(void)
 }
 
 
+// the state vectors, zero
+void
+URDDampingbeta::allocateState(int nC)
+{
+  if (q0) delete q0;
+  if (q0C) delete q0C;
+  if (qd) delete qd;
+  if (qdC) delete qdC;
+  if (qL) delete qL;
+  if (qLC) delete qLC;
+  q0 = q0C = qd = qdC = 0;
+  qL = qLC = 0;
+  nComp = nC;
+  if (nComp <= 0) return;
+
+  q0 = new Vector(nComp);
+  q0C = new Vector(nComp);
+  qd = new Vector(nComp);
+  qdC = new Vector(nComp);
+  qL = new Matrix(nComp, nFilter);
+  qLC = new Matrix(nComp, nFilter);
+}
+
+
 int 
 URDDampingbeta::setDomain(Domain *domain, int nC)
 {
   theDomain = domain;
-  nComp = nC;
-  
-  qd = new Vector(nComp);
-  qdC = new Vector(nComp);
-  q0 = new Vector(nComp);
-  q0C = new Vector(nComp);
-  qL = new Matrix(nComp, nFilter);
-  qLC = new Matrix(nComp, nFilter);
-  
+
+  // keep the state that recvSelf() has just restored
+  if (stateReceived && nC == nComp)
+  {
+    stateReceived = false;
+    return 0;
+  }
+
+  stateReceived = false;
+  allocateState(nC);
   return 0;
 }
 
@@ -234,10 +259,7 @@ int
 URDDampingbeta::sendSelf(int cTag, Channel &theChannel)
 {
   int dbTag = this->getDbTag();
-  static ID idData(2);
-  static Vector data(4);
-  static Vector dataomegac(nFilter);
-  static Vector databeta(nFilter);
+  static ID idData(4);
 
   if (fac)
   {
@@ -252,20 +274,29 @@ URDDampingbeta::sendSelf(int cTag, Channel &theChannel)
   }
   else
     idData(0) = -1;
+  idData(2) = nComp;
+  idData(3) = nFilter;
 
-  
-
+  // everything in one vector: a database keys records on (dbTag, size), so two
+  // vectors of the same size would overwrite each other
+  Vector data(3 + 2 * nFilter + nComp * (2 + nFilter));
   data(0) = this->getTag();
-  data(1) = nFilter;
-  data(2) = ta;
-  data(3) = td;
-  dataomegac = *omegac;
-  databeta = *beta;
+  data(1) = ta;
+  data(2) = td;
+
+  int loc = 3;
+  for (int i = 0; i < nFilter; ++i) data(loc++) = (*omegac)(i);
+  for (int i = 0; i < nFilter; ++i) data(loc++) = (*beta)(i);
+  // committed state
+  for (int j = 0; j < nComp; ++j)
+  {
+    data(loc++) = (*q0C)(j);
+    data(loc++) = (*qdC)(j);
+    for (int i = 0; i < nFilter; ++i) data(loc++) = (*qLC)(j,i);
+  }
 
   int res = theChannel.sendID(dbTag, cTag, idData);
   res += theChannel.sendVector(dbTag, cTag, data);
-  res += theChannel.sendVector(dbTag, cTag, dataomegac);
-  res += theChannel.sendVector(dbTag, cTag, databeta);
   if (res < 0)
   {
     opserr << " URDDampingbeta::sendSelf() - data could not be sent\n" ;
@@ -290,16 +321,20 @@ int
 URDDampingbeta::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 {
   int dbTag = this->getDbTag();
-  static ID idData(2);
-  static Vector data(4);
-  static Vector dataomegac(nFilter);
-  static Vector databeta(nFilter);
+  static ID idData(4);
 
-  int res = theChannel.recvID(dbTag, cTag, idData);
-  res += theChannel.recvVector(dbTag, cTag, data);
-  res += theChannel.recvVector(dbTag, cTag, dataomegac);
-  res += theChannel.recvVector(dbTag, cTag, databeta);
-  if (res < 0) {opserr << " URDDampingbeta::recvSelf() - data could not be received\n" ;
+  if (theChannel.recvID(dbTag, cTag, idData) < 0)
+  {
+    opserr << " URDDampingbeta::recvSelf() - data could not be received\n" ;
+    return -1;
+  }
+  int nC = idData(2);
+  nFilter = idData(3);
+
+  Vector data(3 + 2 * nFilter + nC * (2 + nFilter));
+  if (theChannel.recvVector(dbTag, cTag, data) < 0)
+  {
+    opserr << " URDDampingbeta::recvSelf() - data could not be received\n" ;
     return -1;
   }
 
@@ -314,12 +349,12 @@ URDDampingbeta::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBro
       fac = theBroker.getNewTimeSeries(seriesClassTag);
       if (fac == 0)
       {
-        opserr << "GroundMotion::recvSelf - could not create a Series object\n";
+        opserr << "URDDampingbeta::recvSelf - could not create a Series object\n";
         return -2;
       }
     }
     fac->setDbTag(seriesDbTag);
-    res = fac->recvSelf(cTag, theChannel, theBroker);
+    int res = fac->recvSelf(cTag, theChannel, theBroker);
     if (res < 0)
     {
       opserr << "URDDampingbeta::recvSelf() - factor series could not be received\n";
@@ -328,13 +363,28 @@ URDDampingbeta::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBro
   }
     
   this->setTag((int)data(0));
-  nFilter = data(1);
-  ta = data(2);
-  td = data(3);
-  *omegac = dataomegac;
-  *beta = databeta;
+  ta = data(1);
+  td = data(2);
 
-  Initialize();
+  int loc = 3;
+  if (omegac) delete omegac;
+  omegac = new Vector(nFilter);
+  for (int i = 0; i < nFilter; ++i) (*omegac)(i) = data(loc++);
+  if (beta) delete beta;
+  beta = new Vector(nFilter);
+  for (int i = 0; i < nFilter; ++i) (*beta)(i) = data(loc++);
+
+  // committed state; an element that has no domain yet calls setDomain() after this
+  allocateState(nC);
+  for (int j = 0; j < nComp; ++j)
+  {
+    (*q0C)(j) = data(loc++);
+    (*qdC)(j) = data(loc++);
+    for (int i = 0; i < nFilter; ++i) (*qLC)(j,i) = data(loc++);
+  }
+  stateReceived = nComp > 0;
+  if (nComp > 0) this->revertToLastCommit();
+
   return 0;
 }
 

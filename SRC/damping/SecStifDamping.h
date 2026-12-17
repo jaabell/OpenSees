@@ -71,10 +71,14 @@ public:
   
 private:
   
+  void allocateState(int nC);
+
   // internal data
+  int nComp;
   double beta, ta, td;
   TimeSeries *fac;
   Vector *qd, *q0, *q0C;
+  bool stateReceived; // recvSelf() restored the state, setDomain() must keep it
   Domain *theDomain;
 };
 
