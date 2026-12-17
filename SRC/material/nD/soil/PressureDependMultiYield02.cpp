@@ -236,7 +236,7 @@ PressureDependMultiYield02::PressureDependMultiYield02 (int tag, int nd,
    PPZPivot(), PPZCenter(), PPZPivotCommitted(), PPZCenterCommitted(),
    PivotStrainRate(), PivotStrainRateCommitted(), check(0),
    currentPlasticStrain(), equivalentPlasticStrain(0.0), plasticWork(0.0),
-  trialStressVector(trialStress.data(), 6), stressIsCurrent(false), stressParamVersion(0), numSurfacesMoved(0),
+  trialStressVector(trialStress.data(), 6), stressIsCurrent(false), trialStrainPending(false), stressParamVersion(0), numSurfacesMoved(0),
   closeGap(false), gapStrain(0.), gapStrainCommitted(0.)
 {
   if (nd !=2 && nd !=3) {
@@ -476,7 +476,7 @@ PressureDependMultiYield02::PressureDependMultiYield02 ()
   strainRate(), PPZPivot(), PPZCenter(), PivotStrainRate(), PivotStrainRateCommitted(),
   PPZPivotCommitted(), PPZCenterCommitted(), theSurfaces(0), committedSurfaces(0),
   currentPlasticStrain(), equivalentPlasticStrain(0.0), plasticWork(0.0),
-  trialStressVector(trialStress.data(), 6), stressIsCurrent(false), stressParamVersion(0), numSurfacesMoved(0),
+  trialStressVector(trialStress.data(), 6), stressIsCurrent(false), trialStrainPending(false), stressParamVersion(0), numSurfacesMoved(0),
   closeGap(false), gapStrain(0.), gapStrainCommitted(0.)
 {
   //does nothing
@@ -493,7 +493,7 @@ PressureDependMultiYield02::PressureDependMultiYield02 (const PressureDependMult
   currentPlasticStrain(a.currentPlasticStrain),
   equivalentPlasticStrain(a.equivalentPlasticStrain),
   plasticWork(a.plasticWork),
-  trialStressVector(trialStress.data(), 6), stressIsCurrent(false), stressParamVersion(0),
+  trialStressVector(trialStress.data(), 6), stressIsCurrent(false), trialStrainPending(false), stressParamVersion(0),
   numSurfacesMoved(a.numSurfacesMoved),
   closeGap(a.closeGap), gapStrain(a.gapStrain), gapStrainCommitted(a.gapStrainCommitted)
 {
@@ -602,6 +602,7 @@ int PressureDependMultiYield02::setTrialStrain (const Vector &strain)
   workV6 -= currentStrain.engineering();
   strainRate.setData(workV6, 1);
   stressIsCurrent = false;
+  trialStrainPending = true;
 
   if (loadStagex[matN] == 1 && tooManySubIncre(strainRate)) {
     opserr << "WARNING PressureDependMultiYield02::setTrialStrain - strain increment needs more than "
@@ -641,6 +642,7 @@ int PressureDependMultiYield02::setTrialStrainIncr (const Vector &strain)
 
   strainRate.setData(workV6,1);
   stressIsCurrent = false;
+  trialStrainPending = true;
   if (loadStagex[matN] == 1 && tooManySubIncre(strainRate)) {
     opserr << "WARNING PressureDependMultiYield02::setTrialStrainIncr - strain increment needs more than "
            << maxNumSubIncre << " substeps; increment rejected\n";
@@ -959,6 +961,7 @@ const Vector & PressureDependMultiYield02::getStress (void)
   if (!stressIsCurrent || stressParamVersion != paramVersion) {
     integrateStress();
     stressIsCurrent = true;
+    trialStrainPending = false;
     stressParamVersion = paramVersion;
   }
 
@@ -982,6 +985,11 @@ const Vector & PressureDependMultiYield02::getStrain (void)
 int PressureDependMultiYield02::commitState (void)
 {
   int loadStage = loadStagex[matN];
+
+  // An integrator may commit a trial strain whose stress was never asked for
+  // (CentralDifference, Linear algorithm): integrate it now, or it is lost.
+  if (trialStrainPending) getStress();
+  trialStrainPending = false;
 
   stressIsCurrent = false;
 
