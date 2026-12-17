@@ -1271,12 +1271,12 @@ int ASDAbsorbingBoundary3D::recvSelf(int commitTag, Channel& theChannel, FEM_Obj
         }
     }
     if (has_tsz) {
-        m_tsz = theBroker.getNewTimeSeries(tsy_classtag);
+        m_tsz = theBroker.getNewTimeSeries(tsz_classtag);
         if (m_tsz == nullptr) {
             opserr << "WARNING ASDAbsorbingBoundary3D::recvSelf() - " << this->getTag() << " failed to create TimeSeries (Z)\n";
             return -1;
         }
-        m_tsz->setDbTag(tsy_dbtag);
+        m_tsz->setDbTag(tsz_dbtag);
         if (m_tsz->recvSelf(commitTag, theChannel, theBroker) < 0) {
             opserr << "WARNING ASDAbsorbingBoundary3D::recvSelf() - " << this->getTag() << " failed to recv TimeSeries (Z)\n";
             return -1;
