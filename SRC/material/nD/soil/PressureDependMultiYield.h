@@ -235,7 +235,7 @@ private:
      double getPlasticPotential(const T2Vector & stress, const T2Vector & surfaceNormal);
      void setTrialStress(T2Vector & stress); 
      double getLoadingFunc(const T2Vector & contact, const T2Vector & surfaceNormal,
-			   double plasticPotential,int crossedSurface);
+			   double & plasticPotential,int crossedSurface);
      //return 1 if stress locked; o/w return 0.
      int stressCorrection(int crossedSurface);
      void updateActiveSurface(void);

@@ -2374,7 +2374,7 @@ PressureDependMultiYield::getPPZLimits(int which, const T2Vector & contactStress
 double
 PressureDependMultiYield::getLoadingFunc(const T2Vector & contactStress,
 					 const T2Vector & surfaceNormal,
-					 double plasticPotential,
+					 double & plasticPotential,
 					 int crossedSurface)
 {
     int numOfSurfaces = numOfSurfacesx[matN];
