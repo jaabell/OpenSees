@@ -94,6 +94,9 @@ public:
      double getEquivalentPlasticStrain (void) {return equivalentPlasticStrain;}
      double getPlasticWork (void) {return plasticWork;}
 
+     // Optional memory of the volume opened at zero pressure (see gapStrain)
+     void setCloseGap (bool flag) {closeGap = flag;}
+
      // Accepts the current trial strain values as being on the solution path, and updates
      // all model parameters related to stress/strain states. Return 0 on success.
      int commitState (void);
@@ -234,6 +237,13 @@ private:
 
      // theSurfaces[i] == committedSurfaces[i] for i > numSurfacesMoved
      int numSurfacesMoved;
+
+     // -closeGap: volumetric strain (tr eps) opened at zero pressure. Pressure comes
+     // back only after compression or shear dilation has closed it. It is the strain
+     // that the clamps of the mean stress at zero otherwise discard, so that
+     // tr(eps) = elastic + plastic + gap. Off by default (gap always 0).
+     bool closeGap;
+     double gapStrain, gapStrainCommitted;
 
      void elast2Plast(void);
      // Called by constructor

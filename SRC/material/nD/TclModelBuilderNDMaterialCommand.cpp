@@ -1072,6 +1072,14 @@ TclModelBuilderNDMaterialCommand (ClientData clientData, Tcl_Interp *interp, int
 			"e (=0.6)", "volLimit1 (=0.9)", "volLimit2 (=0.02)",
 			"volLimit3 (=0.7)", "Atmospheric pressure (=101)", "cohesi (=.1)",
 	        "Hv (=0)", "Pv (=1.)" };
+
+	// optional flag after all the numbers
+	bool closeGap = false;
+	if (strcmp(argv[argc-1], "-closeGap") == 0) {
+	    closeGap = true;
+	    argc--;
+	}
+
 	if (argc < (3+numParam)) {
 	    opserr << "WARNING insufficient arguments\n";
 	    printCommand(argc,argv);
@@ -1084,7 +1092,7 @@ TclModelBuilderNDMaterialCommand (ClientData clientData, Tcl_Interp *interp, int
 	    opserr << arg[13] << "? "<< arg[14] << "? "<< arg[15] << "? "<< "\n";
 	    opserr << arg[16] << "? "<< arg[17] << "? "<< arg[18] << "? "<< "\n";
 	    opserr << arg[19] << "? "<< arg[20] << "? "<< arg[21] << "? "<< "\n";
-		opserr << arg[22] << "? "<< arg[23] << "? " << endln;
+		opserr << arg[22] << "? "<< arg[23] << "? <-closeGap>" << endln;
 	    return TCL_ERROR;
 	}
 
@@ -1143,6 +1151,7 @@ TclModelBuilderNDMaterialCommand (ClientData clientData, Tcl_Interp *interp, int
 					  param[18], param[19], param[20], param[21],
 					  param[22], param[23], param[24], param[25]);
 
+	   temp->setCloseGap(closeGap);
 	   theMaterial = temp;
 	   if (gredu != 0) {
 		   delete [] gredu;

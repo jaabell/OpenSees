@@ -33,6 +33,10 @@
 // expressions as setSubStrainRate(), so smaller increments are unaffected.
 static const double maxNumSubIncre = 1.0e5;
 
+// size of the second vector of sendSelf(). A database keys records on (tag, size),
+// so it must differ from the size of the first one (77 + 8 per surface).
+static const int numExtraState = 10;
+
 static bool
 tooManySubIncre(const SoilTensor &rate)
 {
@@ -103,6 +107,19 @@ void* OPS_PressureDependMultiYield02()
     param[numParam+12] = 1.;
 
     int argc = OPS_GetNumRemainingInputArgs() + 2;
+
+    // optional flag after all the numbers
+    bool closeGap = false;
+    int numArgs = argc - 2;
+    for (int i=0; i<numArgs; i++) {
+	const char *opt = OPS_GetString();
+	if (i == numArgs-1 && opt != 0 && strcmp(opt, "-closeGap") == 0) {
+	    closeGap = true;
+	    argc--;
+	}
+    }
+    if (numArgs > 0) OPS_ResetCurrentInputArg(-numArgs);
+
     const char * arg[] = {"nd", "rho", "refShearModul",
 		    "refBulkModul", "frictionAng",
 		    "peakShearStra", "refPress", "pressDependCoe",
@@ -125,7 +142,7 @@ void* OPS_PressureDependMultiYield02()
 	opserr << arg[13] << "? "<< arg[14] << "? "<< arg[15] << "? "<< "\n";
 	opserr << arg[16] << "? "<< arg[17] << "? "<< arg[18] << "? "<< "\n";
 	opserr << arg[19] << "? "<< arg[20] << "? "<< arg[21] << "? "<< "\n";
-	opserr << arg[22] << "? "<< arg[23] << "? " << "\n";
+	opserr << arg[22] << "? "<< arg[23] << "? " << "<-closeGap>\n";
 	return 0;
     }
 
@@ -184,6 +201,7 @@ void* OPS_PressureDependMultiYield02()
 					param[15], param[16], param[17],
 					param[18], param[19], param[20], param[21],
 					param[22], param[23], param[24], param[25]);
+    temp->setCloseGap(closeGap);
 
     if (gredu != 0) {
 	delete [] gredu;
@@ -218,7 +236,8 @@ PressureDependMultiYield02::PressureDependMultiYield02 (int tag, int nd,
    PPZPivot(), PPZCenter(), PPZPivotCommitted(), PPZCenterCommitted(),
    PivotStrainRate(), PivotStrainRateCommitted(), check(0),
    currentPlasticStrain(), equivalentPlasticStrain(0.0), plasticWork(0.0),
-  trialStressVector(trialStress.data(), 6), stressIsCurrent(false), stressParamVersion(0), numSurfacesMoved(0)
+  trialStressVector(trialStress.data(), 6), stressIsCurrent(false), stressParamVersion(0), numSurfacesMoved(0),
+  closeGap(false), gapStrain(0.), gapStrainCommitted(0.)
 {
   if (nd !=2 && nd !=3) {
     opserr << "FATAL:PressureDependMultiYield02:: dimension error" << endln;
@@ -457,7 +476,8 @@ PressureDependMultiYield02::PressureDependMultiYield02 ()
   strainRate(), PPZPivot(), PPZCenter(), PivotStrainRate(), PivotStrainRateCommitted(),
   PPZPivotCommitted(), PPZCenterCommitted(), theSurfaces(0), committedSurfaces(0),
   currentPlasticStrain(), equivalentPlasticStrain(0.0), plasticWork(0.0),
-  trialStressVector(trialStress.data(), 6), stressIsCurrent(false), stressParamVersion(0), numSurfacesMoved(0)
+  trialStressVector(trialStress.data(), 6), stressIsCurrent(false), stressParamVersion(0), numSurfacesMoved(0),
+  closeGap(false), gapStrain(0.), gapStrainCommitted(0.)
 {
   //does nothing
 }
@@ -474,7 +494,8 @@ PressureDependMultiYield02::PressureDependMultiYield02 (const PressureDependMult
   equivalentPlasticStrain(a.equivalentPlasticStrain),
   plasticWork(a.plasticWork),
   trialStressVector(trialStress.data(), 6), stressIsCurrent(false), stressParamVersion(0),
-  numSurfacesMoved(a.numSurfacesMoved)
+  numSurfacesMoved(a.numSurfacesMoved),
+  closeGap(a.closeGap), gapStrain(a.gapStrain), gapStrainCommitted(a.gapStrainCommitted)
 {
   matN = a.matN;
 
@@ -858,6 +879,7 @@ void PressureDependMultiYield02::integrateStress (void)
     numSurfacesMoved = 0;
     activeSurfaceNum = committedActiveSurf;
     pressureD = pressureDCommitted;
+    gapStrain = gapStrainCommitted;
     onPPZ = onPPZCommitted;
     PPZSize = PPZSizeCommitted;
     cumuDilateStrainOcta = cumuDilateStrainOctaCommitted;
@@ -891,7 +913,9 @@ void PressureDependMultiYield02::integrateStress (void)
 	      workV6.addVector(1.0, subStrainRate.t2Vector(), (i+1));
 	      trialStrain.setData(workV6);
 
+		double gapOld = (i==0) ? gapStrainCommitted : gapStrain;
 		if (i==0)  {
+			  gapStrain = gapStrainCommitted;  // also changed by the call before the loop
 			  updatedTrialStress = currentStress;
 			  setTrialStress(currentStress);
               is = isLoadReversal(currentStress);
@@ -921,6 +945,7 @@ void PressureDependMultiYield02::integrateStress (void)
         //pressureD += deltaD;
 		pressureD += 3.*subStrainRate.volume()
 			         - (trialStress.volume()-updatedTrialStress.volume())/B;
+		if (closeGap) pressureD -= gapStrain - gapOld;
 		if (pressureD < 0.) pressureD = 0.;
 		//opserr<<i<<" "<<activeSurfaceNum<<" "<<is<<" "<<subStrainRate.t2Vector()[3]<<endln;
 	  }
@@ -1014,6 +1039,7 @@ int PressureDependMultiYield02::commitState (void)
     for (int i=1; i<=numSurfacesMoved; i++) committedSurfaces[i] = theSurfaces[i];
     numSurfacesMoved = 0;
     pressureDCommitted = pressureD;
+    gapStrainCommitted = gapStrain;
     onPPZCommitted = onPPZ;
     PPZSizeCommitted = PPZSize;
     cumuDilateStrainOctaCommitted = cumuDilateStrainOcta;
@@ -1300,9 +1326,25 @@ int PressureDependMultiYield02::sendSelf(int commitTag, Channel &theChannel)
     data(k+7) = workV6(5);
   }
 
+  // data(70 + 8*numOfSurfaces) on were never used (0): 1 = a second vector follows
+  data(70+numOfSurfaces*8) = 1.;
+
   res += theChannel.sendVector(this->getDbTag(), commitTag, data);
   if (res < 0) {
     opserr << "PressureDependMultiYield02::sendSelf -- could not send Vector\n";
+    return res;
+  }
+
+  static Vector data2(numExtraState);
+  data2(0) = maxPress;
+  data2(1) = damage;
+  for(i = 0; i < 6; i++) data2(i+2) = PivotStrainRateCommitted[i];
+  data2(8) = closeGap ? 1. : 0.;
+  data2(9) = gapStrainCommitted;
+
+  res += theChannel.sendVector(this->getDbTag(), commitTag, data2);
+  if (res < 0) {
+    opserr << "PressureDependMultiYield02::sendSelf -- could not send second Vector\n";
     return res;
   }
 
@@ -1337,6 +1379,23 @@ int PressureDependMultiYield02::recvSelf(int commitTag, Channel &theChannel,
     opserr << "PressureDependMultiYield02::recvSelf -- could not recv Vector\n";
     return res;
   }
+
+  // not there in databases written before this vector was added
+  static Vector data2(numExtraState);
+  data2.Zero();
+  if (data(70+numOfSurfaces*8) == 1.) {
+    res += theChannel.recvVector(this->getDbTag(), commitTag, data2);
+    if (res < 0) {
+      opserr << "PressureDependMultiYield02::recvSelf -- could not recv second Vector\n";
+      return res;
+    }
+  }
+  maxPress = data2(0);
+  damage = data2(1);
+  for(i = 0; i < 6; i++) PivotStrainRateCommitted[i] = data2(i+2);
+  PivotStrainRate = PivotStrainRateCommitted;
+  closeGap = data2(8) != 0.;
+  gapStrain = gapStrainCommitted = data2(9);
 
   double rho = data(0);
   double einit = data(1);
@@ -1594,6 +1653,9 @@ PressureDependMultiYield02::setResponse (const char **argv, int argc, OPS_Stream
   else if (strcmp(argv[0],"plasticWork") == 0)
     return new MaterialResponse(this, 12, this->getPlasticWork());
 
+  else if (strcmp(argv[0],"gapStrain") == 0)
+    return new MaterialResponse(this, 13, gapStrainCommitted);
+
 	else
 		return 0;
 }
@@ -1695,6 +1757,8 @@ int PressureDependMultiYield02::getResponse (int responseID, Information &matInf
   case 12:
     matInfo.theDouble = getPlasticWork();
     return 0;
+  case 13:
+    return matInfo.setDouble(gapStrainCommitted);
   default:
     return -1;
   }
@@ -2209,6 +2273,10 @@ void PressureDependMultiYield02::setTrialStress(SoilTensor & stress)
 
   double volume = stress.volume() + subStrainRate.volume()*3.*B;
 
+  if (closeGap) {
+    volume += gapStrain*B;
+    gapStrain = (volume > 0.) ? volume/B : 0.;
+  }
   if (volume > 0.) volume = 0.;
   trialStress.setData(workV6, volume);
 }
@@ -2683,6 +2751,12 @@ int PressureDependMultiYield02::stressCorrection(int crossedSurface)
   } else {
 	double coeff = -2*refShearModulus*modulusFactor*loadingFunc;
     workV6.addVector(1.0, surfNormal.deviator(), coeff);
+	if (closeGap && gapStrain > 0.) {  // dilation fills the gap first
+	  double B = refBulkModulus*modulusFactor;
+	  volume += gapStrain*B;
+	  gapStrain = (volume > 0.) ? volume/B : 0.;
+	  if (volume > 0.) volume = 0.;
+	}
   }
 	/*
 	  if (volume>0.)volume = 0.;
