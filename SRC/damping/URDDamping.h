@@ -74,6 +74,8 @@ public:
   
 private:
   
+  void allocateState(int nC);
+
   // internal data
   int numfreq,prttag,maxiter;
   int nComp, nFilter;
@@ -84,6 +86,7 @@ private:
   Matrix *etaFreq;
   Matrix *qL, *qLC;
   Vector *qd, *qdC, *q0, *q0C;
+  bool stateReceived; // recvSelf() restored the state, setDomain() must keep it
   Domain *theDomain;
 };
 

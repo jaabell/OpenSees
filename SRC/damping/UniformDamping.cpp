@@ -67,7 +67,7 @@ UniformDamping::UniformDamping(int tag, double cd, double f1, double f2, double 
 Damping(tag, DMP_TAG_UniformDamping),
 nComp(0), nFilter(0),
 eta(cd), freq1(f1), freq2(f2), ta(t1), td(t2), fac(f),
-alpha(0), omegac(0), qL(0), qLC(0), qd(0), qdC(0), q0(0), q0C(0)
+alpha(0), omegac(0), qL(0), qLC(0), qd(0), qdC(0), q0(0), q0C(0), stateReceived(false)
 {
   if (eta <= 0.0) opserr << "UniformDamping::UniformDamping:  Invalid damping ratio\n";
   if (freq1 <= 0.0 || freq2 <= 0.0 || freq1 >= freq2)
@@ -81,7 +81,7 @@ UniformDamping::UniformDamping(int tag, double cd, double f1, double f2, double 
 Damping(tag, DMP_TAG_UniformDamping),
 nComp(0), nFilter(0),
 eta(cd), freq1(f1), freq2(f2), ta(t1), td(t2), fac(f),
-alpha(0), omegac(0), qL(0), qLC(0), qd(0), qdC(0), q0(0), q0C(0)
+alpha(0), omegac(0), qL(0), qLC(0), qd(0), qdC(0), q0(0), q0C(0), stateReceived(false)
 {
   if (eta <= 0.0) opserr << "UniformDamping::UniformDamping:  Invalid damping ratio\n";
   if (freq1 <= 0.0 || freq2 <= 0.0 || freq1 >= freq2)
@@ -105,7 +105,7 @@ UniformDamping::UniformDamping():
 Damping(0, DMP_TAG_UniformDamping),
 nComp(0), nFilter(0),
 eta(0.0), freq1(0.0), freq2(0.0), ta(0.0), td(0.0), fac(0),
-alpha(0), omegac(0), qL(0), qLC(0), qd(0), qdC(0), q0(0), q0C(0)
+alpha(0), omegac(0), qL(0), qLC(0), qd(0), qdC(0), q0(0), q0C(0), stateReceived(false)
 {
 
 }
@@ -240,19 +240,44 @@ UniformDamping::revertToStart(void)
 }
 
 
+// the state vectors, zero
+void
+UniformDamping::allocateState(int nC)
+{
+  if (q0) delete q0;
+  if (q0C) delete q0C;
+  if (qd) delete qd;
+  if (qdC) delete qdC;
+  if (qL) delete qL;
+  if (qLC) delete qLC;
+  q0 = q0C = qd = qdC = 0;
+  qL = qLC = 0;
+  nComp = nC;
+  if (nComp <= 0) return;
+
+  q0 = new Vector(nComp);
+  q0C = new Vector(nComp);
+  qd = new Vector(nComp);
+  qdC = new Vector(nComp);
+  qL = new Matrix(nComp, nFilter);
+  qLC = new Matrix(nComp, nFilter);
+}
+
+
 int 
 UniformDamping::setDomain(Domain *domain, int nC)
 {
   theDomain = domain;
-  nComp = nC;
-  
-  qd = new Vector(nComp);
-  qdC = new Vector(nComp);
-  q0 = new Vector(nComp);
-  q0C = new Vector(nComp);
-  qL = new Matrix(nComp, nFilter);
-  qLC = new Matrix(nComp, nFilter);
-  
+
+  // keep the state that recvSelf() has just restored
+  if (stateReceived && nC == nComp)
+  {
+    stateReceived = false;
+    return 0;
+  }
+
+  stateReceived = false;
+  allocateState(nC);
   return 0;
 }
 
@@ -344,8 +369,7 @@ int
 UniformDamping::sendSelf(int cTag, Channel &theChannel)
 {
   int dbTag = this->getDbTag();
-  static ID idData(2);
-  static Vector data(6);
+  static ID idData(4);
 
   if (fac)
   {
@@ -360,13 +384,29 @@ UniformDamping::sendSelf(int cTag, Channel &theChannel)
   }
   else
     idData(0) = -1;
+  idData(2) = nComp;
+  idData(3) = nFilter;
 
+  // everything in one vector: a database keys records on (dbTag, size), so two
+  // vectors of the same size would overwrite each other
+  Vector data(6 + 2 * nFilter + nComp * (2 + nFilter));
   data(0) = this->getTag();
   data(1) = eta;
   data(2) = freq1;
   data(3) = freq2;
   data(4) = ta;
   data(5) = td;
+
+  int loc = 6;
+  for (int i = 0; i < nFilter; ++i) data(loc++) = (*alpha)(i);
+  for (int i = 0; i < nFilter; ++i) data(loc++) = (*omegac)(i);
+  // committed state
+  for (int j = 0; j < nComp; ++j)
+  {
+    data(loc++) = (*q0C)(j);
+    data(loc++) = (*qdC)(j);
+    for (int i = 0; i < nFilter; ++i) data(loc++) = (*qLC)(j,i);
+  }
 
   int res = theChannel.sendID(dbTag, cTag, idData);
   res += theChannel.sendVector(dbTag, cTag, data);
@@ -394,12 +434,20 @@ int
 UniformDamping::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 {
   int dbTag = this->getDbTag();
-  static ID idData(2);
-  static Vector data(6);
+  static ID idData(4);
 
-  int res = theChannel.recvID(dbTag, cTag, idData);
-  res += theChannel.recvVector(dbTag, cTag, data);
-  if (res < 0) {opserr << " UniformDamping::recvSelf() - data could not be received\n" ;
+  if (theChannel.recvID(dbTag, cTag, idData) < 0)
+  {
+    opserr << " UniformDamping::recvSelf() - data could not be received\n" ;
+    return -1;
+  }
+  int nC = idData(2);
+  nFilter = idData(3);
+
+  Vector data(6 + 2 * nFilter + nC * (2 + nFilter));
+  if (theChannel.recvVector(dbTag, cTag, data) < 0)
+  {
+    opserr << " UniformDamping::recvSelf() - data could not be received\n" ;
     return -1;
   }
 
@@ -414,12 +462,12 @@ UniformDamping::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBro
       fac = theBroker.getNewTimeSeries(seriesClassTag);
       if (fac == 0)
       {
-        opserr << "GroundMotion::recvSelf - could not create a Series object\n";
+        opserr << "UniformDamping::recvSelf - could not create a Series object\n";
         return -2;
       }
     }
     fac->setDbTag(seriesDbTag);
-    res = fac->recvSelf(cTag, theChannel, theBroker);
+    int res = fac->recvSelf(cTag, theChannel, theBroker);
     if (res < 0)
     {
       opserr << "UniformDamping::recvSelf() - factor series could not be received\n";
@@ -434,11 +482,29 @@ UniformDamping::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBro
   ta = data(4);
   td = data(5);
 
+  int loc = 6;
+  if (alpha) delete alpha;
+  alpha = new Vector(nFilter);
+  for (int i = 0; i < nFilter; ++i) (*alpha)(i) = data(loc++);
+  if (omegac) delete omegac;
+  omegac = new Vector(nFilter);
+  for (int i = 0; i < nFilter; ++i) (*omegac)(i) = data(loc++);
+
   if (eta <= 0.0) opserr << "UniformDamping::recvSelf:  Invalid damping ratio\n";
   if (freq1 <= 0.0 || freq2 <= 0.0 || freq1 >= freq2)
     opserr << "UniformDamping::recvSelf:  Invalid frequency range\n";
-  
-  Initialize();
+
+  // committed state; an element that has no domain yet calls setDomain() after this
+  allocateState(nC);
+  for (int j = 0; j < nComp; ++j)
+  {
+    (*q0C)(j) = data(loc++);
+    (*qdC)(j) = data(loc++);
+    for (int i = 0; i < nFilter; ++i) (*qLC)(j,i) = data(loc++);
+  }
+  stateReceived = nComp > 0;
+  if (nComp > 0) this->revertToLastCommit();
+
   return 0;
 }
 

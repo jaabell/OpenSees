@@ -57,7 +57,7 @@ URDDamping::URDDamping(int tag, int nfreq, Matrix *etaf, double tol, double t1, 
 Damping(tag, DMP_TAG_URDDamping),
 nComp(0), nFilter(0),
 numfreq(nfreq), dptol(tol), ta(t1), td(t2), fac(f), prttag(ptag), maxiter(iter),
-alpha(0), omegac(0), omegaetaf(0), qL(0), qLC(0), qd(0), qdC(0), q0(0), q0C(0),
+alpha(0), omegac(0), omegaetaf(0), qL(0), qLC(0), qd(0), qdC(0), q0(0), q0C(0), stateReceived(false),
 Freqlog(0), Fredif(0), Freqk(0), Freqb(0)
 {
   etaFreq = new Matrix(*etaf);
@@ -70,7 +70,7 @@ URDDamping::URDDamping(int tag, int nfreq, Matrix* etaf, double tol, double t1, 
 Damping(tag, DMP_TAG_URDDamping),
 nComp(0), nFilter(0),
 numfreq(nfreq), dptol(tol), ta(t1), td(t2), fac(f), prttag(ptag), maxiter(iter),
-alpha(0), omegac(0), omegaetaf(0), qL(0), qLC(0), qd(0), qdC(0), q0(0), q0C(0),
+alpha(0), omegac(0), omegaetaf(0), qL(0), qLC(0), qd(0), qdC(0), q0(0), q0C(0), stateReceived(false),
 Freqlog(0), Fredif(0), Freqk(0), Freqb(0)
 {
   etaFreq = new Matrix(*etaf);
@@ -94,7 +94,7 @@ URDDamping::URDDamping():
 Damping(0, DMP_TAG_URDDamping),
 nComp(0), nFilter(0),
 numfreq(0), etaFreq(0), dptol(0.0), ta(0.0), td(0.0), fac(0), prttag(0), maxiter(0),
-alpha(0), omegac(0), omegaetaf(0), qL(0), qLC(0), qd(0), qdC(0), q0(0), q0C(0),
+alpha(0), omegac(0), omegaetaf(0), qL(0), qLC(0), qd(0), qdC(0), q0(0), q0C(0), stateReceived(false),
 Freqlog(0), Fredif(0), Freqk(0), Freqb(0)
 {
 
@@ -538,19 +538,44 @@ URDDamping::revertToStart(void)
 }
 
 
+// the state vectors, zero
+void
+URDDamping::allocateState(int nC)
+{
+  if (q0) delete q0;
+  if (q0C) delete q0C;
+  if (qd) delete qd;
+  if (qdC) delete qdC;
+  if (qL) delete qL;
+  if (qLC) delete qLC;
+  q0 = q0C = qd = qdC = 0;
+  qL = qLC = 0;
+  nComp = nC;
+  if (nComp <= 0) return;
+
+  q0 = new Vector(nComp);
+  q0C = new Vector(nComp);
+  qd = new Vector(nComp);
+  qdC = new Vector(nComp);
+  qL = new Matrix(nComp, nFilter);
+  qLC = new Matrix(nComp, nFilter);
+}
+
+
 int 
 URDDamping::setDomain(Domain *domain, int nC)
 {
   theDomain = domain;
-  nComp = nC;
-  
-  qd = new Vector(nComp);
-  qdC = new Vector(nComp);
-  q0 = new Vector(nComp);
-  q0C = new Vector(nComp);
-  qL = new Matrix(nComp, nFilter);
-  qLC = new Matrix(nComp, nFilter);
-  
+
+  // keep the state that recvSelf() has just restored
+  if (stateReceived && nC == nComp)
+  {
+    stateReceived = false;
+    return 0;
+  }
+
+  stateReceived = false;
+  allocateState(nC);
   return 0;
 }
 
@@ -642,9 +667,7 @@ int
 URDDamping::sendSelf(int cTag, Channel &theChannel)
 {
   int dbTag = this->getDbTag();
-  static ID idData(2);
-  static Vector data(7);
-  static Matrix *data2;
+  static ID idData(7);
 
   if (fac)
   {
@@ -659,21 +682,36 @@ URDDamping::sendSelf(int cTag, Channel &theChannel)
   }
   else
     idData(0) = -1;
+  idData(2) = nComp;
+  idData(3) = nFilter;
+  idData(4) = numfreq;
+  idData(5) = prttag;
+  idData(6) = maxiter;
 
-  
-
+  // everything in one vector: a database keys records on (dbTag, size), so two
+  // vectors of the same size would overwrite each other
+  Vector data(4 + 3 * nFilter + 2 * numfreq + nComp * (2 + nFilter));
   data(0) = this->getTag();
-  data(1) = numfreq;
-  data(2) = dptol;
-  data(3) = ta;
-  data(4) = td;
-  data(5) = prttag;
-  data(6) = maxiter;
-  (*data2) = (*etaFreq);
+  data(1) = dptol;
+  data(2) = ta;
+  data(3) = td;
+
+  int loc = 4;
+  for (int i = 0; i < nFilter; ++i) data(loc++) = (*alpha)(i);
+  for (int i = 0; i < nFilter; ++i) data(loc++) = (*omegac)(i);
+  for (int i = 0; i < nFilter; ++i) data(loc++) = (*omegaetaf)(i);
+  for (int i = 0; i < numfreq; ++i)
+    for (int j = 0; j < 2; ++j) data(loc++) = (*etaFreq)(i,j);
+  // committed state
+  for (int j = 0; j < nComp; ++j)
+  {
+    data(loc++) = (*q0C)(j);
+    data(loc++) = (*qdC)(j);
+    for (int i = 0; i < nFilter; ++i) data(loc++) = (*qLC)(j,i);
+  }
 
   int res = theChannel.sendID(dbTag, cTag, idData);
   res += theChannel.sendVector(dbTag, cTag, data);
-  res += theChannel.sendMatrix(dbTag, cTag, *data2);
   if (res < 0)
   {
     opserr << " URDDamping::sendSelf() - data could not be sent\n" ;
@@ -698,14 +736,23 @@ int
 URDDamping::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 {
   int dbTag = this->getDbTag();
-  static ID idData(2);
-  static Vector data(7);
-  static Matrix *data2;
+  static ID idData(7);
 
-  int res = theChannel.recvID(dbTag, cTag, idData);
-  res += theChannel.recvVector(dbTag, cTag, data);
-  res += theChannel.recvMatrix(dbTag, cTag, *data2);
-  if (res < 0) {opserr << " URDDamping::recvSelf() - data could not be received\n" ;
+  if (theChannel.recvID(dbTag, cTag, idData) < 0)
+  {
+    opserr << " URDDamping::recvSelf() - data could not be received\n" ;
+    return -1;
+  }
+  int nC = idData(2);
+  nFilter = idData(3);
+  numfreq = idData(4);
+  prttag = idData(5);
+  maxiter = idData(6);
+
+  Vector data(4 + 3 * nFilter + 2 * numfreq + nC * (2 + nFilter));
+  if (theChannel.recvVector(dbTag, cTag, data) < 0)
+  {
+    opserr << " URDDamping::recvSelf() - data could not be received\n" ;
     return -1;
   }
 
@@ -720,12 +767,12 @@ URDDamping::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
       fac = theBroker.getNewTimeSeries(seriesClassTag);
       if (fac == 0)
       {
-        opserr << "GroundMotion::recvSelf - could not create a Series object\n";
+        opserr << "URDDamping::recvSelf - could not create a Series object\n";
         return -2;
       }
     }
     fac->setDbTag(seriesDbTag);
-    res = fac->recvSelf(cTag, theChannel, theBroker);
+    int res = fac->recvSelf(cTag, theChannel, theBroker);
     if (res < 0)
     {
       opserr << "URDDamping::recvSelf() - factor series could not be received\n";
@@ -734,15 +781,36 @@ URDDamping::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
   }
     
   this->setTag((int)data(0));
-  numfreq = data(1);
-  dptol = data(2);
-  ta = data(3);
-  td = data(4);
-  prttag = data(5);
-  maxiter = data(6);
-  (*etaFreq) = (*data2);
+  dptol = data(1);
+  ta = data(2);
+  td = data(3);
 
-  Initialize();
+  int loc = 4;
+  if (alpha) delete alpha;
+  alpha = new Vector(nFilter);
+  for (int i = 0; i < nFilter; ++i) (*alpha)(i) = data(loc++);
+  if (omegac) delete omegac;
+  omegac = new Vector(nFilter);
+  for (int i = 0; i < nFilter; ++i) (*omegac)(i) = data(loc++);
+  if (omegaetaf) delete omegaetaf;
+  omegaetaf = new Vector(nFilter);
+  for (int i = 0; i < nFilter; ++i) (*omegaetaf)(i) = data(loc++);
+  if (etaFreq) delete etaFreq;
+  etaFreq = new Matrix(numfreq, 2);
+  for (int i = 0; i < numfreq; ++i)
+    for (int j = 0; j < 2; ++j) (*etaFreq)(i,j) = data(loc++);
+
+  // committed state; an element that has no domain yet calls setDomain() after this
+  allocateState(nC);
+  for (int j = 0; j < nComp; ++j)
+  {
+    (*q0C)(j) = data(loc++);
+    (*qdC)(j) = data(loc++);
+    for (int i = 0; i < nFilter; ++i) (*qLC)(j,i) = data(loc++);
+  }
+  stateReceived = nComp > 0;
+  if (nComp > 0) this->revertToLastCommit();
+
   return 0;
 }
 

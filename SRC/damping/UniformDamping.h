@@ -90,6 +90,8 @@ public:
   
 private:
   
+  void allocateState(int nC);
+
   // internal data
   int nComp, nFilter;
   double eta, freq1, freq2, ta, td;
@@ -97,6 +99,7 @@ private:
   Vector *alpha, *omegac;
   Matrix *qL, *qLC;
   Vector *qd, *qdC, *q0, *q0C;
+  bool stateReceived; // recvSelf() restored the state, setDomain() must keep it
   Domain *theDomain;
 };
 
