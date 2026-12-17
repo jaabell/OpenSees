@@ -130,6 +130,8 @@ protected:
 private:
   // user supplied 
 	 static int matCount;
+     static int matCapacity;  // length of the parameter arrays below
+     static void reserveMaterials(int num);
      static int* ndmx;  //num of dimensions (2 or 3)
      static int* loadStagex;  //=0 if elastic; =1 or 2 if plastic
      static double* rhox;  //mass density

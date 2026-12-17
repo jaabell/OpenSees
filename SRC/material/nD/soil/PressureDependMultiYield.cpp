@@ -40,7 +40,11 @@ tooManySubIncre(const T2Vector &rate)
     || rate.volume() / 1.e-5 > maxNumSubIncre;
 }
 
+// length of the second vector of sendSelf(): hv, pv and the maximum pressure
+static const int numExtraState = 3;
+
 int PressureDependMultiYield::matCount=0;
+int PressureDependMultiYield::matCapacity=0;
 int* PressureDependMultiYield::loadStagex = 0;  //=0 if elastic; =1 if plastic
 int* PressureDependMultiYield::ndmx=0;  //num of dimensions (2 or 3)
 double* PressureDependMultiYield::rhox=0;
@@ -178,6 +182,52 @@ void* OPS_PressureDependMultiYield()
     return temp;
 }
 
+// The parameters of all the materials of this type are kept in arrays indexed by
+// matN. Lengthen an array, keeping its values; the new entries are zero.
+template <class T> static void
+lengthen(T *&array, int oldSize, int newSize)
+{
+  T *longer = new T[newSize]();
+  for (int i=0; i<oldSize; i++) longer[i] = array[i];
+  delete [] array;
+  array = longer;
+}
+
+void
+PressureDependMultiYield::reserveMaterials(int num)
+{
+  if (num <= matCapacity) return;
+
+  int newSize = 20*((num+19)/20);
+  lengthen(loadStagex, matCapacity, newSize);
+  lengthen(ndmx, matCapacity, newSize);
+  lengthen(numOfSurfacesx, matCapacity, newSize);
+  lengthen(rhox, matCapacity, newSize);
+  lengthen(refShearModulusx, matCapacity, newSize);
+  lengthen(refBulkModulusx, matCapacity, newSize);
+  lengthen(frictionAnglex, matCapacity, newSize);
+  lengthen(peakShearStrainx, matCapacity, newSize);
+  lengthen(refPressurex, matCapacity, newSize);
+  lengthen(cohesionx, matCapacity, newSize);
+  lengthen(pressDependCoeffx, matCapacity, newSize);
+  lengthen(residualPressx, matCapacity, newSize);
+  lengthen(phaseTransfAnglex, matCapacity, newSize);
+  lengthen(contractParam1x, matCapacity, newSize);
+  lengthen(dilateParam1x, matCapacity, newSize);
+  lengthen(dilateParam2x, matCapacity, newSize);
+  lengthen(liquefyParam1x, matCapacity, newSize);
+  lengthen(liquefyParam2x, matCapacity, newSize);
+  lengthen(liquefyParam4x, matCapacity, newSize);
+  lengthen(einitx, matCapacity, newSize);
+  lengthen(volLimit1x, matCapacity, newSize);
+  lengthen(volLimit2x, matCapacity, newSize);
+  lengthen(volLimit3x, matCapacity, newSize);
+  lengthen(stressRatioPTx, matCapacity, newSize);
+  lengthen(Hvx, matCapacity, newSize);
+  lengthen(Pvx, matCapacity, newSize);
+  matCapacity = newSize;
+}
+
 PressureDependMultiYield::PressureDependMultiYield (int tag, int nd,
 						    double r, double refShearModul,
 						    double refBulkModul, double frictionAng,
@@ -276,100 +326,7 @@ PressureDependMultiYield::PressureDependMultiYield (int tag, int nd,
    exit(-1);
   }
 
-  if (matCount%20 == 0) {
-     int * temp1 = loadStagex;
-	 int * temp2 = ndmx;
-	 double * temp3 = rhox;
-     double * temp4 = refShearModulusx;
-     double * temp5 = refBulkModulusx;
-     double * temp6 = frictionAnglex;
-     double * temp7 = peakShearStrainx;
-     double * temp8 = refPressurex;
-     double * temp9 = cohesionx;
-     double * temp10 = pressDependCoeffx;
-	 int * temp11 = numOfSurfacesx;
-     double * temp12 = residualPressx;
-     double * temp13 = phaseTransfAnglex;
-     double * temp14 = contractParam1x;
-     double * temp15 = dilateParam1x;
-     double * temp16 = dilateParam2x;
-     double * temp17 = liquefyParam1x;
-     double * temp18 = liquefyParam2x;
-     double * temp19 = liquefyParam4x;
-     double * temp20 = einitx;    //initial void ratio
-     double * temp21 = volLimit1x;
-     double * temp22 = volLimit2x;
-     double * temp23 = volLimit3x;
-     double * temp24 = stressRatioPTx;
-	 double * temp25 = Hvx;
-	 double * temp26 = Pvx;
-
-     loadStagex = new int[matCount+20];
-     ndmx = new int[matCount+20];
-     rhox = new double[matCount+20];
-     refShearModulusx = new double[matCount+20];
-     refBulkModulusx = new double[matCount+20];
-     frictionAnglex = new double[matCount+20];
-     peakShearStrainx = new double[matCount+20];
-     refPressurex = new double[matCount+20];
-	 cohesionx = new double[matCount+20];
-     pressDependCoeffx = new double[matCount+20];
-     numOfSurfacesx = new int[matCount+20];
-     residualPressx = new double[matCount+20];
-     phaseTransfAnglex = new double[matCount+20];
-     contractParam1x = new double[matCount+20];
-     dilateParam1x = new double[matCount+20];
-     dilateParam2x = new double[matCount+20];
-     liquefyParam1x = new double[matCount+20];
-     liquefyParam2x = new double[matCount+20];
-     liquefyParam4x = new double[matCount+20];
-     einitx = new double[matCount+20];    //initial void ratio
-     volLimit1x = new double[matCount+20];
-     volLimit2x = new double[matCount+20];
-     volLimit3x = new double[matCount+20];
-     stressRatioPTx = new double[matCount+20];
-	 Hvx = new double[matCount+20];
-	 Pvx = new double[matCount+20];
-
-	 for (int i=0; i<matCount; i++) {
-         loadStagex[i] = temp1[i];
-		 ndmx[i] = temp2[i];
-         rhox[i] = temp3[i];
-	     refShearModulusx[i] = temp4[i];
-         refBulkModulusx[i] = temp5[i];
-         frictionAnglex[i] = temp6[i];
-         peakShearStrainx[i] = temp7[i];
-         refPressurex[i] = temp8[i];
-         cohesionx[i] = temp9[i];
-         pressDependCoeffx[i] = temp10[i];
-         numOfSurfacesx[i] = temp11[i];
-         residualPressx[i] = temp12[i];
-         phaseTransfAnglex[i] = temp13[i];
-         contractParam1x[i] = temp14[i];
-         dilateParam1x[i] = temp15[i];
-         dilateParam2x[i] = temp16[i];
-         liquefyParam1x[i] = temp17[i];
-         liquefyParam2x[i] = temp18[i];
-         liquefyParam4x[i] = temp19[i];
-         einitx[i] = temp20[i];    //initial void ratio
-         volLimit1x[i] = temp21[i];
-         volLimit2x[i] = temp22[i];
-         volLimit3x[i] = temp23[i];
-         stressRatioPTx[i] = temp24[i];
-		 Hvx[i] = temp25[i];
-		 Pvx[i] = temp26[i];
-     }
-
-	 if (matCount > 0) {
-	     delete [] temp1; delete [] temp2; delete [] temp3; delete [] temp4;
-	     delete [] temp5; delete [] temp6; delete [] temp7; delete [] temp8;
-	     delete [] temp9; delete [] temp10; delete [] temp11; delete [] temp12;
-	     delete [] temp13; delete [] temp14; delete [] temp15; delete [] temp16;
-	     delete [] temp17; delete [] temp18; delete [] temp19; delete [] temp20;
-	     delete [] temp21; delete [] temp22; delete [] temp23; delete [] temp24;
-         delete [] temp25; delete [] temp26;
-     }
-  }
+  reserveMaterials(matCount+1);
 
   ndmx[matCount] = nd;
   loadStagex[matCount] = 0;   //default
@@ -413,6 +370,7 @@ PressureDependMultiYield::PressureDependMultiYield (int tag, int nd,
   prePPZStrainOctaCommitted = prePPZStrainOcta = 0.;
   oppoPrePPZStrainOctaCommitted = oppoPrePPZStrainOcta = 0.;
   maxPress = 0.;
+  strainPTOcta = 0.;  // set in setUpSurfaces()
 
   theSurfaces = new MultiYieldSurface[numOfSurfaces+1]; //first surface not used
   committedSurfaces = new MultiYieldSurface[numOfSurfaces+1];
@@ -1091,7 +1049,7 @@ PressureDependMultiYield::sendSelf(int commitTag, Channel &theChannel)
   data(19) = liquefyParam4;
   data(20) = residualPress;
   data(21) = stressRatioPT;
-  data(22) = e2p;
+  data(22) = e2p + 2;  // +2: a second vector follows (not there in older databases)
   data(23) = committedActiveSurf;
   data(24) = strainPTOcta;
   data(25) = pressureDCommitted;
@@ -1143,6 +1101,17 @@ PressureDependMultiYield::sendSelf(int commitTag, Channel &theChannel)
   res += theChannel.sendVector(this->getDbTag(), commitTag, data);
   if (res < 0) {
     opserr << "PressureDependMultiYield::sendSelf -- could not send Vector\n";
+    return res;
+  }
+
+  static Vector data2(numExtraState);
+  data2(0) = Hvx[matN];
+  data2(1) = Pvx[matN];
+  data2(2) = maxPress;
+
+  res += theChannel.sendVector(this->getDbTag(), commitTag, data2);
+  if (res < 0) {
+    opserr << "PressureDependMultiYield::sendSelf -- could not send the second Vector\n";
     return res;
   }
 
@@ -1199,6 +1168,19 @@ PressureDependMultiYield::recvSelf(int commitTag, Channel &theChannel,
   double residualPress = data(20);
   double stressRatioPT = data(21);
   e2p = data(22);
+  bool hasData2 = e2p >= 2;
+  if (hasData2) e2p -= 2;
+
+  static Vector data2(numExtraState);
+  if (hasData2) {
+    res += theChannel.recvVector(this->getDbTag(), commitTag, data2);
+    if (res < 0) {
+      opserr << "PressureDependMultiYield::recvSelf -- could not recv the second Vector\n";
+      return res;
+    }
+  }
+  maxPress = hasData2 ? data2(2) : 0.;
+
   committedActiveSurf = data(23);
   strainPTOcta = data(24);
   pressureDCommitted = data(25);
@@ -1251,108 +1233,13 @@ PressureDependMultiYield::recvSelf(int commitTag, Channel &theChannel,
     workV6(4) = data(k+6);
     workV6(5) = data(k+7);
     committedSurfaces[i+1].setData(workV6, data(k), data(k+1));
+    theSurfaces[i+1] = committedSurfaces[i+1];
   }
+  activeSurfaceNum = committedActiveSurf;  // getTangent() may come before getStress()
+  trialStress = currentStress;
 
-  int *temp1, *temp2, *temp11;
-  double *temp3, *temp4, *temp5, *temp6, *temp7, *temp8, *temp9, *temp10, *temp12;
-  double *temp13, *temp14, *temp15, *temp16, *temp17, *temp18, *temp19, *temp20;
-  double *temp21, *temp22, *temp23, *temp24, *temp25, *temp26;
-
-  if (matN >= matCount*20) {  // allocate memory if not enough
-     temp1 = loadStagex;
-	 temp2 = ndmx;
-	 temp3 = rhox;
-     temp4 = refShearModulusx;
-     temp5 = refBulkModulusx;
-     temp6 = frictionAnglex;
-     temp7 = peakShearStrainx;
-     temp8 = refPressurex;
-     temp9 = cohesionx;
-     temp10 = pressDependCoeffx;
-	 temp11 = numOfSurfacesx;
-     temp12 = residualPressx;
-     temp13 = phaseTransfAnglex;
-     temp14 = contractParam1x;
-     temp15 = dilateParam1x;
-     temp16 = dilateParam2x;
-     temp17 = liquefyParam1x;
-     temp18 = liquefyParam2x;
-     temp19 = liquefyParam4x;
-     temp20 = einitx;    //initial void ratio
-     temp21 = volLimit1x;
-     temp22 = volLimit2x;
-     temp23 = volLimit3x;
-     temp24 = stressRatioPTx;
-	 temp25 = Hvx;
-	 temp26 = Pvx;
-
-     loadStagex = new int[(matCount+1)*20];
-     ndmx = new int[(matCount+1)*20];
-     rhox = new double[(matCount+1)*20];
-     refShearModulusx = new double[(matCount+1)*20];
-     refBulkModulusx = new double[(matCount+1)*20];
-     frictionAnglex = new double[(matCount+1)*20];
-     peakShearStrainx = new double[(matCount+1)*20];
-     refPressurex = new double[(matCount+1)*20];
-	 cohesionx = new double[(matCount+1)*20];
-     pressDependCoeffx = new double[(matCount+1)*20];
-     numOfSurfacesx = new int[(matCount+1)*20];
-     residualPressx = new double[(matCount+1)*20];
-     phaseTransfAnglex = new double[(matCount+1)*20];
-     contractParam1x = new double[(matCount+1)*20];
-     dilateParam1x = new double[(matCount+1)*20];
-     dilateParam2x = new double[(matCount+1)*20];
-     liquefyParam1x = new double[(matCount+1)*20];
-     liquefyParam2x = new double[(matCount+1)*20];
-     liquefyParam4x = new double[(matCount+1)*20];
-     einitx = new double[(matCount+1)*20];    //initial void ratio
-     volLimit1x = new double[(matCount+1)*20];
-     volLimit2x = new double[(matCount+1)*20];
-     volLimit3x = new double[(matCount+1)*20];
-     stressRatioPTx = new double[(matCount+1)*20];
-	 Hvx = new double[(matCount+1)*20];
-	 Pvx = new double[(matCount+1)*20];
-
-     if( matCount > 0 ) {
-		 for (int i=0; i<matCount*20; i++) {
-			 loadStagex[i] = temp1[i];
-			 ndmx[i] = temp2[i];
-			 rhox[i] = temp3[i];
-			 refShearModulusx[i] = temp4[i];
-			 refBulkModulusx[i] = temp5[i];
-			 frictionAnglex[i] = temp6[i];
-			 peakShearStrainx[i] = temp7[i];
-			 refPressurex[i] = temp8[i];
-			 cohesionx[i] = temp9[i];
-			 pressDependCoeffx[i] = temp10[i];
-			 numOfSurfacesx[i] = temp11[i];
-			 residualPressx[i] = temp12[i];
-			 phaseTransfAnglex[i] = temp13[i];
-			 contractParam1x[i] = temp14[i];
-			 dilateParam1x[i] = temp15[i];
-			 dilateParam2x[i] = temp16[i];
-			 liquefyParam1x[i] = temp17[i];
-			 liquefyParam2x[i] = temp18[i];
-			 liquefyParam4x[i] = temp19[i];
-			 einitx[i] = temp20[i];    //initial void ratio
-			 volLimit1x[i] = temp21[i];
-			 volLimit2x[i] = temp22[i];
-			 volLimit3x[i] = temp23[i];
-			 stressRatioPTx[i] = temp24[i];
-			 Hvx[i] = temp25[i];
-			 Pvx[i] = temp26[i];
-		 }
-
-	     delete [] temp1; delete [] temp2; delete [] temp3; delete [] temp4;
-	     delete [] temp5; delete [] temp6; delete [] temp7; delete [] temp8;
-	     delete [] temp9; delete [] temp10; delete [] temp11; delete [] temp12;
-	     delete [] temp13; delete [] temp14; delete [] temp15; delete [] temp16;
-	     delete [] temp17; delete [] temp18; delete [] temp19; delete [] temp20;
-	     delete [] temp21; delete [] temp22; delete [] temp23; delete [] temp24;
-         delete [] temp25; delete [] temp26;
-     }
-     matCount ++;
-  }
+  reserveMaterials(matN+1);
+  if (matCount < matN+1) matCount = matN+1;
 
 	loadStagex[matN] = loadStage;
 	ndmx[matN] = ndm;
@@ -1378,6 +1265,10 @@ PressureDependMultiYield::recvSelf(int commitTag, Channel &theChannel,
 	volLimit1x[matN] = volLimit1;
 	volLimit2x[matN] = volLimit2;
 	volLimit3x[matN] = volLimit3;
+	if (hasData2) {
+		Hvx[matN] = data2(0);
+		Pvx[matN] = data2(1);
+	}
 
   return res;
 }
