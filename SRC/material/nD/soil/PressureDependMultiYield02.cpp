@@ -1475,7 +1475,10 @@ int PressureDependMultiYield02::recvSelf(int commitTag, Channel &theChannel,
     workV6(4) = data(k+6);
     workV6(5) = data(k+7);
     committedSurfaces[i+1].setData(workV6, data(k), data(k+1));
+    theSurfaces[i+1] = committedSurfaces[i+1];
   }
+  activeSurfaceNum = committedActiveSurf;  // getTangent() may come before getStress()
+  trialStress = currentStress;
 
   int *temp1, *temp2, *temp11;
   double *temp3, *temp4, *temp5, *temp6, *temp7, *temp8, *temp9, *temp10, *temp12;
@@ -1514,34 +1517,36 @@ int PressureDependMultiYield02::recvSelf(int commitTag, Channel &theChannel,
 	 temp25 = Hvx;
 	 temp26 = Pvx;
 
-     loadStagex = new int[otherMatCount];
-     ndmx = new int[otherMatCount];
-     rhox = new double[otherMatCount];
-     refShearModulusx = new double[otherMatCount];
-     refBulkModulusx = new double[otherMatCount];
-     frictionAnglex = new double[otherMatCount];
-     peakShearStrainx = new double[otherMatCount];
-     refPressurex = new double[otherMatCount];
-	 cohesionx = new double[otherMatCount];
-     pressDependCoeffx = new double[otherMatCount];
-     numOfSurfacesx = new int[otherMatCount];
-     residualPressx = new double[otherMatCount];
-     phaseTransfAnglex = new double[otherMatCount];
-     contractParam1x = new double[otherMatCount];
-     contractParam2x = new double[otherMatCount];
-	 contractParam3x = new double[otherMatCount];
-     dilateParam1x = new double[otherMatCount];
-     dilateParam2x = new double[otherMatCount];
-     liquefyParam1x = new double[otherMatCount];
-     liquefyParam2x = new double[otherMatCount];
-     dilateParam3x = new double[otherMatCount];
-     einitx = new double[otherMatCount];    //initial void ratio
-     volLimit1x = new double[otherMatCount];
-     volLimit2x = new double[otherMatCount];
-     volLimit3x = new double[otherMatCount];
-     stressRatioPTx = new double[otherMatCount];
-	 Hvx = new double[otherMatCount];
-	 Pvx = new double[otherMatCount];
+     // a multiple of 20, which is when the constructor makes them longer
+     int newSize = 20*((otherMatCount+19)/20);
+     loadStagex = new int[newSize];
+     ndmx = new int[newSize];
+     rhox = new double[newSize];
+     refShearModulusx = new double[newSize];
+     refBulkModulusx = new double[newSize];
+     frictionAnglex = new double[newSize];
+     peakShearStrainx = new double[newSize];
+     refPressurex = new double[newSize];
+	 cohesionx = new double[newSize];
+     pressDependCoeffx = new double[newSize];
+     numOfSurfacesx = new int[newSize];
+     residualPressx = new double[newSize];
+     phaseTransfAnglex = new double[newSize];
+     contractParam1x = new double[newSize];
+     contractParam2x = new double[newSize];
+	 contractParam3x = new double[newSize];
+     dilateParam1x = new double[newSize];
+     dilateParam2x = new double[newSize];
+     liquefyParam1x = new double[newSize];
+     liquefyParam2x = new double[newSize];
+     dilateParam3x = new double[newSize];
+     einitx = new double[newSize];    //initial void ratio
+     volLimit1x = new double[newSize];
+     volLimit2x = new double[newSize];
+     volLimit3x = new double[newSize];
+     stressRatioPTx = new double[newSize];
+	 Hvx = new double[newSize];
+	 Pvx = new double[newSize];
 
      if( matCount > 0 ) {
 		 for (int i=0; i<matCount; i++) {
