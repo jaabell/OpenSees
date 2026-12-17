@@ -15,10 +15,10 @@
 #define PressureDependMultiYield_h
 
 #include <NDMaterial.h>
-#include "soil/T2Vector.h"
+#include "soil/SoilTensor6.h"
 #include <Matrix.h>
 
-class MultiYieldSurface;
+class SoilYieldSurface;
 
 class PressureDependMultiYield : public NDMaterial
 {
@@ -121,7 +121,7 @@ public:
      Response *setResponse (const char **argv, int argc, OPS_Stream &s);
      int getResponse (int responseID, Information &matInformation);
      void Print(OPS_Stream &s, int flag =0);
-     //void setCurrentStress(const Vector stress) { currentStress=T2Vector(stress); }
+     //void setCurrentStress(const Vector stress) { currentStress=SoilTensor(stress); }
      int setParameter(const char **argv, int argc, Parameter &param);
      int updateParameter(int responseID, Information &eleInformation);
     // RWB; PyLiq1 & TzLiq1 need to see the excess pore pressure and initial stresses.    friend class PyLiq1;    friend class TzLiq1;
@@ -165,26 +165,26 @@ private:
      
 	 int matN;
      int e2p;
-     MultiYieldSurface * theSurfaces; // NOTE: surfaces[0] is not used  
-     MultiYieldSurface * committedSurfaces;  
+     SoilYieldSurface * theSurfaces; // NOTE: surfaces[0] is not used  
+     SoilYieldSurface * committedSurfaces;  
      int    activeSurfaceNum;  
      int    committedActiveSurf;
      double modulusFactor;
 	 double initPress;
-     T2Vector currentStress;
-     T2Vector trialStress;
-     T2Vector currentStrain;
-     T2Vector strainRate;
-     static T2Vector subStrainRate;
+     SoilTensor currentStress;
+     SoilTensor trialStress;
+     SoilTensor currentStrain;
+     SoilTensor strainRate;
+     static SoilTensor subStrainRate;
 
      // Plastic strain bookkeeping (see getPlasticStrain/getEquivalentPlasticStrain/getPlasticWork)
-     T2Vector currentPlasticStrain;
+     SoilTensor currentPlasticStrain;
      double equivalentPlasticStrain;
      double plasticWork;
      void getSecantModuli(double &G, double &K);
 
      double pressureD;
-     T2Vector reversalStress;
+     SoilTensor reversalStress;
      int onPPZ; //=-1 never reach PPZ before; =0 below PPZ; =1 on PPZ; =2 above PPZ
      double strainPTOcta;
      double PPZSize;
@@ -193,13 +193,13 @@ private:
      double cumuTranslateStrainOcta;
      double prePPZStrainOcta;
      double oppoPrePPZStrainOcta;
-     static T2Vector trialStrain;
-     T2Vector PPZPivot;
-     T2Vector PPZCenter;
-     T2Vector lockStress;
+     static SoilTensor trialStrain;
+     SoilTensor PPZPivot;
+     SoilTensor PPZCenter;
+     SoilTensor lockStress;
 
      double pressureDCommitted;
-     T2Vector reversalStressCommitted;
+     SoilTensor reversalStressCommitted;
      int onPPZCommitted;
      double PPZSizeCommitted;
      double cumuDilateStrainOctaCommitted;
@@ -207,36 +207,49 @@ private:
      double cumuTranslateStrainOctaCommitted;
      double prePPZStrainOctaCommitted;
      double oppoPrePPZStrainOctaCommitted;
-     T2Vector PPZPivotCommitted;
-     T2Vector PPZCenterCommitted;
-     T2Vector lockStressCommitted;
-     static Vector workV6;
-     static T2Vector workT2V;
+     SoilTensor PPZPivotCommitted;
+     SoilTensor PPZCenterCommitted;
+     SoilTensor lockStressCommitted;
+     static SoilVec6 workV6;
+     static SoilTensor workT2V;
 	 double maxPress;
+
+     // trialStress as returned by getStress() in 3D (wraps the data of trialStress)
+     Vector trialStressVector;
+
+     // getStress() integrates a trial strain once: the result stays valid until the
+     // strain, the committed state or a (shared) material parameter changes.
+     bool stressIsCurrent;
+     long stressParamVersion;
+     static long paramVersion;
+     void integrateStress(void);
+
+     // theSurfaces[i] == committedSurfaces[i] for i > numSurfacesMoved
+     int numSurfacesMoved;
      
      void elast2Plast(void);
      // Called by constructor
      void setUpSurfaces(double *);  
-     double yieldFunc(const T2Vector & stress, const MultiYieldSurface * surfaces, 
+     double yieldFunc(const SoilTensor & stress, const SoilYieldSurface * surfaces, 
 		      int surface_num);
-     void deviatorScaling(T2Vector & stress, const MultiYieldSurface * surfaces, 
+     void deviatorScaling(SoilTensor & stress, const SoilYieldSurface * surfaces, 
 			  int surfaceNum);
      void initSurfaceUpdate(void);
      void initStrainUpdate(void);
 
      // Return num_strain_subincre
      int setSubStrainRate(void);
-     int isLoadReversal(const T2Vector &);
-     int isCriticalState(const T2Vector & stress);
-     void getContactStress(T2Vector &contactStress);
-     void getSurfaceNormal(const T2Vector & stress, T2Vector &normal); 
-     double getModulusFactor(T2Vector & stress);
-     void updatePPZ(const T2Vector & stress);
-     void PPZTranslation(const T2Vector & contactStress);
-     double getPPZLimits(int which, const T2Vector & contactStress);
-     double getPlasticPotential(const T2Vector & stress, const T2Vector & surfaceNormal);
-     void setTrialStress(T2Vector & stress); 
-     double getLoadingFunc(const T2Vector & contact, const T2Vector & surfaceNormal,
+     int isLoadReversal(const SoilTensor &);
+     int isCriticalState(const SoilTensor & stress);
+     void getContactStress(SoilTensor &contactStress);
+     void getSurfaceNormal(const SoilTensor & stress, SoilTensor &normal); 
+     double getModulusFactor(SoilTensor & stress);
+     void updatePPZ(const SoilTensor & stress);
+     void PPZTranslation(const SoilTensor & contactStress);
+     double getPPZLimits(int which, const SoilTensor & contactStress);
+     double getPlasticPotential(const SoilTensor & stress, const SoilTensor & surfaceNormal);
+     void setTrialStress(SoilTensor & stress); 
+     double getLoadingFunc(const SoilTensor & contact, const SoilTensor & surfaceNormal,
 			   double & plasticPotential,int crossedSurface);
      //return 1 if stress locked; o/w return 0.
      int stressCorrection(int crossedSurface);
