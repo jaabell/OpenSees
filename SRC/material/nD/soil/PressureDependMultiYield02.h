@@ -228,6 +228,7 @@ private:
      // getStress() integrates a trial strain once: the result stays valid until the
      // strain, the committed state or a (shared) material parameter changes.
      bool stressIsCurrent;
+     bool trialStrainPending;  // setTrialStrain called, stress not yet integrated
      long stressParamVersion;
      static long paramVersion;
      void integrateStress(void);
