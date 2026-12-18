@@ -35,7 +35,7 @@ static const double maxNumSubIncre = 1.0e5;
 
 // size of the second vector of sendSelf(). A database keys records on (tag, size),
 // so it must differ from the size of the first one (77 + 8 per surface).
-static const int numExtraState = 10;
+static const int numExtraState = 11;  // 10 in databases with version 1
 
 static bool
 tooManySubIncre(const SoilTensor &rate)
@@ -108,17 +108,34 @@ void* OPS_PressureDependMultiYield02()
 
     int argc = OPS_GetNumRemainingInputArgs() + 2;
 
-    // optional flag after all the numbers
+    // optional flags after all the numbers: -closeGap, -minStiffPress pMin (any order)
     bool closeGap = false;
+    double minStiffPress = 0.;
     int numArgs = argc - 2;
+    int firstOpt = numArgs;
     for (int i=0; i<numArgs; i++) {
 	const char *opt = OPS_GetString();
-	if (i == numArgs-1 && opt != 0 && strcmp(opt, "-closeGap") == 0) {
+	if (opt == 0) continue;
+	if (strcmp(opt, "-closeGap") == 0) {
+	    if (firstOpt > i) firstOpt = i;
 	    closeGap = true;
-	    argc--;
+	}
+	else if (strcmp(opt, "-minStiffPress") == 0) {
+	    if (firstOpt > i) firstOpt = i;
+	    if (i+1 >= numArgs) {
+		opserr << "WARNING PressureDependMultiYield02: -minStiffPress needs a value\n";
+		return 0;
+	    }
+	    int one = 1;
+	    if (OPS_GetDoubleInput(&one, &minStiffPress) < 0 || minStiffPress < 0.) {
+		opserr << "WARNING PressureDependMultiYield02: invalid -minStiffPress value\n";
+		return 0;
+	    }
+	    i++;
 	}
     }
     if (numArgs > 0) OPS_ResetCurrentInputArg(-numArgs);
+    argc -= numArgs - firstOpt;
 
     const char * arg[] = {"nd", "rho", "refShearModul",
 		    "refBulkModul", "frictionAng",
@@ -142,7 +159,7 @@ void* OPS_PressureDependMultiYield02()
 	opserr << arg[13] << "? "<< arg[14] << "? "<< arg[15] << "? "<< "\n";
 	opserr << arg[16] << "? "<< arg[17] << "? "<< arg[18] << "? "<< "\n";
 	opserr << arg[19] << "? "<< arg[20] << "? "<< arg[21] << "? "<< "\n";
-	opserr << arg[22] << "? "<< arg[23] << "? " << "<-closeGap>\n";
+	opserr << arg[22] << "? "<< arg[23] << "? " << "<-closeGap> <-minStiffPress pMin>\n";
 	return 0;
     }
 
@@ -202,6 +219,7 @@ void* OPS_PressureDependMultiYield02()
 					param[18], param[19], param[20], param[21],
 					param[22], param[23], param[24], param[25]);
     temp->setCloseGap(closeGap);
+    temp->setMinStiffPress(minStiffPress);
 
     if (gredu != 0) {
 	delete [] gredu;
@@ -237,7 +255,7 @@ PressureDependMultiYield02::PressureDependMultiYield02 (int tag, int nd,
    PivotStrainRate(), PivotStrainRateCommitted(), check(0),
    currentPlasticStrain(), equivalentPlasticStrain(0.0), plasticWork(0.0),
   trialStressVector(trialStress.data(), 6), stressIsCurrent(false), stressParamVersion(0), numSurfacesMoved(0),
-  closeGap(false), gapStrain(0.), gapStrainCommitted(0.)
+  closeGap(false), gapStrain(0.), gapStrainCommitted(0.), minStiffPress(0.)
 {
   if (nd !=2 && nd !=3) {
     opserr << "FATAL:PressureDependMultiYield02:: dimension error" << endln;
@@ -477,7 +495,7 @@ PressureDependMultiYield02::PressureDependMultiYield02 ()
   PPZPivotCommitted(), PPZCenterCommitted(), theSurfaces(0), committedSurfaces(0),
   currentPlasticStrain(), equivalentPlasticStrain(0.0), plasticWork(0.0),
   trialStressVector(trialStress.data(), 6), stressIsCurrent(false), stressParamVersion(0), numSurfacesMoved(0),
-  closeGap(false), gapStrain(0.), gapStrainCommitted(0.)
+  closeGap(false), gapStrain(0.), gapStrainCommitted(0.), minStiffPress(0.)
 {
   //does nothing
 }
@@ -495,7 +513,8 @@ PressureDependMultiYield02::PressureDependMultiYield02 (const PressureDependMult
   plasticWork(a.plasticWork),
   trialStressVector(trialStress.data(), 6), stressIsCurrent(false), stressParamVersion(0),
   numSurfacesMoved(a.numSurfacesMoved),
-  closeGap(a.closeGap), gapStrain(a.gapStrain), gapStrainCommitted(a.gapStrainCommitted)
+  closeGap(a.closeGap), gapStrain(a.gapStrain), gapStrainCommitted(a.gapStrainCommitted),
+  minStiffPress(a.minStiffPress)
 {
   matN = a.matN;
 
@@ -1326,8 +1345,9 @@ int PressureDependMultiYield02::sendSelf(int commitTag, Channel &theChannel)
     data(k+7) = workV6(5);
   }
 
-  // data(70 + 8*numOfSurfaces) on were never used (0): 1 = a second vector follows
-  data(70+numOfSurfaces*8) = 1.;
+  // data(70 + 8*numOfSurfaces) on were never used (0): a second vector follows,
+  // 1 = 10 entries, 2 = 11 entries (minStiffPress)
+  data(70+numOfSurfaces*8) = 2.;
 
   res += theChannel.sendVector(this->getDbTag(), commitTag, data);
   if (res < 0) {
@@ -1341,6 +1361,7 @@ int PressureDependMultiYield02::sendSelf(int commitTag, Channel &theChannel)
   for(i = 0; i < 6; i++) data2(i+2) = PivotStrainRateCommitted[i];
   data2(8) = closeGap ? 1. : 0.;
   data2(9) = gapStrainCommitted;
+  data2(10) = minStiffPress;
 
   res += theChannel.sendVector(this->getDbTag(), commitTag, data2);
   if (res < 0) {
@@ -1383,7 +1404,17 @@ int PressureDependMultiYield02::recvSelf(int commitTag, Channel &theChannel,
   // not there in databases written before this vector was added
   static Vector data2(numExtraState);
   data2.Zero();
-  if (data(70+numOfSurfaces*8) == 1.) {
+  double extraVersion = data(70+numOfSurfaces*8);
+  if (extraVersion == 1.) {
+    static Vector data2v1(10);
+    res += theChannel.recvVector(this->getDbTag(), commitTag, data2v1);
+    if (res < 0) {
+      opserr << "PressureDependMultiYield02::recvSelf -- could not recv second Vector\n";
+      return res;
+    }
+    for (i = 0; i < 10; i++) data2(i) = data2v1(i);
+  }
+  else if (extraVersion == 2.) {
     res += theChannel.recvVector(this->getDbTag(), commitTag, data2);
     if (res < 0) {
       opserr << "PressureDependMultiYield02::recvSelf -- could not recv second Vector\n";
@@ -1396,6 +1427,7 @@ int PressureDependMultiYield02::recvSelf(int commitTag, Channel &theChannel,
   PivotStrainRate = PivotStrainRateCommitted;
   closeGap = data2(8) != 0.;
   gapStrain = gapStrainCommitted = data2(9);
+  minStiffPress = data2(10);
 
   double rho = data(0);
   double einit = data(1);
@@ -2249,7 +2281,9 @@ double PressureDependMultiYield02::getModulusFactor(SoilTensor & stress)
     double refPressure = refPressurex[matN];
     double pressDependCoeff =pressDependCoeffx[matN];
 
-  double conHeig = stress.volume() - residualPress;
+  double vol = stress.volume();
+  if (vol > -minStiffPress) vol = -minStiffPress;  // -minStiffPress: moduli no lower than at pMin
+  double conHeig = vol - residualPress;
   double scale = conHeig / (refPressure-residualPress);
   scale = pow(scale, pressDependCoeff);
 

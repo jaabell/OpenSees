@@ -96,6 +96,7 @@ public:
 
      // Optional memory of the volume opened at zero pressure (see gapStrain)
      void setCloseGap (bool flag) {closeGap = flag;}
+     void setMinStiffPress (double p) {minStiffPress = p > 0. ? p : 0.; paramVersion++;}
 
      // Accepts the current trial strain values as being on the solution path, and updates
      // all model parameters related to stress/strain states. Return 0 on success.
@@ -244,6 +245,11 @@ private:
      // tr(eps) = elastic + plastic + gap. Off by default (gap always 0).
      bool closeGap;
      double gapStrain, gapStrainCommitted;
+
+     // -minStiffPress pMin: the elastic and plastic moduli are computed at a mean
+     // pressure of at least pMin, so they do not vanish near zero pressure. The
+     // strength (yield surfaces) is unchanged. 0 (default) = original model.
+     double minStiffPress;
 
      void elast2Plast(void);
      // Called by constructor
