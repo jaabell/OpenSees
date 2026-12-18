@@ -1170,6 +1170,8 @@ int PressureDependMultiYield02::setParameter(const char **argv, int argc, Parame
       return param.addObject(12, this);
     } else if (strcmp(argv[0],"cohesion") == 0) {
       return param.addObject(13, this);
+    } else if (strcmp(argv[0],"minStiffPress") == 0) {
+      return param.addObject(14, this);
     }
   }
   return -1;
@@ -1193,6 +1195,9 @@ int PressureDependMultiYield02::updateParameter(int responseID, Information &inf
     cohesionx[matN] = info.theDouble;
     setUpSurfaces(mGredu);
     initSurfaceUpdate();
+  } else if (responseID==14) {
+    // per copy (not per material tag): -minStiffPress switched on/off during a run
+    minStiffPress = info.theDouble > 0. ? info.theDouble : 0.;
   }
 
   // used by BBarFourNodeQuadUP element
