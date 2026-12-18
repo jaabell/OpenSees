@@ -155,6 +155,7 @@
 #define MAT_TAG_Bond_SP01                       27
 #define MAT_TAG_Hysteretic2			28
 #define MAT_TAG_SteelDRC			29
+#define MAT_TAG_SteelDRCV			35
 #define MAT_TAG_Concrete04                      30
 #define MAT_TAG_SecantConcrete                  31
 #define MAT_TAG_ContinuumUniaxial               32
@@ -933,6 +934,9 @@
 #define ELE_TAG_ThermalBoundaryTri6    33102 // Jose Abell & Jose Larenas (UANDES)
 #define ELE_TAG_KinematicCoupling      33103 // N. Mora Bowen, P. Palacios, J.A. Abell
 #define ELE_TAG_DistributingCoupling   33104 // N. Mora Bowen, P. Palacios, J.A. Abell
+#define ELE_TAG_TenNodeTetrahedronUP       273
+#define ELE_TAG_SSPtetUP                   274
+#define ELE_TAG_Tri31UP                    275
 
 #define FRN_TAG_Coulomb            1
 #define FRN_TAG_VelDependent       2

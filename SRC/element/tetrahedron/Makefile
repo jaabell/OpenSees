@@ -1,6 +1,6 @@
 include ../../../Makefile.def
 
-OBJS       = FourNodeTetrahedron.o TenNodeTetrahedron.o TenNodeTetrahedronThermal.o ThermalBoundaryTri6.o
+OBJS       = FourNodeTetrahedron.o SSPtetUP.o TenNodeTetrahedron.o TenNodeTetrahedronUP.o TenNodeTetrahedronThermal.o ThermalBoundaryTri6.o
 
 
 all:         $(OBJS)

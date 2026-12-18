@@ -139,6 +139,7 @@
 #include "UVCuniaxial.h"
 #include "SLModel.h"
 #include "SteelDRC.h"
+#include "SteelDRCV.h"
 #include "Cast.h"
 #include "snap/Clough.h"
 #include "limitState/LimitStateMaterial.h"
@@ -415,6 +416,7 @@
 #include "gradientInelasticBeamColumn/GradientInelasticBeamColumn2d.h"
 #include "gradientInelasticBeamColumn/GradientInelasticBeamColumn3d.h"
 #include "triangle/Tri31.h"
+#include "triangle/Tri31UP.h"
 #include "fourNodeQuad/SixNodeTri.h"
 
 #include "UWelements/SSPquad.h"
@@ -481,6 +483,8 @@
 #include "bezierTetrahedron/BezierTet10.h"
 #include "ladrunoBrick/LadrunoBrick.h"
 #include "ladrunoEmbeddedRebar/LadrunoEmbeddedRebar.h"
+#include "tetrahedron/SSPtetUP.h"
+#include "tetrahedron/TenNodeTetrahedronUP.h"
 
 #include "mvlem/MVLEM.h"		// Kristijan Kolozvari
 #include "mvlem/SFI_MVLEM.h"	// Kristijan Kolozvari
@@ -1097,6 +1101,13 @@ FEM_ObjectBrokerAllClasses::getNewElement(int classTag)
 
     case ELE_TAG_LadrunoEmbeddedRebar:
       return new LadrunoEmbeddedRebar();
+    case ELE_TAG_SSPtetUP:
+      return new SSPtetUP();
+    case ELE_TAG_Tri31UP:
+      return new Tri31UP();
+
+    case ELE_TAG_TenNodeTetrahedronUP:
+      return new TenNodeTetrahedronUP();
 	
 	case ELE_TAG_PML2D:
 	  return new PML2D();
@@ -1992,7 +2003,10 @@ FEM_ObjectBrokerAllClasses::getNewUniaxialMaterial(int classTag)
 
 	case MAT_TAG_SteelDRC:
 	    return new SteelDRC();
-	    
+
+	case MAT_TAG_SteelDRCV:
+	    return new SteelDRCV();
+
 	case MAT_TAG_Cast:
 	    return new Cast();
 
@@ -3570,4 +3584,3 @@ FEM_ObjectBrokerAllClasses::getParameter(int classTag)
 
   return theRes;
 }
-

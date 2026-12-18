@@ -62,6 +62,7 @@ UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 #include <TenNodeTetrahedron.h>
 #include <TenNodeTetrahedronThermal.h>
 #include <ThermalBoundaryTri6.h>
+#include <TenNodeTetrahedronUP.h>
 
 #include <BeamIntegration.h>
 #include <LobattoBeamIntegration.h>
@@ -240,6 +241,8 @@ void* OPS_MultipleNormalSpring();
 void* OPS_KikuchiBearing();
 void* OPS_YamamotoBiaxialHDR();
 void* OPS_FourNodeTetrahedron();
+void* OPS_SSPtetUP();
+void* OPS_Tri31UP();
 void* OPS_TenNodeTetrahedron();
 void* OPS_TenNodeTetrahedronThermal();
 void* OPS_ThermalBoundaryTri6();
@@ -249,6 +252,7 @@ void* OPS_TenNodeTetrahedronStd();
 void* OPS_BezierTet10();
 void* OPS_LadrunoBrick();
 void* OPS_LadrunoEmbeddedRebar();
+void* OPS_TenNodeTetrahedronUP();
 void* OPS_CatenaryCableElement();
 void *OPS_ASDEmbeddedNodeElement(void);
 void *OPS_KinematicCoupling(void);
@@ -800,6 +804,7 @@ namespace {
 	functionMap.insert(std::make_pair("BeamEndContact3Dp", &OPS_BeamEndContact3Dp));
 	functionMap.insert(std::make_pair("Tri31", &OPS_Tri31NoInfo));
 	functionMap.insert(std::make_pair("tri31", &OPS_Tri31NoInfo));
+	functionMap.insert(std::make_pair("Tri31UP", &OPS_Tri31UP));
 	functionMap.insert(std::make_pair("SSPquad", &OPS_SSPquad));
 	functionMap.insert(std::make_pair("SSPQuad", &OPS_SSPquad));
 	functionMap.insert(std::make_pair("SSPquadUP", &OPS_SSPquadUP));
@@ -829,6 +834,9 @@ namespace {
 	functionMap.insert(std::make_pair("zeroLengthSection", &OPS_ZeroLengthSection));
 	functionMap.insert(std::make_pair("zeroLengthND", &OPS_ZeroLengthND));
 	functionMap.insert(std::make_pair("FourNodeTetrahedron", &OPS_FourNodeTetrahedron));
+	// SSPtet is the existing exactly integrated constant-strain tetrahedron.
+	functionMap.insert(std::make_pair("SSPtet", &OPS_FourNodeTetrahedron));
+	functionMap.insert(std::make_pair("SSPtetUP", &OPS_SSPtetUP));
 	functionMap.insert(std::make_pair("TenNodeTetrahedron", &OPS_TenNodeTetrahedron));
 	functionMap.insert(std::make_pair("TenNodeTetrahedronThermal", &OPS_TenNodeTetrahedronThermal));
 	functionMap.insert(std::make_pair("ThermalBoundaryTri6", &OPS_ThermalBoundaryTri6));
@@ -841,6 +849,7 @@ namespace {
 	functionMap.insert(std::make_pair("ladrunoBrick", &OPS_LadrunoBrick));
 	functionMap.insert(std::make_pair("LadrunoEmbeddedRebar", &OPS_LadrunoEmbeddedRebar));
 	functionMap.insert(std::make_pair("ladrunoEmbeddedRebar", &OPS_LadrunoEmbeddedRebar));
+	functionMap.insert(std::make_pair("TenNodeTetrahedronUP", &OPS_TenNodeTetrahedronUP));
 	functionMap.insert(std::make_pair("CatenaryCable", &OPS_CatenaryCableElement));
 	functionMap.insert(std::make_pair("ASDEmbeddedNodeElement", &OPS_ASDEmbeddedNodeElement));
 	functionMap.insert(std::make_pair("KinematicCoupling", &OPS_KinematicCoupling));
@@ -874,14 +883,29 @@ namespace {
     }
 }
 
-int
-OPS_Element()
+static void
+initFunctionMap()
 {
     static bool initDone = false;
     if (initDone == false) {
 	setUpFunctions();
 	initDone = true;
     }
+}
+
+// true if OPS_Element() can parse this element type; lets the Tcl
+// interpreter hand element commands it does not parse itself to OPS_Element()
+bool
+OPS_ElementTypeExists(const char *type)
+{
+    initFunctionMap();
+    return functionMap.find(type) != functionMap.end();
+}
+
+int
+OPS_Element()
+{
+    initFunctionMap();
 
     if (OPS_GetNumRemainingInputArgs() < 2) {
 	opserr<<"WARNING too few arguments: element type? tag? ...\n";
