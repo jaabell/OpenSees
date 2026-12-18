@@ -82,6 +82,24 @@
 //   Mass: default is the all-positive lumped mass ρVe/10 (Kadapa Eq. 57) for
 //   explicit dynamics; pass -cMass for the consistent mass (implicit/eigen).
 //
+//   Basis and lumping (Ladruno, opt-in):
+//     -basis bernstein|lagrange   shape functions (default bernstein). With
+//         lagrange the element is the standard isoparametric quadratic tet:
+//         every node DOF is the displacement at that node (mid-edge nodes
+//         included), and the geometry is interpolated from the nodes.
+//     -lumped rowsum|HRZ          lumped mass (default rowsum for bernstein,
+//         HRZ for lagrange). HRZ (Hinton, Rock & Zienkiewicz 1976) scales the
+//         consistent diagonal to the element mass, per direction. For a
+//         straight-sided Lagrange tet it gives ρV/36 per vertex and 4ρV/27
+//         per mid-edge node. The row sum of the Lagrange mass is negative at
+//         the vertices (-ρV/20), so lagrange + rowsum is rejected.
+//     With HRZ the body force and the +z pressure are distributed with the
+//     same nodal weights as the mass (f_a = m_a b / ρ), so self-weight equals
+//     M·g, as the rowsum Bernstein element already does. With -cMass the body
+//     force stays the consistent ∫N b dV.
+//     Reference: Hinton, E., Rock, T. and Zienkiewicz, O.C. (1976), Earthquake
+//       Engng Struct. Dyn. 4(3):245-249. doi:10.1002/eqe.4290040305
+//
 // Recorder responses:
 //   "forces"              → 30 resisting force components
 //   "stresses"            → σ_xx,yy,zz,xy,yz,zx at each GP (24 total)
@@ -142,7 +160,9 @@ class BezierTet10 : public Element, public DRMHigherOrderNode
                 bool useBbar = false, bool cMass = false,
                 double pressure = 0.0,
                 int geomMethodID = 0,    // Ladruno — 0 = SolidTransformation::METHOD_LINEAR
-                int fbarMode = 0);       // Ladruno — F-bar variant: 0=centroid, 1=mean-dilatation
+                int fbarMode = 0,        // Ladruno — F-bar variant: 0=centroid, 1=mean-dilatation
+                bool lagrange = false,   // Ladruno — Lagrange basis instead of Bernstein
+                bool hrz = false);       // Ladruno — HRZ lumped mass instead of the row sum
 
     // Null constructor (for parallel/database reconstruction)
     BezierTet10();
@@ -244,6 +264,7 @@ class BezierTet10 : public Element, public DRMHigherOrderNode
 
     // Map Lagrange node positions to Bézier control points
     void computeControlPoints();
+    void computeLumpWeights();   // Ladruno — HRZ nodal weights (unit density)
 
     // Element volume
     double computeVolume() const;
@@ -354,6 +375,9 @@ class BezierTet10 : public Element, public DRMHigherOrderNode
     bool useBbar;               // B-bar for near-incompressibility
     bool cMass;                 // true = consistent mass; false = lumped (ρVe/10)
     int  fbarMode;              // Ladruno — F-bar variant (FBAR_CENTROID / FBAR_MEAN)
+    bool lagrange;              // Ladruno — true = Lagrange basis (nodal DOFs), false = Bernstein
+    bool hrzMass;               // Ladruno — true = HRZ lumped mass (when !cMass)
+    double lumpW[NEN];          // Ladruno — HRZ weights: m_a = ρ·lumpW[a], Σ lumpW = V
 
     Vector Q;                   // 30×1 applied load vector
 

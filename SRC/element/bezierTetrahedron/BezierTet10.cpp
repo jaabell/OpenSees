@@ -163,12 +163,14 @@ BezierTet10::BezierTet10(int tag,
                          NDMaterial &m, double r,
                          double bx, double by, double bz,
                          bool bbar, bool cmass, double press,
-                         int geomMethodID, int fbar)
+                         int geomMethodID, int fbar,
+                         bool lagr, bool hrz)
   : Element(tag, ELE_TAG_BezierTet10),
     theMaterial(0),
     connectedExternalNodes(NEN),
     rho(r), pressure(press),
     useBbar(bbar), cMass(cmass), fbarMode(fbar),   // Ladruno — F-bar variant
+    lagrange(lagr), hrzMass(hrz),                  // Ladruno — basis / lumping
     Q(NELD), applyLoad(0), Ki(0), theGeom(0)   // Ladruno — geometry method
 {
     // Ladruno: geometry-method layer (linear default / corot). Linear is the
@@ -209,6 +211,7 @@ BezierTet10::BezierTet10(int tag,
     for (int i = 0; i < NEN; i++) {
         theNodes[i] = 0;
         controlPts[i][0] = controlPts[i][1] = controlPts[i][2] = 0.0;
+        lumpW[i] = 0.0;
     }
 
     // Allocate 3D materials at the NGAUSS Gauss points
@@ -230,6 +233,7 @@ BezierTet10::BezierTet10()
     connectedExternalNodes(NEN),
     rho(0.0), pressure(0.0),
     useBbar(false), cMass(false), fbarMode(FBAR_CENTROID),   // Ladruno — F-bar variant
+    lagrange(false), hrzMass(false),                         // Ladruno — basis / lumping
     Q(NELD), applyLoad(0), Ki(0), theGeom(0)   // Ladruno — geometry method
 {
     // Ladruno: broker/database reconstruction path — recvSelf rebuilds the real
@@ -242,6 +246,7 @@ BezierTet10::BezierTet10()
     for (int i = 0; i < NEN; i++) {
         theNodes[i] = 0;
         controlPts[i][0] = controlPts[i][1] = controlPts[i][2] = 0.0;
+        lumpW[i] = 0.0;
     }
 
 }
@@ -307,7 +312,8 @@ void BezierTet10::setDomain(Domain *theDomain)
     //  nodes at the edge midpoints ⇒ control points = nodes (P = X).
     //  A curved mesh breaks the interpolatory Dirichlet BCs and under-
     //  integrates BᵀDB. Warn; curved support + Eq. 14 is a follow-up.
-    for (int e = 0; e < 6; e++) {
+    //  (The Lagrange basis is isoparametric, so curved edges are fine there.)
+    for (int e = 0; e < 6 && !lagrange; e++) {
         const Vector &Xc1 = theNodes[edgeV[e][0]]->getCrds();
         const Vector &Xc2 = theNodes[edgeV[e][1]]->getCrds();
         const Vector &Xm  = theNodes[4 + e]->getCrds();
@@ -550,6 +556,22 @@ const Matrix &BezierTet10::getMass()
         return M_return;
     }
 
+    if (!cMass && hrzMass) {
+        // ─── HRZ lumped mass (Hinton, Rock & Zienkiewicz 1976) ─
+        //   M_aa = ρ·lumpW[a] per direction, lumpW = consistent diagonal
+        //   scaled to the volume (computeLumpWeights). Positive and mass-
+        //   conserving for either basis; Lagrange straight-sided tet:
+        //   V/36 per vertex, 4V/27 per mid-edge node.
+        for (int a = 0; a < NEN; a++) {
+            double m = rhoEff * lumpW[a];
+            M_return(3*a,     3*a)     = m;
+            M_return(3*a + 1, 3*a + 1) = m;
+            M_return(3*a + 2, 3*a + 2) = m;
+        }
+        massCache.fill(M_return, mcSig, 1 + NGAUSS, theNodes, NEN, 3);   // Ladruno (ADR-77 G2 ext)
+        return M_return;
+    }
+
     if (!cMass) {
         // ─── Lumped mass (Kadapa Eq. 57) ──────────────────────
         //   Mᵉ = (ρ Vₑ / 10) · diag[1₁₀, 1₁₀, 1₁₀]
@@ -693,7 +715,17 @@ const Vector &BezierTet10::getResistingForce()
     double bx = (applyLoad == 1) ? appliedB[0] : b[0];
     double by = (applyLoad == 1) ? appliedB[1] : b[1];
     double bz = (applyLoad == 1) ? appliedB[2] : b[2];
-    if (bx != 0.0 || by != 0.0 || bz != 0.0 || pressure != 0.0) {
+    if ((bx != 0.0 || by != 0.0 || bz != 0.0 || pressure != 0.0) && !cMass && hrzMass) {
+        // Ladruno: with the HRZ mass the body force (and the +z pressure hack)
+        // use the same nodal weights as the mass, f_a = lumpW[a]·b, so the
+        // self-weight is exactly M·g (as for the rowsum Bernstein element).
+        for (int a = 0; a < NEN; a++) {
+            P_return(3*a)     -= lumpW[a] * bx;
+            P_return(3*a + 1) -= lumpW[a] * by;
+            P_return(3*a + 2) -= lumpW[a] * (bz + pressure);
+        }
+    }
+    else if (bx != 0.0 || by != 0.0 || bz != 0.0 || pressure != 0.0) {
         for (int gp = 0; gp < NGAUSS; gp++) {
             double w = GP4_w[gp];
             double N[NEN];
@@ -1230,6 +1262,21 @@ void BezierTet10::shapeFunctions(double L1, double L2, double L3,
 {
     double L4 = 1.0 - L1 - L2 - L3;
 
+    if (lagrange) {
+        // Ladruno: quadratic Lagrange basis (TenNodeTetrahedron node order).
+        N[0] = L1 * (2.0 * L1 - 1.0);
+        N[1] = L2 * (2.0 * L2 - 1.0);
+        N[2] = L3 * (2.0 * L3 - 1.0);
+        N[3] = L4 * (2.0 * L4 - 1.0);
+        N[4] = 4.0 * L1 * L2;
+        N[5] = 4.0 * L2 * L3;
+        N[6] = 4.0 * L1 * L3;
+        N[7] = 4.0 * L1 * L4;
+        N[8] = 4.0 * L3 * L4;
+        N[9] = 4.0 * L2 * L4;
+        return;
+    }
+
     N[0] = L1 * L1;        // N1  vertex 1
     N[1] = L2 * L2;        // N2  vertex 2
     N[2] = L3 * L3;        // N3  vertex 3
@@ -1248,6 +1295,23 @@ void BezierTet10::shapeDerivatives(double L1, double L2, double L3,
 {
     //  ∂Nₐ/∂L1, ∂Nₐ/∂L2, ∂Nₐ/∂L3 with L4 = 1-L1-L2-L3 (∂L4/∂Lk = -1).
     double L4 = 1.0 - L1 - L2 - L3;
+
+    if (lagrange) {
+        // Ladruno: Lagrange basis. Vertex a: ∂N/∂La = 4La-1; vertex 4:
+        // ∂N4/∂Lk = -(4L4-1); mid-edge (i,j): 4(Lj ∂Li + Li ∂Lj), ∂L4/∂Lk = -1.
+        const double c4 = -(4.0 * L4 - 1.0);
+        dN[0][0] = 4.0*L1 - 1.0; dN[1][0] = 0.0;          dN[2][0] = 0.0;
+        dN[0][1] = 0.0;          dN[1][1] = 4.0*L2 - 1.0; dN[2][1] = 0.0;
+        dN[0][2] = 0.0;          dN[1][2] = 0.0;          dN[2][2] = 4.0*L3 - 1.0;
+        dN[0][3] = c4;           dN[1][3] = c4;           dN[2][3] = c4;
+        dN[0][4] = 4.0*L2;       dN[1][4] = 4.0*L1;       dN[2][4] = 0.0;          // 4 L1 L2
+        dN[0][5] = 0.0;          dN[1][5] = 4.0*L3;       dN[2][5] = 4.0*L2;       // 4 L2 L3
+        dN[0][6] = 4.0*L3;       dN[1][6] = 0.0;          dN[2][6] = 4.0*L1;       // 4 L1 L3
+        dN[0][7] = 4.0*(L4-L1);  dN[1][7] = -4.0*L1;      dN[2][7] = -4.0*L1;      // 4 L1 L4
+        dN[0][8] = -4.0*L3;      dN[1][8] = -4.0*L3;      dN[2][8] = 4.0*(L4-L3);  // 4 L3 L4
+        dN[0][9] = -4.0*L2;      dN[1][9] = 4.0*(L4-L2);  dN[2][9] = -4.0*L2;      // 4 L2 L4
+        return;
+    }
 
     // ∂N/∂L1
     dN[0][0] =  2.0 * L1;          // L1²
@@ -1458,13 +1522,54 @@ void BezierTet10::computeControlPoints()
         for (int d = 0; d < 3; d++)
             controlPts[i][d] = X[i][d];
 
-    // Mid-edges
+    // Mid-edges. Ladruno: with the Lagrange basis the geometry is
+    // interpolated from the nodes themselves (isoparametric), P = X.
     for (int e = 0; e < 6; e++) {
         int a = edgeV[e][0], bnode = edgeV[e][1];
         for (int d = 0; d < 3; d++)
-            controlPts[4 + e][d] =
+            controlPts[4 + e][d] = lagrange ? X[4 + e][d] :
                 2.0 * (X[4 + e][d] - 0.25 * X[a][d] - 0.25 * X[bnode][d]);
     }
+
+    this->computeLumpWeights();
+}
+
+
+// Ladruno: HRZ nodal weights for unit density. lumpW[a] = Mc_aa·V/ΣMc_bb with
+// Mc_aa = ∫Nₐ² dΩ (same 4×4×4 collapsed-Duffy rule as the consistent mass;
+// exact for straight and curved quadratic geometry) and V = ∫dΩ. Computed for
+// either basis; used only with -lumped HRZ.
+void BezierTet10::computeLumpWeights()
+{
+    double diag[NEN] = {0.0};
+    double V = 0.0;
+    for (int i = 0; i < 4; i++) {
+        double a = GL4_t[i];
+        for (int j = 0; j < 4; j++) {
+            double bb = GL4_t[j];
+            for (int k = 0; k < 4; k++) {
+                double cc = GL4_t[k];
+                double L1 = a;
+                double L2 = (1.0 - a) * bb;
+                double L3 = (1.0 - a) * (1.0 - bb) * cc;
+                double jac = (1.0 - a) * (1.0 - a) * (1.0 - bb);
+                double w = GL4_w[i] * GL4_w[j] * GL4_w[k] * jac;
+
+                double N[NEN], dN[3][NEN], J[3][3], dN_dx[3][NEN];
+                shapeFunctions(L1, L2, L3, N);
+                shapeDerivatives(L1, L2, L3, dN);
+                double f = w * fabs(computeJacobian(dN, J, dN_dx));
+                V += f;
+                for (int p = 0; p < NEN; p++)
+                    diag[p] += f * N[p] * N[p];
+            }
+        }
+    }
+    double S = 0.0;
+    for (int p = 0; p < NEN; p++)
+        S += diag[p];
+    for (int p = 0; p < NEN; p++)
+        lumpW[p] = (S > 0.0) ? diag[p] * V / S : 0.0;
 }
 
 
@@ -1603,7 +1708,8 @@ int BezierTet10::sendSelf(int commitTag, Channel &theChannel)
         iData(i == 0 ? 12 : 16 + i) = matDbTag;
     }
     iData(13) = useBbar ? 1 : 0;
-    iData(14) = cMass ? 1 : 0;
+    // Ladruno: slot 14 = cMass (0/1) + 2·HRZ + 10·Lagrange (old files: 0/1).
+    iData(14) = (cMass ? 1 : 0) + (hrzMass ? 2 : 0) + (lagrange ? 10 : 0);
     iData(15) = theGeom->getMethodID();   // Ladruno — geometry method
     iData(16) = fbarMode;                 // Ladruno — F-bar variant
 
@@ -1639,7 +1745,9 @@ int BezierTet10::recvSelf(int commitTag, Channel &theChannel,
         connectedExternalNodes(i) = iData(i + 1);
     int matClassTag = iData(11);
     useBbar = (iData(13) == 1);
-    cMass = (iData(14) == 1);
+    cMass    = (iData(14) % 2) == 1;        // Ladruno — see sendSelf slot 14
+    hrzMass  = ((iData(14) / 2) % 5) == 1;
+    lagrange = (iData(14) / 10) == 1;
     fbarMode = iData(16);                 // Ladruno — F-bar variant
 
     // Ladruno: rebuild the geometry method from the serialized id (Linear
@@ -1714,6 +1822,9 @@ void BezierTet10::Print(OPS_Stream &s, int flag)
         s << "\tConnected external nodes:  " << connectedExternalNodes;
         s << "\tmass density:  " << rho << endln;
         s << "\tB-bar formulation: " << (useBbar ? "yes" : "no") << endln;
+        s << "\tbasis: " << (lagrange ? "lagrange" : "bernstein")
+          << ", mass: " << (cMass ? "consistent" : (hrzMass ? "lumped HRZ" : "lumped rowsum"))
+          << endln;
         s << "\tbody forces:  " << b[0] << " " << b[1] << " " << b[2] << endln;
 
         s << "\tStress (Gauss):" << endln;
@@ -1732,6 +1843,7 @@ void BezierTet10::Print(OPS_Stream &s, int flag)
         }
         s << "], ";
         s << "\"bbar\": " << (useBbar ? "true" : "false") << ", ";
+        s << "\"basis\": \"" << (lagrange ? "lagrange" : "bernstein") << "\", ";
         s << "\"material\": \"" << theMaterial[0]->getTag() << "\"}";
     }
 }
