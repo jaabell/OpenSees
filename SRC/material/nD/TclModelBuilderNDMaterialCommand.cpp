@@ -1021,12 +1021,26 @@ TclModelBuilderNDMaterialCommand (ClientData clientData, Tcl_Interp *interp, int
 			"volLimit3 (=0.7)", "Atmospheric pressure (=101)", "cohesi (=.1)",
 	        "Hv (=0)", "Pv (=1.)" };
 
-	// optional flag after all the numbers
+	// optional flags after all the numbers: -closeGap, -minStiffPress pMin (any order)
 	bool closeGap = false;
-	if (strcmp(argv[argc-1], "-closeGap") == 0) {
-	    closeGap = true;
-	    argc--;
+	double minStiffPress = 0.;
+	int firstOpt = argc;
+	for (int i=3; i<argc; i++) {
+	    if (strcmp(argv[i], "-closeGap") == 0) {
+		if (firstOpt > i) firstOpt = i;
+		closeGap = true;
+	    }
+	    else if (strcmp(argv[i], "-minStiffPress") == 0) {
+		if (firstOpt > i) firstOpt = i;
+		if (i+1 >= argc || Tcl_GetDouble(interp, argv[i+1], &minStiffPress) != TCL_OK
+		    || minStiffPress < 0.) {
+		    opserr << "WARNING PressureDependMultiYield02: invalid -minStiffPress value" << endln;
+		    return TCL_ERROR;
+		}
+		i++;
+	    }
 	}
+	argc = firstOpt;
 
 	if (argc < (3+numParam)) {
 	    opserr << "WARNING insufficient arguments\n";
@@ -1040,7 +1054,7 @@ TclModelBuilderNDMaterialCommand (ClientData clientData, Tcl_Interp *interp, int
 	    opserr << arg[13] << "? "<< arg[14] << "? "<< arg[15] << "? "<< "\n";
 	    opserr << arg[16] << "? "<< arg[17] << "? "<< arg[18] << "? "<< "\n";
 	    opserr << arg[19] << "? "<< arg[20] << "? "<< arg[21] << "? "<< "\n";
-		opserr << arg[22] << "? "<< arg[23] << "? <-closeGap>" << endln;
+		opserr << arg[22] << "? "<< arg[23] << "? <-closeGap> <-minStiffPress pMin>" << endln;
 	    return TCL_ERROR;
 	}
 
@@ -1100,6 +1114,7 @@ TclModelBuilderNDMaterialCommand (ClientData clientData, Tcl_Interp *interp, int
 					  param[22], param[23], param[24], param[25]);
 
 	   temp->setCloseGap(closeGap);
+	   temp->setMinStiffPress(minStiffPress);
 	   theMaterial = temp;
 	   if (gredu != 0) {
 		   delete [] gredu;
