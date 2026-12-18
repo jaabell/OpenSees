@@ -62,7 +62,7 @@ def brick(opt, ev, gx, n=200, set_after_stage=None):
     assert ops.analyze(10) == 0
     ops.updateMaterialStage("-material", 1, "-stage", 1)
     if set_after_stage is not None:
-        ops.setParameter("-val", set_after_stage, "-ele", 1, "minStiffPress", 1)
+        ops.setParameter("-val", set_after_stage, "-ele", 1, "minStiffPress", "1")  # tags after the name: strings
     ops.integrator("LoadControl", 1.0 / n)
     out = []
     for _ in range((len(ev) - 2) * n):
