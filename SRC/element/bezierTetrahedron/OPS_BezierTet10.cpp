@@ -37,6 +37,7 @@
 //                       <-bbar> <-cMass> <-rho $r>
 //                       <-bodyForce $b1 $b2 $b3> <-pressure $p>
 //                       <-geom linear|corot|finite>
+//                       <-basis bernstein|lagrange> <-lumped rowsum|HRZ>
 //
 // Required arguments:
 //   $tag        - unique element tag
@@ -47,6 +48,14 @@
 // Optional arguments:
 //   -bbar               - use B-bar formulation (near-incompressibility)
 //   -cMass              - consistent mass (default is lumped ρVe/10, Eq. 57)
+//   -basis bernstein|lagrange - shape functions (default bernstein). lagrange =
+//                         standard isoparametric quadratic tet: all DOFs are
+//                         nodal displacements (no control-value semantics).
+//   -lumped rowsum|HRZ  - lumping of the (non -cMass) mass. Default rowsum
+//                         (ρV/10 per node) for bernstein, HRZ for lagrange
+//                         (ρV/36 per vertex, 4ρV/27 per mid-edge, straight
+//                         edges). lagrange + rowsum is rejected (negative vertex
+//                         masses). With HRZ the body force uses the mass weights.
 //   -rho $r             - mass density (else taken from the material)
 //   -bodyForce $b1..$b3 - body force per unit volume (rampable via SelfWeight)
 //   -pressure $p        - volume "pressure" hack acting in +z (as BezierTri6)
@@ -105,7 +114,8 @@ void *OPS_BezierTet10()
         opserr << "WARNING insufficient arguments\n"
                << "Want: element BezierTet10 tag nd1 nd2 nd3 nd4 nd5 nd6 nd7 "
                   "nd8 nd9 nd10 matTag <-bbar> <-cMass> <-rho r> "
-                  "<-bodyForce b1 b2 b3> <-pressure p>\n";
+                  "<-bodyForce b1 b2 b3> <-pressure p> "
+                  "<-basis bernstein|lagrange> <-lumped rowsum|HRZ>\n";
         return 0;
     }
 
@@ -141,6 +151,8 @@ void *OPS_BezierTet10()
     double b1 = 0.0, b2 = 0.0, b3 = 0.0;
     bool useBbar = false;
     bool cMass = false;
+    bool lagrange = false;   // -basis (Ladruno)
+    int lumping = -1;        // -lumped (Ladruno): -1 = basis default, 0 = rowsum, 1 = HRZ
     int geomMethodID = SolidTransformation::METHOD_LINEAR;   // -geom (Ladruno)
     int fbarMode = BezierTet10::FBAR_CENTROID;               // -fbar (Ladruno)
 
@@ -196,6 +208,41 @@ void *OPS_BezierTet10()
             b1 = bData[0];
             b2 = bData[1];
             b3 = bData[2];
+        }
+        else if (strcmp(option, "-basis") == 0) {
+            if (OPS_GetNumRemainingInputArgs() < 1) {
+                opserr << "WARNING -basis needs a value for BezierTet10 " << tag
+                       << " (use bernstein|lagrange)\n";
+                return 0;
+            }
+            const char *bs = OPS_GetString();
+            if (strcmp(bs, "bernstein") == 0 || strcmp(bs, "Bernstein") == 0 ||
+                strcmp(bs, "bezier") == 0 || strcmp(bs, "Bezier") == 0)
+                lagrange = false;
+            else if (strcmp(bs, "lagrange") == 0 || strcmp(bs, "Lagrange") == 0)
+                lagrange = true;
+            else {
+                opserr << "WARNING unknown -basis '" << bs << "' for BezierTet10 "
+                       << tag << " (use bernstein|lagrange)\n";
+                return 0;
+            }
+        }
+        else if (strcmp(option, "-lumped") == 0 || strcmp(option, "-lumping") == 0) {
+            if (OPS_GetNumRemainingInputArgs() < 1) {
+                opserr << "WARNING -lumped needs a value for BezierTet10 " << tag
+                       << " (use rowsum|HRZ)\n";
+                return 0;
+            }
+            const char *lm = OPS_GetString();
+            if (strcmp(lm, "rowsum") == 0 || strcmp(lm, "rowSum") == 0)
+                lumping = 0;
+            else if (strcmp(lm, "HRZ") == 0 || strcmp(lm, "hrz") == 0)
+                lumping = 1;
+            else {
+                opserr << "WARNING unknown -lumped '" << lm << "' for BezierTet10 "
+                       << tag << " (use rowsum|HRZ)\n";
+                return 0;
+            }
         }
         else if (strcmp(option, "-noMassCache") == 0) {
             massCacheOn = false;   // Ladruno (ADR-77 G2 ext): A/B escape
@@ -293,13 +340,26 @@ void *OPS_BezierTet10()
         return 0;
     }
 
+    // Ladruno: lumping default follows the basis; the Lagrange row sum has
+    // negative vertex masses (-ρV/20) and is rejected.
+    if (lumping < 0)
+        lumping = lagrange ? 1 : 0;
+    if (lagrange && lumping == 0) {
+        opserr << "WARNING BezierTet10 " << tag
+               << ": -basis lagrange cannot use -lumped rowsum (negative vertex "
+                  "masses); use -lumped HRZ or -cMass\n";
+        return 0;
+    }
+    bool hrz = (lumping == 1);
+
     // ─── Create element ───────────────────────────────────────
     Element *theEle = new BezierTet10(tag,
                                       iData[1], iData[2], iData[3], iData[4],
                                       iData[5], iData[6], iData[7], iData[8],
                                       iData[9], iData[10],
                                       *theMat, rho, b1, b2, b3,
-                                      useBbar, cMass, pressure, geomMethodID, fbarMode);
+                                      useBbar, cMass, pressure, geomMethodID, fbarMode,
+                                      lagrange, hrz);
 
     if (theEle == 0) {
         opserr << "WARNING ran out of memory creating BezierTet10 " << tag << "\n";
