@@ -29,7 +29,7 @@ def material(opt):
                    0.0, 1.0, *opt)
 
 
-def brick(opt, ev, gx, n=200):
+def brick(opt, ev, gx, n=200, set_after_stage=None):
     """One brick, prescribed volumetric strain ev[k] and shear gx[k] at time k.
     Returns [p, txz] after each step."""
     ops.wipe()
@@ -61,6 +61,8 @@ def brick(opt, ev, gx, n=200):
     ops.updateMaterialStage("-material", 1, "-stage", 0)
     assert ops.analyze(10) == 0
     ops.updateMaterialStage("-material", 1, "-stage", 1)
+    if set_after_stage is not None:
+        ops.setParameter("-val", set_after_stage, "-ele", 1, "minStiffPress", 1)
     ops.integrator("LoadControl", 1.0 / n)
     out = []
     for _ in range((len(ev) - 2) * n):
@@ -86,6 +88,12 @@ def test_option_order_and_effect():
     b = brick(["-closeGap", "-minStiffPress", 30.0], EV, GX)
     assert a == b
     assert max(abs(x[0] - y[0]) for x, y in zip(a, brick(["-closeGap"], EV, GX))) > 1.0
+
+
+def test_set_parameter_during_the_run():
+    """setParameter ... minStiffPress $matTag switches the option on (and off) mid-run."""
+    assert brick([], EV, GX, set_after_stage=30.0) == brick(["-minStiffPress", 30.0], EV, GX)
+    assert brick(["-minStiffPress", 30.0], EV, GX, set_after_stage=0.0) == brick([], EV, GX)
 
 
 def test_bulk_modulus_at_low_pressure():
