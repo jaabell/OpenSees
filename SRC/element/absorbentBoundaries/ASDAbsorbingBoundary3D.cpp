@@ -44,6 +44,120 @@
 #include <string>
 #include <array>
 #include <cmath>
+#include <map>
+#include <tuple>
+
+namespace {
+
+    // Shared input time series.
+    //
+    // Every element of an absorbing layer is usually given the same three input
+    // motions. Copying them per element costs the whole series per element
+    // (210 KB for three 4500-point Path series), which dominates the memory of
+    // the layer. Elements built from the same source series, or restored from
+    // the same database record, share one copy here, reference-counted. The
+    // shared copy is still private to the elements, so later changes to the
+    // source series do not reach them, as before.
+    struct SharedSeries {
+        TimeSeries* ts = nullptr;
+        int refs = 0;
+    };
+    // key of a series built from a source: (source address, tag, class tag)
+    typedef std::tuple<const TimeSeries*, int, int> SourceKey;
+    // key of a received series: (class tag, db tag, commit tag)
+    typedef std::tuple<int, int, int> RecvKey;
+
+    std::map<TimeSeries*, SharedSeries>& sharedSeries() {
+        static std::map<TimeSeries*, SharedSeries> m; return m;
+    }
+    std::map<SourceKey, TimeSeries*>& seriesBySource() {
+        static std::map<SourceKey, TimeSeries*> m; return m;
+    }
+    std::map<RecvKey, TimeSeries*>& seriesByRecord() {
+        static std::map<RecvKey, TimeSeries*> m; return m;
+    }
+
+    TimeSeries* acquireFromSource(TimeSeries* src) {
+        SourceKey key(src, src->getTag(), src->getClassTag());
+        auto it = seriesBySource().find(key);
+        if (it != seriesBySource().end()) {
+            sharedSeries()[it->second].refs++;
+            return it->second;
+        }
+        TimeSeries* copy = src->getCopy();
+        if (copy == nullptr)
+            return nullptr;
+        SharedSeries& sh = sharedSeries()[copy];
+        sh.ts = copy;
+        sh.refs = 1;
+        seriesBySource()[key] = copy;
+        return copy;
+    }
+
+    void releaseSeries(TimeSeries* ts) {
+        if (ts == nullptr)
+            return;
+        auto it = sharedSeries().find(ts);
+        if (it == sharedSeries().end()) {
+            delete ts;   // not registered (should not happen)
+            return;
+        }
+        if (--it->second.refs > 0)
+            return;
+        sharedSeries().erase(it);
+        for (auto s = seriesBySource().begin(); s != seriesBySource().end();) {
+            if (s->second == ts) s = seriesBySource().erase(s); else ++s;
+        }
+        for (auto r = seriesByRecord().begin(); r != seriesByRecord().end();) {
+            if (r->second == ts) r = seriesByRecord().erase(r); else ++r;
+        }
+        delete ts;
+    }
+
+    // Gives the series a db tag (shared by every element that holds it).
+    int seriesDbTag(TimeSeries* ts, Channel& theChannel) {
+        int dbtag = ts->getDbTag();
+        if (dbtag == 0) {
+            dbtag = theChannel.getDbTag();
+            ts->setDbTag(dbtag);
+        }
+        return dbtag;
+    }
+
+    // Receives a series, or reuses the copy already received from the same
+    // record. Streams (sockets, MPI) are always read so they stay in step; a
+    // database is random access, so a known record is not read again.
+    TimeSeries* recvSeries(int classtag, int dbtag, int commitTag,
+                           Channel& theChannel, FEM_ObjectBroker& theBroker) {
+        RecvKey key(classtag, dbtag, commitTag);
+        auto it = (dbtag != 0) ? seriesByRecord().find(key) : seriesByRecord().end();
+        bool known = (it != seriesByRecord().end());
+        if (known && theChannel.isDatastore()) {
+            sharedSeries()[it->second].refs++;
+            return it->second;
+        }
+        TimeSeries* ts = theBroker.getNewTimeSeries(classtag);
+        if (ts == nullptr)
+            return nullptr;
+        ts->setDbTag(dbtag);
+        if (ts->recvSelf(commitTag, theChannel, theBroker) < 0) {
+            delete ts;
+            return nullptr;
+        }
+        if (known) {
+            delete ts;
+            sharedSeries()[it->second].refs++;
+            return it->second;
+        }
+        SharedSeries& sh = sharedSeries()[ts];
+        sh.ts = ts;
+        sh.refs = 1;
+        if (dbtag != 0)
+            seriesByRecord()[key] = ts;
+        return ts;
+    }
+
+}
 
 namespace {
 
@@ -664,23 +778,21 @@ ASDAbsorbingBoundary3D::ASDAbsorbingBoundary3D(
     m_node_ids(7) = node8;
 
     // copy time-series
+    // share the time-series (one copy per source series, see SharedSeries)
     if (actionx)
-        m_tsx = actionx->getCopy();
+        m_tsx = acquireFromSource(actionx);
     if (actiony)
-        m_tsy = actiony->getCopy();
+        m_tsy = acquireFromSource(actiony);
     if (actionz)
-        m_tsz = actionz->getCopy();
+        m_tsz = acquireFromSource(actionz);
 }
 
 ASDAbsorbingBoundary3D::~ASDAbsorbingBoundary3D()
 {
     // delete time-series
-    if (m_tsx)
-        delete m_tsx;
-    if (m_tsy)
-        delete m_tsy;
-    if (m_tsz)
-        delete m_tsz;
+    releaseSeries(m_tsx);
+    releaseSeries(m_tsy);
+    releaseSeries(m_tsz);
 }
 
 const char* ASDAbsorbingBoundary3D::getClassType(void) const
@@ -1044,12 +1156,8 @@ int ASDAbsorbingBoundary3D::sendSelf(int commitTag, Channel& theChannel)
     // time series data
     if (m_tsx) {
         idData(pos++) = 1;
-        int dbtag = m_tsx->getDbTag();
+        int dbtag = seriesDbTag(m_tsx, theChannel);
         int classtag = m_tsx->getClassTag();
-        if (dbtag == 0) {
-            dbtag = theChannel.getDbTag();
-            m_tsx->setDbTag(dbtag);
-        }
         idData(pos++) = classtag;
         idData(pos++) = dbtag;
     }
@@ -1060,12 +1168,8 @@ int ASDAbsorbingBoundary3D::sendSelf(int commitTag, Channel& theChannel)
     }
     if (m_tsy) {
         idData(pos++) = 1;
-        int dbtag = m_tsy->getDbTag();
+        int dbtag = seriesDbTag(m_tsy, theChannel);
         int classtag = m_tsy->getClassTag();
-        if (dbtag == 0) {
-            dbtag = theChannel.getDbTag();
-            m_tsy->setDbTag(dbtag);
-        }
         idData(pos++) = classtag;
         idData(pos++) = dbtag;
     }
@@ -1076,12 +1180,8 @@ int ASDAbsorbingBoundary3D::sendSelf(int commitTag, Channel& theChannel)
     }
     if (m_tsz) {
         idData(pos++) = 1;
-        int dbtag = m_tsz->getDbTag();
+        int dbtag = seriesDbTag(m_tsz, theChannel);
         int classtag = m_tsz->getClassTag();
-        if (dbtag == 0) {
-            dbtag = theChannel.getDbTag();
-            m_tsz->setDbTag(dbtag);
-        }
         idData(pos++) = classtag;
         idData(pos++) = dbtag;
     }
@@ -1183,6 +1283,9 @@ int ASDAbsorbingBoundary3D::recvSelf(int commitTag, Channel& theChannel, FEM_Obj
     for (std::size_t i = 0; i < 8; ++i)
         m_node_map[i] = static_cast<std::size_t>(idData(pos++));
     // time series
+    releaseSeries(m_tsx);
+    releaseSeries(m_tsy);
+    releaseSeries(m_tsz);
     m_tsx = nullptr;
     m_tsy = nullptr;
     m_tsz = nullptr;
@@ -1245,39 +1348,24 @@ int ASDAbsorbingBoundary3D::recvSelf(int commitTag, Channel& theChannel, FEM_Obj
     for (int i = 0; i < m_num_dofs; ++i)
         m_R0(i) = vectData(pos++);
 
-    // receive time-series
+    // receive time-series (shared, see SharedSeries)
     if (has_tsx) {
-        m_tsx = theBroker.getNewTimeSeries(tsx_classtag);
+        m_tsx = recvSeries(tsx_classtag, tsx_dbtag, commitTag, theChannel, theBroker);
         if (m_tsx == nullptr) {
-            opserr << "WARNING ASDAbsorbingBoundary3D::recvSelf() - " << this->getTag() << " failed to create TimeSeries (X)\n";
-            return -1;
-        }
-        m_tsx->setDbTag(tsx_dbtag);
-        if (m_tsx->recvSelf(commitTag, theChannel, theBroker) < 0) {
             opserr << "WARNING ASDAbsorbingBoundary3D::recvSelf() - " << this->getTag() << " failed to recv TimeSeries (X)\n";
             return -1;
         }
     }
     if (has_tsy) {
-        m_tsy = theBroker.getNewTimeSeries(tsy_classtag);
+        m_tsy = recvSeries(tsy_classtag, tsy_dbtag, commitTag, theChannel, theBroker);
         if (m_tsy == nullptr) {
-            opserr << "WARNING ASDAbsorbingBoundary3D::recvSelf() - " << this->getTag() << " failed to create TimeSeries (Y)\n";
-            return -1;
-        }
-        m_tsy->setDbTag(tsy_dbtag);
-        if (m_tsy->recvSelf(commitTag, theChannel, theBroker) < 0) {
             opserr << "WARNING ASDAbsorbingBoundary3D::recvSelf() - " << this->getTag() << " failed to recv TimeSeries (Y)\n";
             return -1;
         }
     }
     if (has_tsz) {
-        m_tsz = theBroker.getNewTimeSeries(tsy_classtag);
+        m_tsz = recvSeries(tsz_classtag, tsz_dbtag, commitTag, theChannel, theBroker);
         if (m_tsz == nullptr) {
-            opserr << "WARNING ASDAbsorbingBoundary3D::recvSelf() - " << this->getTag() << " failed to create TimeSeries (Z)\n";
-            return -1;
-        }
-        m_tsz->setDbTag(tsy_dbtag);
-        if (m_tsz->recvSelf(commitTag, theChannel, theBroker) < 0) {
             opserr << "WARNING ASDAbsorbingBoundary3D::recvSelf() - " << this->getTag() << " failed to recv TimeSeries (Z)\n";
             return -1;
         }
