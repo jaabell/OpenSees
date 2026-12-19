@@ -64,8 +64,9 @@ namespace {
         TimeSeries* ts = nullptr;
         int refs = 0;
     };
-    // key of a series built from a source: (source address, tag, class tag)
-    typedef std::tuple<const TimeSeries*, int, int> SourceKey;
+    // key of a series built from a source: (tag, class tag). The interpreter
+    // hands each element a fresh copy, so the address cannot be the key.
+    typedef std::tuple<int, int> SourceKey;
     // key of a received series: (class tag, db tag, commit tag)
     typedef std::tuple<int, int, int> RecvKey;
 
@@ -79,10 +80,26 @@ namespace {
         static std::map<RecvKey, TimeSeries*> m; return m;
     }
 
+    // Same tag and class but different content (a series redefined with the
+    // same tag while elements built from the old one are alive) must not be
+    // shared: compare duration, peak and the factor at a few times.
+    bool sameSeries(TimeSeries* a, TimeSeries* b) {
+        double da = a->getDuration(), db = b->getDuration();
+        if (da != db || a->getPeakFactor() != b->getPeakFactor())
+            return false;
+        double t0 = a->getStartTime();
+        for (int i = 0; i <= 6; ++i) {
+            double t = t0 + da * i / 6.0;
+            if (a->getFactor(t) != b->getFactor(t))
+                return false;
+        }
+        return true;
+    }
+
     TimeSeries* acquireFromSource(TimeSeries* src) {
-        SourceKey key(src, src->getTag(), src->getClassTag());
+        SourceKey key(src->getTag(), src->getClassTag());
         auto it = seriesBySource().find(key);
-        if (it != seriesBySource().end()) {
+        if (it != seriesBySource().end() && sameSeries(it->second, src)) {
             sharedSeries()[it->second].refs++;
             return it->second;
         }
@@ -658,6 +675,12 @@ OPS_ASDAbsorbingBoundary3D(void)
     TimeSeries* fx = nullptr;
     TimeSeries* fy = nullptr;
     TimeSeries* fz = nullptr;
+    // OPS_getTimeSeries returns a copy; the element takes its own (shared)
+    // reference, so free these on every return path.
+    struct SeriesGuard {
+        TimeSeries** p[3];
+        ~SeriesGuard() { for (int i = 0; i < 3; ++i) { delete *p[i]; *p[i] = nullptr; } }
+    } seriesGuard = { { &fx, &fy, &fz } };
     // only on bottom boundaries
     if (bflag & BND_BOTTOM) {
         numData = 1;
