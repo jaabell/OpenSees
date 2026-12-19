@@ -51,6 +51,9 @@
 //   -basis bernstein|lagrange - shape functions (default bernstein). lagrange =
 //                         standard isoparametric quadratic tet: all DOFs are
 //                         nodal displacements (no control-value semantics).
+//   -explicit           - explicit-only storage: no per-element mass cache and
+//                         no cached initial stiffness (formed on demand; same
+//                         results, about 14 KB less per element).
 //   -lumped rowsum|HRZ  - lumping of the (non -cMass) mass. Default rowsum
 //                         (ρV/10 per node) for bernstein, HRZ for lagrange
 //                         (ρV/36 per vertex, 4ρV/27 per mid-edge, straight
@@ -115,7 +118,7 @@ void *OPS_BezierTet10()
                << "Want: element BezierTet10 tag nd1 nd2 nd3 nd4 nd5 nd6 nd7 "
                   "nd8 nd9 nd10 matTag <-bbar> <-cMass> <-rho r> "
                   "<-bodyForce b1 b2 b3> <-pressure p> "
-                  "<-basis bernstein|lagrange> <-lumped rowsum|HRZ>\n";
+                  "<-basis bernstein|lagrange> <-lumped rowsum|HRZ> <-explicit>\n";
         return 0;
     }
 
@@ -128,7 +131,8 @@ void *OPS_BezierTet10()
     }
 
     int tag = iData[0];
-    bool massCacheOn = true;   // Ladruno (ADR-77 G2 ext): default on, guard-checked
+    bool massCacheOn = true;
+    bool explicitOnly = false;   // -explicit (Ladruno)   // Ladruno (ADR-77 G2 ext): default on, guard-checked
 
     // ─── Parse material tag ───────────────────────────────────
     int matTag;
@@ -243,6 +247,9 @@ void *OPS_BezierTet10()
                        << tag << " (use rowsum|HRZ)\n";
                 return 0;
             }
+        }
+        else if (strcmp(option, "-explicit") == 0) {
+            explicitOnly = true;
         }
         else if (strcmp(option, "-noMassCache") == 0) {
             massCacheOn = false;   // Ladruno (ADR-77 G2 ext): A/B escape
@@ -366,6 +373,7 @@ void *OPS_BezierTet10()
         return 0;
     }
 
-    ((BezierTet10 *)theEle)->setMassCache(massCacheOn);   // Ladruno (ADR-77 G2 ext): transient, unserialized
+    ((BezierTet10 *)theEle)->setMassCache(massCacheOn);
+    ((BezierTet10 *)theEle)->setExplicitOnly(explicitOnly);   // Ladruno, serialized   // Ladruno (ADR-77 G2 ext): transient, unserialized
     return theEle;
 }

@@ -97,6 +97,12 @@
 //     same nodal weights as the mass (f_a = m_a b / ρ), so self-weight equals
 //     M·g, as the rowsum Bernstein element already does. With -cMass the body
 //     force stays the consistent ∫N b dV.
+//     -explicit (Ladruno): explicit-only storage. The element keeps no mass
+//         cache and no cached initial stiffness (each a 30×30 matrix, about
+//         14 KB per element together); getMass and getInitialStiff form them on
+//         demand. Results are identical; use it for explicit runs, where the
+//         integrator assembles the mass once and Ki is only read by the
+//         critical-step estimate.
 //     Reference: Hinton, E., Rock, T. and Zienkiewicz, O.C. (1976), Earthquake
 //       Engng Struct. Dyn. 4(3):245-249. doi:10.1002/eqe.4290040305
 //
@@ -131,6 +137,10 @@ class BezierTet10 : public Element, public DRMHigherOrderNode
   public:
       // Ladruno (ADR-77 G2 ext): escape = -noMassCache
       void setMassCache(bool s) { massCache.setEnabled(s); }
+    // Ladruno: explicit-only storage. No per-element mass cache and no cached
+    // initial stiffness; both are formed on demand (same numbers). For
+    // explicit runs, where the integrator assembles the mass once.
+    void setExplicitOnly(bool s) { explicitOnly = s; if (s) massCache.setEnabled(false); }
 
       // Ladruno (ADR-88): H5DRM free-field interpolation at the 6 mid-edge
       // nodes (v1 straight-sided geometry -- weight 0.5/0.5 on the edge's own
@@ -378,6 +388,7 @@ class BezierTet10 : public Element, public DRMHigherOrderNode
     bool lagrange;              // Ladruno — true = Lagrange basis (nodal DOFs), false = Bernstein
     bool hrzMass;               // Ladruno — true = HRZ lumped mass (when !cMass)
     double lumpW[NEN];          // Ladruno — HRZ weights: m_a = ρ·lumpW[a], Σ lumpW = V
+    bool explicitOnly;          // Ladruno — -explicit: no mass cache, no cached Ki
 
     Vector Q;                   // 30×1 applied load vector
 

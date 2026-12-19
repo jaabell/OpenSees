@@ -170,7 +170,7 @@ BezierTet10::BezierTet10(int tag,
     connectedExternalNodes(NEN),
     rho(r), pressure(press),
     useBbar(bbar), cMass(cmass), fbarMode(fbar),   // Ladruno — F-bar variant
-    lagrange(lagr), hrzMass(hrz),                  // Ladruno — basis / lumping
+    lagrange(lagr), hrzMass(hrz), explicitOnly(false),   // Ladruno — basis / lumping / storage
     Q(NELD), applyLoad(0), Ki(0), theGeom(0)   // Ladruno — geometry method
 {
     // Ladruno: geometry-method layer (linear default / corot). Linear is the
@@ -233,7 +233,7 @@ BezierTet10::BezierTet10()
     connectedExternalNodes(NEN),
     rho(0.0), pressure(0.0),
     useBbar(false), cMass(false), fbarMode(FBAR_CENTROID),   // Ladruno — F-bar variant
-    lagrange(false), hrzMass(false),                         // Ladruno — basis / lumping
+    lagrange(false), hrzMass(false), explicitOnly(false),    // Ladruno — basis / lumping / storage
     Q(NELD), applyLoad(0), Ki(0), theGeom(0)   // Ladruno — geometry method
 {
     // Ladruno: broker/database reconstruction path — recvSelf rebuilds the real
@@ -519,6 +519,8 @@ const Matrix &BezierTet10::getInitialStiff()
         theGeom->globalizeStiff(K_return, zeroF, K_return);
     }
 
+    if (explicitOnly)          // Ladruno — -explicit: formed on demand, not kept
+        return K_return;
     return LadrunoShell::cacheKi(Ki, K_return);
 }
 
@@ -1708,8 +1710,10 @@ int BezierTet10::sendSelf(int commitTag, Channel &theChannel)
         iData(i == 0 ? 12 : 16 + i) = matDbTag;
     }
     iData(13) = useBbar ? 1 : 0;
-    // Ladruno: slot 14 = cMass (0/1) + 2·HRZ + 10·Lagrange (old files: 0/1).
-    iData(14) = (cMass ? 1 : 0) + (hrzMass ? 2 : 0) + (lagrange ? 10 : 0);
+    // Ladruno: slot 14 = cMass (0/1) + 2·HRZ + 10·Lagrange + 20·explicit
+    // (old files: 0/1).
+    iData(14) = (cMass ? 1 : 0) + (hrzMass ? 2 : 0) + (lagrange ? 10 : 0)
+              + (explicitOnly ? 20 : 0);
     iData(15) = theGeom->getMethodID();   // Ladruno — geometry method
     iData(16) = fbarMode;                 // Ladruno — F-bar variant
 
@@ -1746,8 +1750,9 @@ int BezierTet10::recvSelf(int commitTag, Channel &theChannel,
     int matClassTag = iData(11);
     useBbar = (iData(13) == 1);
     cMass    = (iData(14) % 2) == 1;        // Ladruno — see sendSelf slot 14
-    hrzMass  = ((iData(14) / 2) % 5) == 1;
-    lagrange = (iData(14) / 10) == 1;
+    hrzMass  = ((iData(14) % 10) / 2) == 1;
+    lagrange = ((iData(14) / 10) % 2) == 1;
+    this->setExplicitOnly(((iData(14) / 20) % 2) == 1);
     fbarMode = iData(16);                 // Ladruno — F-bar variant
 
     // Ladruno: rebuild the geometry method from the serialized id (Linear
@@ -1824,7 +1829,7 @@ void BezierTet10::Print(OPS_Stream &s, int flag)
         s << "\tB-bar formulation: " << (useBbar ? "yes" : "no") << endln;
         s << "\tbasis: " << (lagrange ? "lagrange" : "bernstein")
           << ", mass: " << (cMass ? "consistent" : (hrzMass ? "lumped HRZ" : "lumped rowsum"))
-          << endln;
+          << (explicitOnly ? ", explicit-only storage" : "") << endln;
         s << "\tbody forces:  " << b[0] << " " << b[1] << " " << b[2] << endln;
 
         s << "\tStress (Gauss):" << endln;
