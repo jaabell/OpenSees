@@ -171,6 +171,7 @@ extern void* OPS_AutoConstraintHandler(void);
 // numberers
 #include <PlainNumberer.h>
 #include <DOF_Numberer.h>
+#include <ParallelNumberingCheck.h>
 
 // integrators
 // #include <HarmonicSteadyState.h>
@@ -1926,6 +1927,11 @@ int
 analyzeModel(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
 {
   int result = 0;
+
+#ifdef _PARALLEL_INTERPRETERS
+  if (theMachineBroker != 0)
+    OPS_checkParallelNumbering(theNumberer, theSOE, theMachineBroker->getNP());
+#endif
 
 #ifdef _PARALLEL_PROCESSING
   if (OPS_PARTITIONED == false && OPS_NUM_SUBDOMAINS > 1) {
