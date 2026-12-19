@@ -42,6 +42,7 @@ UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 
 #include "OpenSeesCommands.h"
 #include <RunLog.h>
+#include <ParallelNumberingCheck.h>
 #include <string>
 #include <OPS_Globals.h>
 #include <elementAPI.h>
@@ -2093,6 +2094,12 @@ int OPS_Analysis() {
 
 int OPS_analyze() {
   if (cmds == 0) return 0;
+
+#ifdef _PARALLEL_INTERPRETERS
+  if (cmds->getMachineBroker() != 0)
+    OPS_checkParallelNumbering(cmds->getNumberer(), cmds->getSOE(),
+                               cmds->getMachineBroker()->getNP());
+#endif
 
   int result = 0;
   StaticAnalysis* theStaticAnalysis = cmds->getStaticAnalysis();
