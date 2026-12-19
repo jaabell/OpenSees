@@ -21,6 +21,7 @@
 #include <elementAPI.h>
 #include <MultiYieldSurface.h>  // secondOrderEqn
 #include <SoilTensor6.h>
+#include <vector>
 
 // setSubStrainRate() sizes the substep loop of getStress() as the octahedral
 // shear strain increment over 1e-5 or the volumetric strain increment over
@@ -77,6 +78,26 @@ double* PressureDependMultiYield02::Pvx=0;
 double PressureDependMultiYield02::pAtm = 101.;
 
 Matrix PressureDependMultiYield02::theTangent(6,6);
+
+// Surface sizes and plastic moduli depend only on the material parameters
+// (setUpSurfaces), so all copies of a material share one table: 2 doubles per
+// surface. Allocated on first use, also when a copy is restored (recvSelf).
+double *PressureDependMultiYield02::surfaceTable(int matN, int numOfSurfaces)
+{
+  static std::vector<double *> tables;
+  static std::vector<int> sizes;
+  if (matN >= (int)tables.size()) {
+    tables.resize(matN+1, 0);
+    sizes.resize(matN+1, 0);
+  }
+  if (tables[matN] == 0 || sizes[matN] < numOfSurfaces) {
+    // a material number is never redefined with more surfaces; if it were,
+    // the old table stays alive for the copies still using it
+    tables[matN] = new double[2*numOfSurfaces]();
+    sizes[matN] = numOfSurfaces;
+  }
+  return tables[matN];
+}
 SoilTensor PressureDependMultiYield02::trialStrain;
 SoilTensor PressureDependMultiYield02::subStrainRate;
 SoilVec6 PressureDependMultiYield02::workV6;
@@ -480,8 +501,8 @@ PressureDependMultiYield02::PressureDependMultiYield02 (int tag, int nd,
   maxPress = 0.;
   damage = 0.;
 
-  theSurfaces = new SoilYieldSurface[numOfSurfaces+1]; //first surface not used
-  committedSurfaces = new SoilYieldSurface[numOfSurfaces+1];
+  theSurfaces.allocate(numOfSurfaces, surfaceTable(matN, numOfSurfaces));
+  committedSurfaces.allocate(numOfSurfaces, surfaceTable(matN, numOfSurfaces));
 
   mGredu = gredu;
   setUpSurfaces(gredu);  // residualPress and stressRatioPT are calculated inside.
@@ -492,7 +513,7 @@ PressureDependMultiYield02::PressureDependMultiYield02 ()
  : NDMaterial(0,ND_TAG_PressureDependMultiYield02),
    currentStress(), trialStress(), currentStrain(),
   strainRate(), PPZPivot(), PPZCenter(), PivotStrainRate(), PivotStrainRateCommitted(),
-  PPZPivotCommitted(), PPZCenterCommitted(), theSurfaces(0), committedSurfaces(0),
+  PPZPivotCommitted(), PPZCenterCommitted(), 
   currentPlasticStrain(), equivalentPlasticStrain(0.0), plasticWork(0.0),
   trialStressVector(trialStress.data(), 6), stressIsCurrent(false), stressParamVersion(0), numSurfacesMoved(0),
   closeGap(false), gapStrain(0.), gapStrainCommitted(0.), minStiffPress(0.)
@@ -545,8 +566,8 @@ PressureDependMultiYield02::PressureDependMultiYield02 (const PressureDependMult
   maxPress = a.maxPress;
   damage = a.damage;
 
-  theSurfaces = new SoilYieldSurface[numOfSurfaces+1];  //first surface not used
-  committedSurfaces = new SoilYieldSurface[numOfSurfaces+1];
+  theSurfaces.allocate(numOfSurfaces, surfaceTable(matN, numOfSurfaces));
+  committedSurfaces.allocate(numOfSurfaces, surfaceTable(matN, numOfSurfaces));
   for(int i=1; i<=numOfSurfaces; i++) {
     committedSurfaces[i] = a.committedSurfaces[i];
     theSurfaces[i] = a.theSurfaces[i];
@@ -556,8 +577,6 @@ PressureDependMultiYield02::PressureDependMultiYield02 (const PressureDependMult
 
 PressureDependMultiYield02::~PressureDependMultiYield02 ()
 {
-  if (theSurfaces != 0) delete [] theSurfaces;
-  if (committedSurfaces != 0) delete [] committedSurfaces;
 }
 
 
@@ -1492,13 +1511,8 @@ int PressureDependMultiYield02::recvSelf(int commitTag, Channel &theChannel,
   equivalentPlasticStrain = data(68);
   plasticWork = data(69);
 
-  if (committedSurfaces != 0) {
-      delete [] committedSurfaces;
-      delete [] theSurfaces;
-  }
-
-  theSurfaces = new SoilYieldSurface[numOfSurfaces+1]; //first surface not used
-  committedSurfaces = new SoilYieldSurface[numOfSurfaces+1];
+  theSurfaces.allocate(numOfSurfaces, surfaceTable(matN, numOfSurfaces));
+  committedSurfaces.allocate(numOfSurfaces, surfaceTable(matN, numOfSurfaces));
   numSurfacesMoved = numOfSurfaces;
   stressIsCurrent = false;
   paramVersion++;
@@ -2146,7 +2160,7 @@ void PressureDependMultiYield02::setUpSurfaces (double * gredu)
 
 
 double PressureDependMultiYield02::yieldFunc(const SoilTensor & stress,
-					   const SoilYieldSurface * surfaces,
+					   const SoilSurfaceSet & surfaces,
 					   int surfaceNum)
 {
   double residualPress = residualPressx[matN];
@@ -2163,7 +2177,7 @@ double PressureDependMultiYield02::yieldFunc(const SoilTensor & stress,
 
 
 void PressureDependMultiYield02::deviatorScaling(SoilTensor & stress,
-					       const SoilYieldSurface * surfaces,
+					       const SoilSurfaceSet & surfaces,
 					       int surfaceNum)
 {
   double residualPress = residualPressx[matN];
@@ -2227,6 +2241,8 @@ void PressureDependMultiYield02::initSurfaceUpdate(void)
     committedSurfaces[i].setCenter(workV6);
     theSurfaces[i] = committedSurfaces[i];
   }
+  // getTangent() may come before getStress() syncs the trial surfaces
+  theSurfaces[committedActiveSurf] = committedSurfaces[committedActiveSurf];
   activeSurfaceNum = committedActiveSurf;
 }
 

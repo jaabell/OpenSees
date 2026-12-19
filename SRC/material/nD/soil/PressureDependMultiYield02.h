@@ -176,8 +176,9 @@ private:
 
 	 int matN;
      int e2p;
-     SoilYieldSurface * theSurfaces; // NOTE: surfaces[0] is not used
-     SoilYieldSurface * committedSurfaces;
+     SoilSurfaceSet theSurfaces;        // trial centres; numbered from 1
+     SoilSurfaceSet committedSurfaces;  // sizes and moduli: surfaceTable(matN)
+     static double *surfaceTable(int matN, int numOfSurfaces);
      int    activeSurfaceNum;
      int    committedActiveSurf;
      double modulusFactor;
@@ -254,9 +255,9 @@ private:
      void elast2Plast(void);
      // Called by constructor
      void setUpSurfaces(double *);
-     double yieldFunc(const SoilTensor & stress, const SoilYieldSurface * surfaces,
+     double yieldFunc(const SoilTensor & stress, const SoilSurfaceSet & surfaces,
 		      int surface_num);
-     void deviatorScaling(SoilTensor & stress, const SoilYieldSurface * surfaces,
+     void deviatorScaling(SoilTensor & stress, const SoilSurfaceSet & surfaces,
 			  int surfaceNum);
      void initSurfaceUpdate(void);
      void initStrainUpdate(void);

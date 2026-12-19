@@ -149,4 +149,51 @@ private:
   SoilVec6 theCenter;
 };
 
+// The yield surfaces of one PressureDependMultiYield02 Gauss point: the
+// centres belong to the point, the sizes and plastic moduli to the material
+// (one table per material, shared by all its copies). Surfaces are numbered
+// 1..n as in the original arrays; slot 0 is not stored.
+class SoilSurfaceRef
+{
+public:
+  SoilSurfaceRef(SoilVec6 *c, double *sm) : c_(c), sm_(sm) {}
+  const SoilVec6 &center() const { return *c_; }
+  double size() const { return sm_[0]; }
+  double modulus() const { return sm_[1]; }
+  void setCenter(const SoilVec6 &c) { *c_ = c; }
+  void setData(const SoilVec6 &c, double size, double modulus)
+    { *c_ = c; sm_[0] = size; sm_[1] = modulus; }
+  // between surfaces of one material only the centre differs
+  SoilSurfaceRef &operator=(const SoilSurfaceRef &o) { *c_ = *o.c_; return *this; }
+  SoilSurfaceRef &operator=(const SoilYieldSurface &s)
+    { setData(s.center(), s.size(), s.modulus()); return *this; }
+
+private:
+  SoilVec6 *c_;
+  double *sm_;
+};
+
+class SoilSurfaceSet
+{
+public:
+  SoilSurfaceSet() : c_(0), sm_(0) {}
+  ~SoilSurfaceSet() { delete [] c_; }
+  void allocate(int n, double *sharedTable)
+    { delete [] c_; c_ = new SoilVec6[n]; sm_ = sharedTable; }
+  // surface 0 is never set: the old arrays kept it at zero, read e.g. as the
+  // surface below surface 1
+  SoilSurfaceRef operator[](int i) const {
+    static SoilVec6 zeroCenter;
+    static double zeroSizeModulus[2] = {0., 0.};
+    if (i == 0) return SoilSurfaceRef(&zeroCenter, zeroSizeModulus);
+    return SoilSurfaceRef(c_+i-1, sm_+2*(i-1));
+  }
+
+private:
+  SoilSurfaceSet(const SoilSurfaceSet &);
+  SoilSurfaceSet &operator=(const SoilSurfaceSet &);
+  SoilVec6 *c_;
+  double *sm_;
+};
+
 #endif
