@@ -1176,16 +1176,33 @@ TclModelBuilder_addSixNodeTri(ClientData clientData, Tcl_Interp *interp,
     }
   }
 
-  // <-doInitDisp $flag> may follow the matTag or the optional p rho b1 b2
+  // options after matTag or after p rho b1 b2
   int do_init_disp_int = 0;
-  for (int i = 10 + argStart; i < argc; i++) {
+  bool hrz = false;
+  int i = ((argc-argStart) > 13) ? 14+argStart : 10+argStart;
+  for (; i < argc; i++) {
     if (strcmp(argv[i], "-doInitDisp") == 0) {
       if (i + 1 >= argc || Tcl_GetInt(interp, argv[i + 1], &do_init_disp_int) != TCL_OK) {
         opserr << "WARNING invalid -doInitDisp value\n";
         opserr << "SixNodeTri element: " << SixNodeTriId << endln;
         return TCL_ERROR;
       }
-      break;
+      i++;
+    } else if (strcmp(argv[i], "-lumped") == 0 && i+1 < argc) {
+      i++;
+      if (strcmp(argv[i], "HRZ") == 0 || strcmp(argv[i], "hrz") == 0)
+        hrz = true;
+      else if (strcmp(argv[i], "rowsum") == 0)
+        hrz = false;
+      else {
+        opserr << "WARNING -lumped wants HRZ or rowsum, got " << argv[i] << "\n";
+        opserr << "SixNodeTri element: " << SixNodeTriId << endln;
+        return TCL_ERROR;
+      }
+    } else {
+      opserr << "WARNING ignoring argument " << argv[i]
+             << " (p rho b1 b2 are read only when all four are given)\n";
+      opserr << "SixNodeTri element: " << SixNodeTriId << endln;
     }
   }
   bool do_init_disp = (do_init_disp_int != 0);
@@ -1209,6 +1226,7 @@ TclModelBuilder_addSixNodeTri(ClientData clientData, Tcl_Interp *interp,
       opserr << "SixNodeTri element: " << SixNodeTriId << endln;
       return TCL_ERROR;
   }
+  theSixNodeTri->setLumpedHRZ(hrz);
 
   if (theTclDomain->addElement(theSixNodeTri) == false) {
       opserr << "WARNING could not add element to the domain\n";
