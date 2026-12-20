@@ -1176,6 +1176,28 @@ TclModelBuilder_addSixNodeTri(ClientData clientData, Tcl_Interp *interp,
     }
   }
 
+  // options after matTag or after p rho b1 b2
+  bool hrz = false;
+  int i = ((argc-argStart) > 13) ? 14+argStart : 10+argStart;
+  for (; i < argc; i++) {
+    if (strcmp(argv[i], "-lumped") == 0 && i+1 < argc) {
+      i++;
+      if (strcmp(argv[i], "HRZ") == 0 || strcmp(argv[i], "hrz") == 0)
+        hrz = true;
+      else if (strcmp(argv[i], "rowsum") == 0)
+        hrz = false;
+      else {
+        opserr << "WARNING -lumped wants HRZ or rowsum, got " << argv[i] << "\n";
+        opserr << "SixNodeTri element: " << SixNodeTriId << endln;
+        return TCL_ERROR;
+      }
+    } else {
+      opserr << "WARNING ignoring argument " << argv[i]
+             << " (p rho b1 b2 are read only when all four are given)\n";
+      opserr << "SixNodeTri element: " << SixNodeTriId << endln;
+    }
+  }
+
   NDMaterial *theMaterial = OPS_getNDMaterial(matID);
 
   if (theMaterial == 0) {
@@ -1195,6 +1217,7 @@ TclModelBuilder_addSixNodeTri(ClientData clientData, Tcl_Interp *interp,
       opserr << "SixNodeTri element: " << SixNodeTriId << endln;
       return TCL_ERROR;
   }
+  theSixNodeTri->setLumpedHRZ(hrz);
 
   if (theTclDomain->addElement(theSixNodeTri) == false) {
       opserr << "WARNING could not add element to the domain\n";
