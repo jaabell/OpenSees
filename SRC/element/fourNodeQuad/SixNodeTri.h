@@ -133,8 +133,17 @@ private:
   // private member functions - only objects of this class can call these
   double shapeFunction(double xi, double eta);
   void setPressureLoadAtNodes(void);
+  void computeLumpWeights(void);
 
   Matrix *Ki;
+
+  // -lumped HRZ: diagonal of the consistent mass scaled to the element mass
+  // (Hinton, Rock and Zienkiewicz 1976); body forces use the same weights
+  bool lumpHRZ;
+  double lumpW[nnodes];  // area fractions, sum 1 (3/57, 16/57 if straight-sided)
+
+public:
+  void setLumpedHRZ(bool hrz) { lumpHRZ = hrz; }
 };
 
 #endif
