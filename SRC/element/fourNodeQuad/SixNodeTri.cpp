@@ -90,13 +90,13 @@ void* OPS_SixNodeTri()
 	return 0;
     }
 
-    // p, rho, b1, b2 (any leading subset), then <-doInitDisp $flag>
+    // p, rho, b1, b2 (any leading subset), then options
     double data[4] = {0,0,0,0};
     int numOpt = 0;
     while (numOpt < 4 && OPS_GetNumRemainingInputArgs() > 0) {
         const char* tok = OPS_GetString();
         OPS_ResetCurrentInputArg(-1);
-        if (strcmp(tok, "-doInitDisp") == 0)
+        if (tok[0] == '-' && (tok[1] < '0' || tok[1] > '9') && tok[1] != '.')
             break;
         num = 1;
         if (OPS_GetDoubleInput(&num, &data[numOpt]) < 0) {
@@ -107,6 +107,7 @@ void* OPS_SixNodeTri()
     }
 
     int do_init_disp_int = 0;
+    bool hrz = false;
     while (OPS_GetNumRemainingInputArgs() > 0) {
         const char* opt = OPS_GetString();
         if (strcmp(opt, "-doInitDisp") == 0) {
@@ -115,16 +116,28 @@ void* OPS_SixNodeTri()
                 opserr << "WARNING: invalid -doInitDisp value: element SixNodeTri " << idata[0] << endln;
                 return 0;
             }
+        } else if (strcmp(opt, "-lumped") == 0) {
+            const char* how = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "";
+            if (strcmp(how, "HRZ") == 0 || strcmp(how, "hrz") == 0)
+                hrz = true;
+            else if (strcmp(how, "rowsum") == 0)
+                hrz = false;
+            else {
+                opserr << "WARNING: -lumped wants HRZ or rowsum, got '" << how << "': element SixNodeTri " << idata[0] << endln;
+                return 0;
+            }
         } else {
             opserr << "WARNING: unknown option " << opt << ": element SixNodeTri " << idata[0] << endln;
             return 0;
         }
     }
     bool do_init_disp = (do_init_disp_int != 0);
- 
-    return new SixNodeTri(idata[0],idata[1],idata[2],idata[3],idata[4],
+
+    SixNodeTri *ele = new SixNodeTri(idata[0],idata[1],idata[2],idata[3],idata[4],
 							idata[5],idata[6],
 			                *mat,type,thk,data[0],data[1],data[2],data[3],do_init_disp);
+    ele->setLumpedHRZ(hrz);
+    return ele;
 }
 
 
@@ -142,7 +155,7 @@ SixNodeTri::SixNodeTri(int tag, int nd1, int nd2, int nd3, int nd4,
                bool do_init_)
 :Element (tag, ELE_TAG_SixNodeTri),
   theMaterial(0), connectedExternalNodes(nnodes),
- Q(2*nnodes), applyLoad(0), pressureLoad(2*nnodes), thickness(t), pressure(p), rho(r), Ki(0), do_init_disp(do_init_)
+ Q(2*nnodes), applyLoad(0), pressureLoad(2*nnodes), thickness(t), pressure(p), rho(r), Ki(0), do_init_disp(do_init_), lumpHRZ(false)
 {
 	pts[0][0] = 0.666666666666666667;
 	pts[0][1] = 0.166666666666666667;
@@ -213,7 +226,7 @@ SixNodeTri::SixNodeTri(int tag, int nd1, int nd2, int nd3, int nd4,
 SixNodeTri::SixNodeTri()
 :Element (0,ELE_TAG_SixNodeTri),
   theMaterial(0), connectedExternalNodes(nnodes),
- Q(2*nnodes), applyLoad(0), pressureLoad(2*nnodes), thickness(0.0), pressure(0.0), rho(0.0), Ki(0), do_init_disp(false) // rho was left uninitialized in the blank (broker) constructor -> garbage element density on DB/parallel restore
+ Q(2*nnodes), applyLoad(0), pressureLoad(2*nnodes), thickness(0.0), pressure(0.0), rho(0.0), Ki(0), do_init_disp(false), lumpHRZ(false) // rho was left uninitialized in the blank (broker) constructor -> garbage element density on DB/parallel restore
 {
 	pts[0][0] = 0.666666666666666667;
 	pts[0][1] = 0.166666666666666667;
@@ -346,6 +359,34 @@ SixNodeTri::setDomain(Domain *theDomain)
 
     // Compute consistent nodal loads due to pressure
     this->setPressureLoadAtNodes();
+
+    if (lumpHRZ)
+      this->computeLumpWeights();
+}
+
+// HRZ weights w_a = int N_a^2 dA / sum_b int N_b^2 dA. N_a^2 detJ has degree 6
+// (curved sides), integrated exactly by 4x4 Gauss in collapsed coordinates.
+void
+SixNodeTri::computeLumpWeights(void)
+{
+  static const double g[4] = {-0.861136311594052575224, -0.339981043584856264803,
+                               0.339981043584856264803,  0.861136311594052575224};
+  static const double w[4] = { 0.347854845137453857374,  0.652145154862546142626,
+                               0.652145154862546142626,  0.347854845137453857374};
+  double d[nnodes] = {0., 0., 0., 0., 0., 0.};
+  for (int i = 0; i < 4; i++) {
+    double u = 0.5*(1.0 + g[i]);
+    for (int j = 0; j < 4; j++) {
+      double v = 0.5*(1.0 + g[j]);
+      double s = u, t = v*(1.0 - u);
+      double wt = 0.25*w[i]*w[j]*(1.0 - u)*this->shapeFunction(s, t);
+      for (int a = 0; a < nnodes; a++)
+        d[a] += wt*shp[2][a]*shp[2][a];
+    }
+  }
+  double sum = 0.;
+  for (int a = 0; a < nnodes; a++) sum += d[a];
+  for (int a = 0; a < nnodes; a++) lumpW[a] = sum > 0. ? d[a]/sum : 1.0/nnodes;
 }
 
 int
@@ -575,6 +616,18 @@ SixNodeTri::getMass()
 
 	double rhodvol, Nrho;
 
+	if (lumpHRZ) {
+		// element mass as below (the row sums add up to it), HRZ split
+		double mass = 0.;
+		for (i = 0; i < nip; i++)
+			mass += this->shapeFunction(pts[i][0], pts[i][1])*rhoi[i]*thickness*wts[i];
+		for (int alpha = 0; alpha < nnodes; alpha++) {
+			K(2*alpha,2*alpha) = lumpW[alpha]*mass;
+			K(2*alpha+1,2*alpha+1) = lumpW[alpha]*mass;
+		}
+		return K;
+	}
+
 	// Compute a lumped mass matrix
 	for (i = 0; i < nip; i++) {
 
@@ -691,6 +744,7 @@ SixNodeTri::getResistingForce()
 	P.Zero();
 
 	double dvol;
+	double vol = 0.;
 
 	// Loop over the integration points
 	for (int i = 0; i < nip; i++) {
@@ -698,6 +752,7 @@ SixNodeTri::getResistingForce()
 		// Determine Jacobian for this integration point
 		dvol = this->shapeFunction(pts[i][0], pts[i][1]);
 		dvol *= (thickness*wts[i]);
+		vol += dvol;
 
 		// Get material stress response
 		const Vector &sigma = theMaterial[i]->getStress();
@@ -714,13 +769,24 @@ SixNodeTri::getResistingForce()
 			// Subtract equiv. body forces from the nodes
 			//P = P - (N^ b) * intWt(i)*intWt(j) * detJ;
 			//P.addMatrixTransposeVector(1.0, N, b, -intWt(i)*intWt(j)*detJ);
-			if (applyLoad == 0) {
+			if (lumpHRZ) {
+				// with the HRZ weights below
+			} else if (applyLoad == 0) {
 				P(ia) -= dvol*(shp[2][alpha]*b[0]);
 				P(ia+1) -= dvol*(shp[2][alpha]*b[1]);
 			} else {
 				P(ia) -= dvol*(shp[2][alpha]*appliedB[0]);
 				P(ia+1) -= dvol*(shp[2][alpha]*appliedB[1]);
 			}
+		}
+	}
+
+	// body forces with the mass weights: a uniform b/rho gives a uniform acceleration
+	if (lumpHRZ) {
+		const double *bf = applyLoad == 0 ? b : appliedB;
+		for (int alpha = 0; alpha < nnodes; alpha++) {
+			P(2*alpha) -= lumpW[alpha]*vol*bf[0];
+			P(2*alpha+1) -= lumpW[alpha]*vol*bf[1];
 		}
 	}
 
@@ -813,7 +879,7 @@ SixNodeTri::sendSelf(int commitTag, Channel &theChannel)
 
   // Quad packs its data into a Vector and sends this to theChannel
   // along with its dbTag and the commitTag passed in the arguments
-  static Vector data(10);
+  static Vector data(11);
   data(0) = this->getTag();
   data(1) = thickness;
   data(2) = b[0];
@@ -825,6 +891,7 @@ SixNodeTri::sendSelf(int commitTag, Channel &theChannel)
   data(7) = betaK0;
   data(8) = betaKc;
   data(9) = rho;  // serialize element-level rho: the mass matrix uses it when nonzero, but sendSelf/recvSelf never carried it, so a database restore / MPI send got garbage rho
+  data(10) = lumpHRZ ? 1.0 : 0.0;
 
   res += theChannel.sendVector(dataTag, commitTag, data);
   if (res < 0) {
@@ -884,7 +951,7 @@ SixNodeTri::recvSelf(int commitTag, Channel &theChannel,
 
   // Quad creates a Vector, receives the Vector and then sets the
   // internal data with the data in the Vector
-  static Vector data(10);
+  static Vector data(11);
   res += theChannel.recvVector(dataTag, commitTag, data);
   if (res < 0) {
     opserr << "WARNING SixNodeTri::recvSelf() - failed to receive Vector\n";
@@ -902,6 +969,9 @@ SixNodeTri::recvSelf(int commitTag, Channel &theChannel,
   betaK0 = data(7);
   betaKc = data(8);
   rho = data(9);  // restore element rho
+  lumpHRZ = data(10) == 1.0;
+  if (lumpHRZ && theNodes[0] != 0)
+    this->computeLumpWeights();  // restored in place: setDomain is not called again
 
   static ID idData(2*nip+nnodes);
   // Quad now receives the tags of its nine external nodes
@@ -1017,6 +1087,7 @@ SixNodeTri::Print(OPS_Stream &s, int flag)
 	s << "\tsurface pressure:  " << pressure << endln;
     s << "\tmass density:  " << rho << endln;
     s << "\tbody forces:  " << b[0] << " " << b[1] << endln;
+    s << "\tlumped mass:  " << (lumpHRZ ? "HRZ" : "row sum") << endln;
 	theMaterial[0]->Print(s,flag);
 	s << "\tStress (xx yy xy)" << endln;
 	for (int i = 0; i < nip; i++)
