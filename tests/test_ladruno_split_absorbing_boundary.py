@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Jose Antonio Abell. All rights reserved.
-"""SplitElastic verification against independent stock quad/brick + dashpots.
+"""LadrunoSplitAbsorbingBoundary verification against independent stock quad/brick + dashpots.
 
 Run with the freshly built extension on PYTHONPATH:
-  PYTHONPATH=build/Release python3 -m unittest discover -s tests -p test_split_elastic.py -v
+  PYTHONPATH=build/Release python3 -m unittest discover -s tests -p test_ladruno_split_absorbing_boundary.py -v
 NumPy is needed for dense operator comparisons; no output files are kept in the tree.
 """
 import math
@@ -70,7 +70,7 @@ def model(d, custom, distorted=True, consistent=False, all_shared=False,
             args += ['-thickness', t, '-planeStress' if plane_stress else '-planeStrain']
         if consistent:
             args += ['-cMass']
-        ops.element('SplitElastic', 1, *range(1,n+1), 1234., .23, 2.7, *args)
+        ops.element('LadrunoSplitAbsorbingBoundary', 1, *range(1,n+1), 1234., .23, 2.7, *args)
         for i in range(n):
             canonical += [(i+1, c) for c in range(d if shared[i] else 2*d)]
     else:
@@ -159,7 +159,7 @@ def transient(d, custom, explicit, steps=600):
         if custom:
             options=['-coupling',10.,'-couplingFactors',*factors]
             if not explicit and d==3: options+=['-cMass']
-            ops.element('SplitElastic',i+1,*cell(i),E,nu,rho,*options)
+            ops.element('LadrunoSplitAbsorbingBoundary',i+1,*cell(i),E,nu,rho,*options)
             tags=[i+1]
         else:
             tags=[]
@@ -216,7 +216,7 @@ def transient(d, custom, explicit, steps=600):
     return np.array(histories)
 
 
-class TestSplitElastic(unittest.TestCase):
+class TestLadrunoSplitAbsorbingBoundary(unittest.TestCase):
     def tearDown(self):
         ops.wipe()
 
@@ -321,7 +321,7 @@ class TestSplitElastic(unittest.TestCase):
                     x=geometry(d,False)
                     for i,xx in enumerate(x):ops.node(i+1,*xx)
                     options=['-cMass'] if consistent else []
-                    ops.element('SplitElastic',1,*range(1,len(x)+1),10.,.2,2.,'-coupling',5.,*options)
+                    ops.element('LadrunoSplitAbsorbingBoundary',1,*range(1,len(x)+1),10.,.2,2.,'-coupling',5.,*options)
                     ops.timeSeries('Constant',1)
                     ops.pattern('UniformExcitation',1,1,'-accel',1)
                     ops.constraints('Plain');ops.numberer('Plain')
@@ -345,7 +345,7 @@ class TestSplitElastic(unittest.TestCase):
             with self.subTest(eta=eta):
                 ops.wipe();ops.model('basic','-ndm',2,'-ndf',4)
                 for i,xx in enumerate(geometry(2,False)):ops.node(i+1,*xx)
-                ops.element('SplitElastic',1,1,2,3,4,10.,.2,rho,'-coupling',eta)
+                ops.element('LadrunoSplitAbsorbingBoundary',1,1,2,3,4,10.,.2,rho,'-coupling',eta)
                 for node in range(1,5):
                     ops.setNodeVel(node,1,1.,'-commit')
                     ops.setNodeVel(node,3,-1.,'-commit')
@@ -368,15 +368,15 @@ class TestSplitElastic(unittest.TestCase):
         cases=[(-1.,.2,1.),(1.,.5,1.),(1.,-.999, -1.),(float('nan'),.2,1.)]
         for values in cases:
             start()
-            with self.assertRaises(Exception): ops.element('SplitElastic',1,1,2,3,4,*values)
+            with self.assertRaises(Exception): ops.element('LadrunoSplitAbsorbingBoundary',1,1,2,3,4,*values)
         for options in [('-coupling',-1.),('-couplingFactors',1.,1.,1.,-1.),
                         ('-lMass','-cMass'),('-planeStress','-planeStrain'),('-unknown',)]:
             start()
-            with self.assertRaises(Exception): ops.element('SplitElastic',1,1,2,3,4,10.,.2,1.,*options)
+            with self.assertRaises(Exception): ops.element('LadrunoSplitAbsorbingBoundary',1,1,2,3,4,10.,.2,1.,*options)
         start(3)
-        with self.assertRaises(Exception): ops.element('SplitElastic',1,1,2,3,4,10.,.2,1.)
+        with self.assertRaises(Exception): ops.element('LadrunoSplitAbsorbingBoundary',1,1,2,3,4,10.,.2,1.)
         start()
-        with self.assertRaises(Exception): ops.element('SplitElastic',1,1,4,3,2,10.,.2,1.)
+        with self.assertRaises(Exception): ops.element('LadrunoSplitAbsorbingBoundary',1,1,4,3,2,10.,.2,1.)
         self.assertEqual(ops.getEleTags(),[])
 
 

@@ -25,8 +25,8 @@ CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 */
-#ifndef SplitElastic_h
-#define SplitElastic_h
+#ifndef LadrunoSplitAbsorbingBoundary_h
+#define LadrunoSplitAbsorbingBoundary_h
 
 #include <Element.h>
 #include <ID.h>
@@ -36,13 +36,13 @@ POSSIBILITY OF SUCH DAMAGE.
 
 // Two half-property elastic continua in one quad/brick. A node with ndm DOFs
 // is shared; a node with 2*ndm DOFs carries independent branch translations.
-class SplitElastic : public Element {
+class LadrunoSplitAbsorbingBoundary : public Element {
 public:
-    SplitElastic(); // object broker
-    SplitElastic(int tag, int ndm, const ID &nodes, double E, double nu,
+    LadrunoSplitAbsorbingBoundary(); // object broker
+    LadrunoSplitAbsorbingBoundary(int tag, int ndm, const ID &nodes, double E, double nu,
                  double rho, double thickness, bool planeStress, bool lumped,
                  double coupling, const Vector &factors);
-    const char *getClassType() const override { return "SplitElastic"; }
+    const char *getClassType() const override { return "LadrunoSplitAbsorbingBoundary"; }
     int getNumExternalNodes() const override { return nodes.Size(); }
     const ID &getExternalNodes() override { return nodes; }
     Node **getNodePtrs() override { return nodePtrs.data(); }

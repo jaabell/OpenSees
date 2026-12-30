@@ -30,7 +30,7 @@ for {set i $first} {$i < $last} {incr i} {
     set b [expr {$a+4}]
     set f0 [expr {1.-$i/4.}]
     set f1 [expr {1.-($i+1)/4.}]
-    element SplitElastic [expr {$i+1}] $a $b [expr {$b+1}] [expr {$a+1}] \
+    element LadrunoSplitAbsorbingBoundary [expr {$i+1}] $a $b [expr {$b+1}] [expr {$a+1}] \
         [expr {$a+3}] [expr {$b+3}] [expr {$b+2}] [expr {$a+2}] \
         200.0 0.2 2.0 -coupling 10.0 -couplingFactors $f0 $f1 $f1 $f0 $f0 $f1 $f1 $f0
 }

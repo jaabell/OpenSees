@@ -1,6 +1,6 @@
 # Paired elastic exterior element
 
-`SplitElastic` uses one physical mesh for two half-property elastic branches.
+`LadrunoSplitAbsorbingBoundary` uses one physical mesh for two half-property elastic branches.
 Ordinary nodes (2 DOFs in 2-D, 3 in 3-D) share both branches. Exterior nodes
 (4 or 6 DOFs) carry two independent translation sets. Specify full parent
 `E nu rho`; the element supplies half stiffness and mass for each branch.
@@ -9,7 +9,7 @@ Fix the first branch at an outer 3-D node with `fix $n 1 1 1 0 0 0` (2-D:
 interface constraints are added.
 
 ```
-element SplitElastic tag n1 n2 n3 n4 E nu rho -coupling eta -couplingFactors f1 f2 f3 f4
+element LadrunoSplitAbsorbingBoundary tag n1 n2 n3 n4 E nu rho -coupling eta -couplingFactors f1 f2 f3 f4
 # 3-D uses eight nodes and eight factors; dimensions follow the model NDM.
 ```
 
@@ -37,7 +37,7 @@ materials are not implemented. A nonlinear version needs independent branch
 material histories and independent validation of its absorption behavior.
 
 Full documentation is maintained in the matching
-`OpenSeesDocumentation` feature branch, `SplitElastic.rst`.
+`OpenSeesDocumentation` feature branch, `LadrunoSplitAbsorbingBoundary.rst`.
 
 ## Verification
 
@@ -47,7 +47,7 @@ A symlink in the ignored build directory makes it directly importable:
 
 ```sh
 ln -s OpenSeesPy.so build/Release/opensees.so
-PYTHONPATH=build/Release python3 -m unittest discover -s tests -p test_split_elastic.py -v
+PYTHONPATH=build/Release python3 -m unittest discover -s tests -p test_ladruno_split_absorbing_boundary.py -v
 ```
 
 The tests require NumPy. They compare assembled stiffness, mass and damping
@@ -63,9 +63,9 @@ assembled row-summed nodal mass, avoiding the consistent-diagonal trap.
 ## Matched MPI example
 
 ```sh
-python3 EXAMPLES/SplitElastic/compare_split_elastic.py \
+python3 EXAMPLES/LadrunoSplitAbsorbingBoundary/compare_split_absorbing_boundary.py \
   --binary build/Release/OpenSeesMP --ranks 4 --steps 4000 --repeats 2 \
-  --output /tmp/split-elastic-comparison
+  --output /tmp/split-absorbing-boundary-comparison
 ```
 
 All decks, histories, final interior states, logs and `summary.json` go to the

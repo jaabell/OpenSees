@@ -1,6 +1,6 @@
 include ../../../Makefile.def
 
-OBJS       = SplitElastic.o \
+OBJS       = LadrunoSplitAbsorbingBoundary.o \
 	LysmerTriangle.o \
 	ASDAbsorbingBoundary2D.o \
 	ASDAbsorbingBoundary3D.o \

@@ -6,7 +6,7 @@
 Uses the SAME executable, mesh, four-rank partition, dt, damping and output.
 All decks/results are written to the required external --output directory.
 Example:
-  python compare_split_elastic.py --binary /path/to/OpenSeesMP --ranks 4 \
+  python compare_split_absorbing_boundary.py --binary /path/to/OpenSeesMP --ranks 4 \
       --output /tmp/split-comparison --steps 4000 --repeats 2
 Requires NumPy. This is a validation/throughput example, not a PML benchmark.
 """
@@ -84,7 +84,7 @@ def generate(output, custom, ranks, steps, dx, warmup):
             conn=' '.join(map(str,nodes))
             if ext and custom:
                 factors=' '.join(f'{factor[n]:.17g}' for n in nodes)
-                out.append(f'element SplitElastic {tag} {conn} {E[m-1]} {nu} {rho} -coupling 10 -couplingFactors {factors}')
+                out.append(f'element LadrunoSplitAbsorbingBoundary {tag} {conn} {E[m-1]} {nu} {rho} -coupling 10 -couplingFactors {factors}')
                 out.append(f'region {tag} -ele {tag} -rayleigh {g*.4:.17g} {g*.0002:.17g} 0 0')
                 quads+=1
             else:

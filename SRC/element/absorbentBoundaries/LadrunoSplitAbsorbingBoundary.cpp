@@ -26,7 +26,7 @@ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 */
 
-#include <SplitElastic.h>
+#include <LadrunoSplitAbsorbingBoundary.h>
 #include <Domain.h>
 #include <Node.h>
 #include <Channel.h>
@@ -41,11 +41,11 @@ POSSIBILITY OF SUCH DAMAGE.
 #include <cstdio>
 #include <limits>
 
-void *OPS_SplitElastic()
+void *OPS_LadrunoSplitAbsorbingBoundary()
 {
     const int d = OPS_GetNDM(), n = d == 2 ? 4 : 8;
     if ((d != 2 && d != 3) || OPS_GetNumRemainingInputArgs() < n + 4) {
-        opserr << "SplitElastic: ndm must be 2 or 3; expected tag nodes E nu rho "
+        opserr << "LadrunoSplitAbsorbingBoundary: ndm must be 2 or 3; expected tag nodes E nu rho "
                << "<-thickness t> <-planeStress|-planeStrain> <-lMass|-cMass> "
                << "<-coupling eta> <-couplingFactors f1 ... fn>\n";
         return nullptr;
@@ -65,42 +65,42 @@ void *OPS_SplitElastic()
         unsigned bit = 0;
         if (!strcmp(opt, "-thickness")) {
             bit = 1; count = 1;
-            if (d != 2) { opserr << "SplitElastic: -thickness requires ndm=2\n"; return nullptr; }
-            if (OPS_GetDoubleInput(&count, &t) < 0) { opserr << "SplitElastic: expected thickness\n"; return nullptr; }
+            if (d != 2) { opserr << "LadrunoSplitAbsorbingBoundary: -thickness requires ndm=2\n"; return nullptr; }
+            if (OPS_GetDoubleInput(&count, &t) < 0) { opserr << "LadrunoSplitAbsorbingBoundary: expected thickness\n"; return nullptr; }
         } else if (!strcmp(opt, "-planeStress") || !strcmp(opt, "-planeStrain")) {
             bit = 2;
-            if (d != 2) { opserr << "SplitElastic: plane options require ndm=2\n"; return nullptr; }
+            if (d != 2) { opserr << "LadrunoSplitAbsorbingBoundary: plane options require ndm=2\n"; return nullptr; }
             ps = !strcmp(opt, "-planeStress");
         } else if (!strcmp(opt, "-lMass") || !strcmp(opt, "-cMass")) {
             bit = 4; lm = !strcmp(opt, "-lMass");
         } else if (!strcmp(opt, "-coupling")) {
             bit = 8; count = 1;
-            if (OPS_GetDoubleInput(&count, &eta) < 0) { opserr << "SplitElastic: expected coupling coefficient\n"; return nullptr; }
+            if (OPS_GetDoubleInput(&count, &eta) < 0) { opserr << "LadrunoSplitAbsorbingBoundary: expected coupling coefficient\n"; return nullptr; }
         } else if (!strcmp(opt, "-couplingFactors")) {
             bit = 16; count = n;
-            if (OPS_GetDoubleInput(&count, &factors(0)) < 0) { opserr << "SplitElastic: expected one coupling factor per node\n"; return nullptr; }
+            if (OPS_GetDoubleInput(&count, &factors(0)) < 0) { opserr << "LadrunoSplitAbsorbingBoundary: expected one coupling factor per node\n"; return nullptr; }
         } else {
-            opserr << "SplitElastic: unknown option " << opt << endln; return nullptr;
+            opserr << "LadrunoSplitAbsorbingBoundary: unknown option " << opt << endln; return nullptr;
         }
-        if (seen & bit) { opserr << "SplitElastic: duplicate/conflicting option " << opt << endln; return nullptr; }
+        if (seen & bit) { opserr << "LadrunoSplitAbsorbingBoundary: duplicate/conflicting option " << opt << endln; return nullptr; }
         seen |= bit;
     }
     ID ids(n);
     for (int i = 0; i < n; ++i) ids(i) = tags[i + 1];
-    auto *element = new SplitElastic(tags[0], d, ids, prop[0], prop[1], prop[2], t, ps, lm, eta, factors);
+    auto *element = new LadrunoSplitAbsorbingBoundary(tags[0], d, ids, prop[0], prop[1], prop[2], t, ps, lm, eta, factors);
     element->setDomain(OPS_GetDomain());
     if (!element->isValid()) { delete element; return nullptr; }
     return element;
 }
 
-SplitElastic::SplitElastic() : Element(0, ELE_TAG_SplitElastic) {}
+LadrunoSplitAbsorbingBoundary::LadrunoSplitAbsorbingBoundary() : Element(0, ELE_TAG_LadrunoSplitAbsorbingBoundary) {}
 
-SplitElastic::SplitElastic(int tag, int d, const ID &ids, double e, double v,
+LadrunoSplitAbsorbingBoundary::LadrunoSplitAbsorbingBoundary(int tag, int d, const ID &ids, double e, double v,
     double density, double t, bool ps, bool lm, double eta, const Vector &f)
-    : Element(tag, ELE_TAG_SplitElastic), ndm(d), nodes(ids), E(e), nu(v),
+    : Element(tag, ELE_TAG_LadrunoSplitAbsorbingBoundary), ndm(d), nodes(ids), E(e), nu(v),
       rho(density), thickness(t), coupling(eta), planeStress(ps), lumped(lm), factors(f) {}
 
-bool SplitElastic::propertiesValid() const
+bool LadrunoSplitAbsorbingBoundary::propertiesValid() const
 {
     if ((ndm != 2 && ndm != 3) || nodes.Size() != (ndm == 2 ? 4 : 8) ||
         factors.Size() != nodes.Size()) return false;
@@ -114,13 +114,13 @@ bool SplitElastic::propertiesValid() const
     return true;
 }
 
-void SplitElastic::setDomain(Domain *domain)
+void LadrunoSplitAbsorbingBoundary::setDomain(Domain *domain)
 {
     valid = false;
     nodePtrs.fill(nullptr);
     if (!domain) { Element::setDomain(nullptr); return; }
     if (!propertiesValid()) {
-        opserr << "SplitElastic " << getTag() << ": invalid properties/connectivity\n"; return;
+        opserr << "LadrunoSplitAbsorbingBoundary " << getTag() << ": invalid properties/connectivity\n"; return;
     }
     int offset = 0;
     allShared = true;
@@ -128,7 +128,7 @@ void SplitElastic::setDomain(Domain *domain)
         Node *node = domain->getNode(nodes(i));
         if (!node || node->getCrds().Size() != ndm ||
             (node->getNumberDOF() != ndm && node->getNumberDOF() != 2 * ndm)) {
-            opserr << "SplitElastic " << getTag() << ": node " << nodes(i)
+            opserr << "LadrunoSplitAbsorbingBoundary " << getTag() << ": node " << nodes(i)
                    << " must have ndm coordinates and ndm or 2*ndm DOFs\n"; return;
         }
         nodePtrs[i] = node;
@@ -148,11 +148,11 @@ void SplitElastic::setDomain(Domain *domain)
     scalarMass.resize(nodes.Size(), nodes.Size());
     volumes.resize(nodes.Size());
     valid = integrate();
-    if (!valid) { opserr << "SplitElastic " << getTag() << ": nonpositive/degenerate Jacobian or nonfinite operator\n"; return; }
+    if (!valid) { opserr << "LadrunoSplitAbsorbingBoundary " << getTag() << ": nonpositive/degenerate Jacobian or nonfinite operator\n"; return; }
     Element::setDomain(domain);
 }
 
-void SplitElastic::constitutive(double D[6][6]) const
+void LadrunoSplitAbsorbingBoundary::constitutive(double D[6][6]) const
 {
     const double mu = E / (2. * (1. + nu));
     const double lambda = planeStress ? E * nu / (1. - nu * nu) : E * nu / ((1. + nu) * (1. - 2. * nu));
@@ -163,7 +163,7 @@ void SplitElastic::constitutive(double D[6][6]) const
     for (int i = ndm; i < ns; ++i) D[i][i] = mu;
 }
 
-bool SplitElastic::shape(int gp, double N[8], double grad[8][3], double &weight) const
+bool LadrunoSplitAbsorbingBoundary::shape(int gp, double N[8], double grad[8][3], double &weight) const
 {
     static const int signs[8][3] = {{-1,-1,-1},{1,-1,-1},{1,1,-1},{-1,1,-1},
                                    {-1,-1,1},{1,-1,1},{1,1,1},{-1,1,1}};
@@ -211,7 +211,7 @@ bool SplitElastic::shape(int gp, double N[8], double grad[8][3], double &weight)
     return std::isfinite(weight);
 }
 
-void SplitElastic::strainMatrix(const double grad[8][3], double B[6][24]) const
+void LadrunoSplitAbsorbingBoundary::strainMatrix(const double grad[8][3], double B[6][24]) const
 {
     for (int r = 0; r < 6; ++r) for (int c = 0; c < 24; ++c) B[r][c] = 0.;
     for (int i = 0; i < nodes.Size(); ++i) {
@@ -226,7 +226,7 @@ void SplitElastic::strainMatrix(const double grad[8][3], double B[6][24]) const
     }
 }
 
-bool SplitElastic::integrate()
+bool LadrunoSplitAbsorbingBoundary::integrate()
 {
     stiffness.Zero(); scalarMass.Zero(); volumes.Zero();
     double D[6][6]; constitutive(D);
@@ -257,7 +257,7 @@ bool SplitElastic::integrate()
     return true;
 }
 
-void SplitElastic::assemble(Matrix &out, double kScale, double mScale, bool relative) const
+void LadrunoSplitAbsorbingBoundary::assemble(Matrix &out, double kScale, double mScale, bool relative) const
 {
     out.resize(numDOF, numDOF); out.Zero();
     if (!valid) return;
@@ -278,29 +278,29 @@ void SplitElastic::assemble(Matrix &out, double kScale, double mScale, bool rela
     }
 }
 
-const Matrix &SplitElastic::getTangentStiff()
+const Matrix &LadrunoSplitAbsorbingBoundary::getTangentStiff()
 {
     static thread_local Matrix result;
     assemble(result, 1., 0., false); return result;
 }
-const Matrix &SplitElastic::getMass()
+const Matrix &LadrunoSplitAbsorbingBoundary::getMass()
 {
     static thread_local Matrix result;
     assemble(result, 0., 1., false); return result;
 }
-const Matrix &SplitElastic::getDamp()
+const Matrix &LadrunoSplitAbsorbingBoundary::getDamp()
 {
     static thread_local Matrix result;
     assemble(result, betaK + betaK0 + betaKc, alphaM, true); return result;
 }
-int SplitElastic::setRayleighDampingFactors(double a, double b, double b0, double bc)
+int LadrunoSplitAbsorbingBoundary::setRayleighDampingFactors(double a, double b, double b0, double bc)
 {
     // The tangent is constant: no committed-stiffness copy or reintegration.
     alphaM = a; betaK = b; betaK0 = b0; betaKc = bc;
     return 0;
 }
 
-void SplitElastic::gather(int branch, int quantity, double *out) const
+void LadrunoSplitAbsorbingBoundary::gather(int branch, int quantity, double *out) const
 {
     int k = 0;
     for (int i = 0; i < nodes.Size(); ++i) {
@@ -310,12 +310,12 @@ void SplitElastic::gather(int branch, int quantity, double *out) const
         for (int c = 0; c < ndm; ++c) out[k++] = v(start+c);
     }
 }
-void SplitElastic::scatter(int branch, const double *in, double scale, Vector &out) const
+void LadrunoSplitAbsorbingBoundary::scatter(int branch, const double *in, double scale, Vector &out) const
 {
     const auto &map = branch ? mapB : mapA;
     for (int i = 0; i < nodes.Size()*ndm; ++i) out(map[i]) += scale * in[i];
 }
-void SplitElastic::massAction(const double *in, double *out) const
+void LadrunoSplitAbsorbingBoundary::massAction(const double *in, double *out) const
 {
     const int n = nodes.Size();
     std::fill(out, out + n*ndm, 0.);
@@ -326,7 +326,7 @@ void SplitElastic::massAction(const double *in, double *out) const
             for (int c = 0; c < ndm; ++c) out[i*ndm+c] += scalarMass(i,j) * in[j*ndm+c];
     }
 }
-void SplitElastic::force(bool inertia)
+void LadrunoSplitAbsorbingBoundary::force(bool inertia)
 {
     resisting.Zero();
     if (!valid) return;
@@ -356,15 +356,15 @@ void SplitElastic::force(bool inertia)
     }
     resisting -= load;
 }
-const Vector &SplitElastic::getResistingForce() { force(false); return resisting; }
-const Vector &SplitElastic::getResistingForceIncInertia() { force(true); return resisting; }
+const Vector &LadrunoSplitAbsorbingBoundary::getResistingForce() { force(false); return resisting; }
+const Vector &LadrunoSplitAbsorbingBoundary::getResistingForceIncInertia() { force(true); return resisting; }
 
-int SplitElastic::addLoad(ElementalLoad *, double)
+int LadrunoSplitAbsorbingBoundary::addLoad(ElementalLoad *, double)
 {
-    opserr << "SplitElastic " << getTag() << ": element loads unsupported; use nodal loads\n";
+    opserr << "LadrunoSplitAbsorbingBoundary " << getTag() << ": element loads unsupported; use nodal loads\n";
     return -1;
 }
-int SplitElastic::addInertiaLoadToUnbalance(const Vector &accel)
+int LadrunoSplitAbsorbingBoundary::addInertiaLoadToUnbalance(const Vector &accel)
 {
     if (!valid) return -1;
     double rv[2][24] = {}, f[24];
@@ -383,7 +383,7 @@ int SplitElastic::addInertiaLoadToUnbalance(const Vector &accel)
     return 0;
 }
 
-double SplitElastic::relativePower() const
+double LadrunoSplitAbsorbingBoundary::relativePower() const
 {
     if (!valid || coupling == 0. || allShared) return 0.;
     double va[24], vb[24], power = 0.; gather(0,1,va); gather(1,1,vb);
@@ -394,7 +394,7 @@ double SplitElastic::relativePower() const
     return power;
 }
 
-int SplitElastic::sendSelf(int commitTag, Channel &channel)
+int LadrunoSplitAbsorbingBoundary::sendSelf(int commitTag, Channel &channel)
 {
     int db = getDbTag();
     if (!db) { db = channel.getDbTag(); setDbTag(db); }
@@ -410,7 +410,7 @@ int SplitElastic::sendSelf(int commitTag, Channel &channel)
     if (channel.sendID(db, commitTag, header) < 0 || channel.sendVector(db, commitTag, data) < 0) return -1;
     return 0;
 }
-int SplitElastic::recvSelf(int commitTag, Channel &channel, FEM_ObjectBroker &)
+int LadrunoSplitAbsorbingBoundary::recvSelf(int commitTag, Channel &channel, FEM_ObjectBroker &)
 {
     ID header(16);
     if (channel.recvID(getDbTag(), commitTag, header) < 0) return -1;
@@ -430,10 +430,10 @@ int SplitElastic::recvSelf(int commitTag, Channel &channel, FEM_ObjectBroker &)
     return propertiesValid() ? 0 : -1;
 }
 
-void SplitElastic::Print(OPS_Stream &s, int flag)
+void LadrunoSplitAbsorbingBoundary::Print(OPS_Stream &s, int flag)
 {
     if (flag == OPS_PRINT_PRINTMODEL_JSON) {
-        s << "{\"name\": " << getTag() << ", \"type\": \"SplitElastic\", \"nodes\": [";
+        s << "{\"name\": " << getTag() << ", \"type\": \"LadrunoSplitAbsorbingBoundary\", \"nodes\": [";
         for (int i = 0; i < nodes.Size(); ++i) { if (i) s << ", "; s << nodes(i); }
         s << "], \"E\": " << E << ", \"nu\": " << nu << ", \"rho\": " << rho
           << ", \"ndm\": " << ndm << ", \"thickness\": " << thickness
@@ -443,13 +443,13 @@ void SplitElastic::Print(OPS_Stream &s, int flag)
         for (int i = 0; i < factors.Size(); ++i) { if (i) s << ", "; s << factors(i); }
         s << "]}";
     } else {
-        s << "SplitElastic " << getTag() << " ndm=" << ndm << " nodes=" << nodes
+        s << "LadrunoSplitAbsorbingBoundary " << getTag() << " ndm=" << ndm << " nodes=" << nodes
           << " E=" << E << " nu=" << nu << " rho=" << rho << " thickness=" << thickness
           << " coupling=" << coupling << " lumped=" << lumped << endln;
     }
 }
 
-Response *SplitElastic::setResponse(const char **argv, int argc, OPS_Stream &output)
+Response *LadrunoSplitAbsorbingBoundary::setResponse(const char **argv, int argc, OPS_Stream &output)
 {
     if (argc < 1) return nullptr;
     int id = 0, size = 0;
@@ -467,7 +467,7 @@ Response *SplitElastic::setResponse(const char **argv, int argc, OPS_Stream &out
     else if (!strcmp(argv[0],"damping")) { id=13; size=numDOF*numDOF; }
     else return Element::setResponse(argv, argc, output);
     if (!size) size = nodes.Size() * (ndm == 2 ? 3 : 6);
-    output.tag("ElementOutput"); output.attr("eleType","SplitElastic"); output.attr("eleTag",getTag());
+    output.tag("ElementOutput"); output.attr("eleType","LadrunoSplitAbsorbingBoundary"); output.attr("eleTag",getTag());
     // Expanded node DOFs are branch translations, never rotational quantities.
     const char *components[6] = {"xx", "yy", "zz", "xy", "yz", "zx"};
     const int ns = ndm == 2 ? 3 : 6;
@@ -488,7 +488,7 @@ Response *SplitElastic::setResponse(const char **argv, int argc, OPS_Stream &out
     auto *response = new ElementResponse(this, id, Vector(size));
     output.endTag(); return response;
 }
-int SplitElastic::getResponse(int id, Information &info)
+int LadrunoSplitAbsorbingBoundary::getResponse(int id, Information &info)
 {
     if (!valid) return -1;
     if (id == 1) return info.setVector(getResistingForce());
