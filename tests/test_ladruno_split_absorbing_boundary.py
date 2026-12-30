@@ -11,12 +11,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import numpy as np
-
+# opensees before numpy: the OpenSeesPy module carries its own static libstdc++,
+# and with numpy loaded first any error message that prints an int segfaults.
 try:
     import opensees as ops
 except ModuleNotFoundError:
     import openseespy.opensees as ops
+
+import numpy as np
 
 
 SIGNS = np.array([[-1,-1,-1], [1,-1,-1], [1,1,-1], [-1,1,-1],
