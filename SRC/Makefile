@@ -687,6 +687,8 @@ ELE_LIBS   =  $(FE)/element/Element.o \
 	$(FE)/element/ladrunoEmbeddedRebar/LadrunoEmbeddedRebar.o \
 	$(FE)/element/ladrunoEmbeddedRebar/OPS_LadrunoEmbeddedRebar.o \
 	$(FE)/element/ladrunoEmbeddedRebar/LadrunoEmbeddedKernel.o \
+	$(FE)/element/ladrunoCPML/LadrunoCPML.o \
+	$(FE)/element/ladrunoCPML/OPS_LadrunoCPML.o \
 	$(FE)/element/tetrahedron/TenNodeTetrahedronUP.o \
 	$(FE)/element/absorbentBoundaries/LysmerTriangle.o \
 	$(FE)/element/absorbentBoundaries/ASDAbsorbingBoundary2D.o \

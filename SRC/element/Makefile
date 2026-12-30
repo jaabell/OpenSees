@@ -54,6 +54,7 @@ all:         $(OBJS)
 	@$(CD) $(FE)/element/solidTransformation; $(MAKE);
 	@$(CD) $(FE)/element/ladrunoBrick; $(MAKE);
 	@$(CD) $(FE)/element/ladrunoEmbeddedRebar; $(MAKE);
+	@$(CD) $(FE)/element/ladrunoCPML; $(MAKE);
 	@$(CD) $(FE)/element/absorbentBoundaries; $(MAKE);
 	@$(CD) $(FE)/element/gradientInelasticBeamColumn; $(MAKE);
 	@$(CD) $(FE)/element/RockingBC; $(MAKE);
@@ -113,6 +114,7 @@ spotless: clean
 	@$(CD) $(FE)/element/solidTransformation; $(MAKE) wipe;
 	@$(CD) $(FE)/element/ladrunoBrick; $(MAKE) wipe;
 	@$(CD) $(FE)/element/ladrunoEmbeddedRebar; $(MAKE) wipe;
+	@$(CD) $(FE)/element/ladrunoCPML; $(MAKE) wipe;
 	@$(CD) $(FE)/element/absorbentBoundaries; $(MAKE) wipe;
 	@$(CD) $(FE)/element/gradientInelasticBeamColumn; $(MAKE) wipe;
 	@$(CD) $(FE)/element/RockingBC; $(MAKE) wipe;
