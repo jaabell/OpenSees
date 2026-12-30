@@ -483,6 +483,7 @@
 #include "bezierTetrahedron/BezierTet10.h"
 #include "ladrunoBrick/LadrunoBrick.h"
 #include "ladrunoEmbeddedRebar/LadrunoEmbeddedRebar.h"
+#include "ladrunoCPML/LadrunoCPML.h"
 #include "tetrahedron/SSPtetUP.h"
 #include "tetrahedron/TenNodeTetrahedronUP.h"
 
@@ -1101,6 +1102,9 @@ FEM_ObjectBrokerAllClasses::getNewElement(int classTag)
 
     case ELE_TAG_LadrunoEmbeddedRebar:
       return new LadrunoEmbeddedRebar();
+
+    case ELE_TAG_LadrunoCPML:
+      return new LadrunoCPML();
     case ELE_TAG_SSPtetUP:
       return new SSPtetUP();
     case ELE_TAG_Tri31UP:

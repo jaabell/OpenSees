@@ -912,6 +912,7 @@
 #define ELE_TAG_LadrunoBrick              33002 // N. Mora-Bowen (Ladruno): unified 8-node hex, -formulation {std|bbar|uri|ssp}; same tag as in Ladruno
 #define ELE_TAG_LadrunoEmbeddedRebar      33005 // N. Mora-Bowen (Ladruno): embedded-reinforcement coupling element; same tag as in Ladruno
 #define ELE_TAG_BezierTet10               33001 // N. Mora-Bowen, P. Palacios (Ladruno): quadratic Bezier tetrahedron; same tag as in Ladruno
+#define ELE_TAG_LadrunoCPML               33023 // N. Mora-Bowen (Ladruno): 2D/3D convolutional PML (CFS-PML, Matzen 2011 / Xie et al. 2014), displacement DOFs only, plus Biot u-p (-up); same tag as in Ladruno
 #define ELE_TAG_E_SFI        			257 // C. N. Lopez
 #define ELE_TAG_TripleFrictionPendulumX               258
 #define ELE_TAG_E_SFI_MVLEM_3D	          259259 // Kristijan Kolozvari

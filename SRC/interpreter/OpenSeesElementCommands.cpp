@@ -252,6 +252,7 @@ void* OPS_TenNodeTetrahedronStd();
 void* OPS_BezierTet10();
 void* OPS_LadrunoBrick();
 void* OPS_LadrunoEmbeddedRebar();
+void* OPS_LadrunoCPML();
 void* OPS_TenNodeTetrahedronUP();
 void* OPS_CatenaryCableElement();
 void *OPS_ASDEmbeddedNodeElement(void);
@@ -849,6 +850,8 @@ namespace {
 	functionMap.insert(std::make_pair("ladrunoBrick", &OPS_LadrunoBrick));
 	functionMap.insert(std::make_pair("LadrunoEmbeddedRebar", &OPS_LadrunoEmbeddedRebar));
 	functionMap.insert(std::make_pair("ladrunoEmbeddedRebar", &OPS_LadrunoEmbeddedRebar));
+	functionMap.insert(std::make_pair("LadrunoCPML", &OPS_LadrunoCPML));
+	functionMap.insert(std::make_pair("ladrunoCPML", &OPS_LadrunoCPML));
 	functionMap.insert(std::make_pair("TenNodeTetrahedronUP", &OPS_TenNodeTetrahedronUP));
 	functionMap.insert(std::make_pair("CatenaryCable", &OPS_CatenaryCableElement));
 	functionMap.insert(std::make_pair("ASDEmbeddedNodeElement", &OPS_ASDEmbeddedNodeElement));
