@@ -10,8 +10,17 @@ interface constraints are added.
 
 ```
 element LadrunoSplitAbsorbingBoundary tag n1 n2 n3 n4 E nu rho -coupling eta -couplingFactors f1 f2 f3 f4
-# 3-D uses eight nodes and eight factors; dimensions follow the model NDM.
+element LadrunoSplitAbsorbingBoundary tag n1 n2 n3 n4 E nu rho -coupling eta -box xmin xmax ymin ymax -L d
+# 3-D uses eight nodes, eight factors and -box xmin xmax ymin ymax zmin zmax.
 ```
+
+`-box ... -L d` computes the factors from the node coordinates instead:
+`f_i = max(0, 1 - s_i/d)`, where `s_i` is the largest outward offset of node
+`i` from the box (0 inside it). The factor is 1 on the interior boundary and
+0 at depth `d`, the terminal. The same command then works for every element
+of a layer. The factor at a shared (ndm-DOF) node does not matter, because
+its two branches cannot move relative to each other. Without either option
+every factor is 1.
 
 The relative connector contributed at a paired node is
 `c_i = eta * f_i * integral(N_i dV)`, without a branch half factor. Element

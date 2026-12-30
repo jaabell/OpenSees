@@ -361,6 +361,40 @@ class TestLadrunoSplitAbsorbingBoundary(unittest.TestCase):
                 else:
                     self.assertGreater(speed[-1],1.e5)
 
+    def test_box_taper_matches_explicit_factors(self):
+        # -box/-L must give the same operators as the factors 1 - s/d (clamped
+        # at 0) passed explicitly, s being the largest outward offset from the box.
+        L = .6
+        for d in [2, 3]:
+            x = geometry(d)
+            box = [-1., .5] * d
+            offsets = np.max(np.maximum(np.array(box[0::2]) - x, x - np.array(box[1::2])), axis=1)
+            factors = np.maximum(0., 1. - np.maximum(offsets, 0.) / L)
+            self.assertTrue(np.any(factors == 1.) and np.any(factors == 0.)
+                            and np.any((factors > 0.) & (factors < 1.)))
+            for shared in [False, True]:
+                with self.subTest(d=d, shared=shared):
+                    matrices = []
+                    for taper in (['-couplingFactors', *factors], ['-box', *box, '-L', L]):
+                        ops.wipe()
+                        canonical = []
+                        ops.model('basic', '-ndm', d, '-ndf', d)
+                        if shared:
+                            ops.node(1, *x[0])
+                        ops.model('basic', '-ndm', d, '-ndf', 2*d)
+                        for i, xx in enumerate(x):
+                            if not (shared and i == 0):
+                                ops.node(i+1, *xx)
+                        ops.element('LadrunoSplitAbsorbingBoundary', 1, *range(1, len(x)+1),
+                                    1234., .23, 2.7, '-coupling', 7., *taper)
+                        for i in range(len(x)):
+                            canonical += [(i+1, c) for c in range(d if shared and i == 0 else 2*d)]
+                        ops.rayleigh(.17, .003, .005, .002)
+                        M = assembled(canonical)
+                        matrices.append((M, assembled(canonical, k=1.) - M, assembled(canonical, c=1.) - M))
+                    for ref, actual in zip(*matrices):
+                        np.testing.assert_allclose(actual, ref, rtol=1.e-13, atol=1.e-13)
+
     def test_invalid_inputs(self):
         def start(ndf=4):
             ops.wipe(); ops.model('basic','-ndm',2,'-ndf',ndf)
@@ -370,7 +404,10 @@ class TestLadrunoSplitAbsorbingBoundary(unittest.TestCase):
             start()
             with self.assertRaises(Exception): ops.element('LadrunoSplitAbsorbingBoundary',1,1,2,3,4,*values)
         for options in [('-coupling',-1.),('-couplingFactors',1.,1.,1.,-1.),
-                        ('-lMass','-cMass'),('-planeStress','-planeStrain'),('-unknown',)]:
+                        ('-lMass','-cMass'),('-planeStress','-planeStrain'),('-unknown',),
+                        ('-box',0.,1.,0.,1.),('-L',.5),('-box',0.,1.,0.,1.,'-L',-.5),
+                        ('-box',1.,0.,0.,1.,'-L',.5),('-box',0.,1.,0.,1.,'-L',.5,'-couplingFactors',1.,1.,1.,1.),
+                        ('-couplingFactors',1.,1.,1.,1.,'-box',0.,1.,0.,1.,'-L',.5)]:
             start()
             with self.assertRaises(Exception): ops.element('LadrunoSplitAbsorbingBoundary',1,1,2,3,4,10.,.2,1.,*options)
         start(3)

@@ -47,7 +47,7 @@ void *OPS_LadrunoSplitAbsorbingBoundary()
     if ((d != 2 && d != 3) || OPS_GetNumRemainingInputArgs() < n + 4) {
         opserr << "LadrunoSplitAbsorbingBoundary: ndm must be 2 or 3; expected tag nodes E nu rho "
                << "<-thickness t> <-planeStress|-planeStrain> <-lMass|-cMass> "
-               << "<-coupling eta> <-couplingFactors f1 ... fn>\n";
+               << "<-coupling eta> <-couplingFactors f1 ... fn | -box xmin xmax ymin ymax <zmin zmax> -L d>\n";
         return nullptr;
     }
     int tags[9], count = n + 1;
@@ -58,6 +58,7 @@ void *OPS_LadrunoSplitAbsorbingBoundary()
     double t = 1., eta = 0.;
     bool ps = false, lm = true;
     unsigned seen = 0;
+    double box[6] = {0., 0., 0., 0., 0., 0.}, taperL = 0.;
     Vector factors(n);
     for (int i = 0; i < n; ++i) factors(i) = 1.;
     while (OPS_GetNumRemainingInputArgs() > 0) {
@@ -79,6 +80,14 @@ void *OPS_LadrunoSplitAbsorbingBoundary()
         } else if (!strcmp(opt, "-couplingFactors")) {
             bit = 16; count = n;
             if (OPS_GetDoubleInput(&count, &factors(0)) < 0) { opserr << "LadrunoSplitAbsorbingBoundary: expected one coupling factor per node\n"; return nullptr; }
+            if (seen & 32) { opserr << "LadrunoSplitAbsorbingBoundary: -couplingFactors and -box are alternatives\n"; return nullptr; }
+        } else if (!strcmp(opt, "-box")) {
+            bit = 32; count = 2 * d;
+            if (OPS_GetDoubleInput(&count, box) < 0) { opserr << "LadrunoSplitAbsorbingBoundary: -box expects " << 2 * d << " values (min max per direction)\n"; return nullptr; }
+            if (seen & 16) { opserr << "LadrunoSplitAbsorbingBoundary: -couplingFactors and -box are alternatives\n"; return nullptr; }
+        } else if (!strcmp(opt, "-L")) {
+            bit = 64; count = 1;
+            if (OPS_GetDoubleInput(&count, &taperL) < 0) { opserr << "LadrunoSplitAbsorbingBoundary: expected -L d\n"; return nullptr; }
         } else {
             opserr << "LadrunoSplitAbsorbingBoundary: unknown option " << opt << endln; return nullptr;
         }
@@ -87,6 +96,32 @@ void *OPS_LadrunoSplitAbsorbingBoundary()
     }
     ID ids(n);
     for (int i = 0; i < n; ++i) ids(i) = tags[i + 1];
+    if (((seen & 32) != 0) != ((seen & 64) != 0)) {
+        opserr << "LadrunoSplitAbsorbingBoundary: -box and -L must be given together\n"; return nullptr;
+    }
+    if (seen & 32) {
+        // Connector taper from the geometry: f = max(0, 1 - s/d), with s the largest
+        // outward offset of the node from the box (0 inside it), so the factor is 1
+        // on the interior boundary and 0 at depth d (the terminal).
+        if (!std::isfinite(taperL) || taperL <= 0.) {
+            opserr << "LadrunoSplitAbsorbingBoundary: -L must be positive\n"; return nullptr;
+        }
+        for (int c = 0; c < d; ++c) if (!std::isfinite(box[2*c]) || !std::isfinite(box[2*c+1]) || box[2*c] > box[2*c+1]) {
+            opserr << "LadrunoSplitAbsorbingBoundary: -box needs min <= max in every direction\n"; return nullptr;
+        }
+        Domain *domain = OPS_GetDomain();
+        for (int i = 0; i < n; ++i) {
+            Node *node = domain ? domain->getNode(ids(i)) : nullptr;
+            if (!node || node->getCrds().Size() != d) {
+                opserr << "LadrunoSplitAbsorbingBoundary: -box needs node " << ids(i) << " defined with ndm coordinates\n"; return nullptr;
+            }
+            const Vector &x = node->getCrds();
+            double offset = 0.;
+            for (int c = 0; c < d; ++c)
+                offset = std::max(offset, std::max(box[2*c] - x(c), x(c) - box[2*c+1]));
+            factors(i) = std::max(0., 1. - offset / taperL);
+        }
+    }
     auto *element = new LadrunoSplitAbsorbingBoundary(tags[0], d, ids, prop[0], prop[1], prop[2], t, ps, lm, eta, factors);
     element->setDomain(OPS_GetDomain());
     if (!element->isValid()) { delete element; return nullptr; }
