@@ -3223,16 +3223,16 @@ specifySOE(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
   } 
   // Diagonal SOE & SOLVER
   else if (strcmp(argv[1],"MPIDiagonal") == 0) {
-#ifdef _PARALLEL_INTERPRETERS
-      MPIDiagonalSolver    *theSolver = new MPIDiagonalSolver();   
-      theSOE = new MPIDiagonalSOE(*theSolver);
-      setMPIDSOEFlag = true;
-#else
       // fmk - added -lumped option, as for Diagonal above
       bool lumped = false;
       for (int i = 2; i < argc; i++)
 	if ((strcmp(argv[i],"-lumped") == 0) || (strcmp(argv[i],"lumped") == 0))
 	  lumped = true;
+#ifdef _PARALLEL_INTERPRETERS
+      MPIDiagonalSolver    *theSolver = new MPIDiagonalSolver();   
+      theSOE = new MPIDiagonalSOE(*theSolver, lumped);
+      setMPIDSOEFlag = true;
+#else
       DiagonalSolver    *theSolver = new DiagonalDirectSolver();
       theSOE = new DiagonalSOE(*theSolver, lumped);
 #endif

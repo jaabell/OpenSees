@@ -1452,8 +1452,7 @@ int OPS_System()
 
     } else if (strcmp(type,"MPIDiagonal") == 0) {
 #ifdef _PARALLEL_INTERPRETERS
-        MPIDiagonalSolver* theSolver = new MPIDiagonalSolver();
-        theSOE = new MPIDiagonalSOE(*theSolver);
+        theSOE = (LinearSOE*)OPS_MPIDiagonalSolver(); // reads -lumped
         setMPIDSOEFlag = true;
 #else
 	// Diagonal SOE & SOLVER
